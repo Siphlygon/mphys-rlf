@@ -467,8 +467,8 @@ class ImageDataArrays:
                                           pattern=r'.*?\D+(\d+)\.fits$',
                                           key='FXSCLD').results
 
-        arrays = {'images': images, 'peak_fluxes_tr': peak_fluxes_tr}
-        return NamedArrays(arrays, data_inds)
+        arrays = {'images': images, 'peak_fluxes_transformed': peak_fluxes_tr}
+        return NamedArrays(arrays, data_inds, 'fits_files')
 
 
     def get_catalog_arrays(self, subdir: str) -> NamedArrays:
@@ -489,12 +489,11 @@ class ImageDataArrays:
         """
         asf = AngularSizeEstimator()
         output_file = paths.NP_ARRAY_PARENT / subdir / 'las_values.csv'
-        # NOTE: AngularSizeFinder.estimate_angular_sizes returns (indices, angular_sizes) - this assignment order
-        # looks swapped relative to that. Pre-existing behaviour, kept as-is here; flagged separately.
-        las_values, catalog_indexes = asf.estimate_angular_sizes(output_file=output_file,
+        # estimate_angular_sizes returns (indices, sizes), in that order
+        catalog_indexes, las_values = asf.estimate_angular_sizes(output_file=output_file,
                                                                  fits_dir=paths.PYBDSF_CATALOG_PARENT / subdir,
                                                                  pattern=r'.*?\D+(\d+)\.fits$')
-        return NamedArrays({'las_values': las_values}, catalog_indexes)
+        return NamedArrays({'las_values': las_values}, catalog_indexes, 'pybdsf_catalogs')
 
 
     # ---------- SAVING ----------
