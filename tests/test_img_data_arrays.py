@@ -8,18 +8,37 @@ touches need to be set up.
 """
 import numpy as np
 import pytest
+from astropy.io import fits
 
-from diffracc.utils import paths
+from diffracc.utils import img_data_arrays, paths
 from diffracc.utils.img_data_arrays import ImageDataArrays, NamedArrays, SubdirData
 from diffracc.utils.logger import get_logger
 
+# A config with no HDF5 dataset, so every subdir caches directly under nparrays/<subdir>/
+_NO_H5_CONFIG = {"dataset_subdir": "dset", "generated_subdir": "gen", "train_data_path": "None"}
+
 
 def _bare_instance(**attrs):
-    """Build an ImageDataArrays instance without running __init__, with only the given attributes set."""
+    """
+    Build an ImageDataArrays instance without running __init__, with only the given attributes set (plus a logger and
+    a no-HDF5 config unless given).
+    """
     instance = object.__new__(ImageDataArrays)
+    attrs.setdefault("logger", get_logger("test_img_data_arrays"))
+    attrs.setdefault("config", dict(_NO_H5_CONFIG))
     for key, value in attrs.items():
         setattr(instance, key, value)
     return instance
+
+
+class _RecordingLogger:
+    """A stand-in logger that records (level, message) pairs, so tests can check what was logged."""
+
+    def __init__(self):
+        self.records = []
+
+    def __getattr__(self, level):
+        return lambda message, *args, **kwargs: self.records.append((level, message))
 
 
 class TestSubdirDataGetArrayNames:
@@ -75,6 +94,37 @@ class TestAlignArrays:
         aligned = instance._align_arrays([source])
         np.testing.assert_array_equal(aligned["a"], [1, 2, 3])
 
+    def test_dropped_images_are_logged_per_source_as_a_warning(self):
+        """
+        Test that images missing from any source are reported as a warning, with how many each source was missing,
+        since they never reach a downstream consumer.
+        """
+        logs = NamedArrays({"a": np.array([1, 2, 3, 4])}, np.array([1, 2, 3, 4]), "pybdsf_logs")
+        catalogs = NamedArrays({"b": np.array([2, 3])}, np.array([2, 3]), "pybdsf_catalogs")
+        logger = _RecordingLogger()
+        instance = _bare_instance(logger=logger)
+
+        instance._align_arrays([logs, catalogs], subdir="gen")
+
+        assert len(logger.records) == 1
+        level, message = logger.records[0]
+        assert level == "warning"
+        assert "Aligned 2 of 4 images for gen" in message
+        assert "dropped 2" in message
+        assert "pybdsf_logs 0" in message
+        assert "pybdsf_catalogs 2" in message
+
+    def test_no_drops_is_logged_as_info(self):
+        """Test that when every source covers every image, alignment logs at info, not warning."""
+        source1 = NamedArrays({"a": np.array([1, 2])}, np.array([1, 2]), "one")
+        source2 = NamedArrays({"b": np.array([3, 4])}, np.array([1, 2]), "two")
+        logger = _RecordingLogger()
+        instance = _bare_instance(logger=logger)
+
+        instance._align_arrays([source1, source2])
+
+        assert [level for level, _ in logger.records] == ["info"]
+
 
 class TestComputePeakFluxes:
     """Tests for the _compute_peak_fluxes method of the ImageDataArrays class."""
@@ -98,7 +148,8 @@ class TestComputePeakFluxes:
         rng = np.random.default_rng(0)
         maxvals = np.abs(rng.normal(5, 1, 30)) + 1.0
         images = np.stack([np.full((4, 4), v) for v in maxvals])
-        pt = PeakFluxPowerTransformer("gen", maxvals=maxvals)
+        np.save(np_array_parent / "gen" / paths.MAXVALS, maxvals)
+        pt = PeakFluxPowerTransformer("gen")
         true_peak_mjy = maxvals[:5]
         transformed = pt.transform(true_peak_mjy / 1000)
         aligned = {"images": images[:5], "peak_fluxes_transformed": transformed}
@@ -108,6 +159,113 @@ class TestComputePeakFluxes:
 
         np.testing.assert_allclose(peak_fluxes_mjy, true_peak_mjy, rtol=1e-4)
         np.testing.assert_allclose(image_max, maxvals[:5])
+
+    def test_fits_path_without_maxvals_raises_and_writes_nothing(self, np_array_parent):
+        """
+        Test that without the training set's maxvals file the FITS path raises, rather than fitting the transform to
+        these images' own maxima and caching that as the subdir's maxvals.
+        """
+        (np_array_parent / "gen").mkdir(parents=True, exist_ok=True)
+        aligned = {"images": np.ones((3, 4, 4)), "peak_fluxes_transformed": np.zeros(3)}
+        instance = _bare_instance()
+
+        with pytest.raises(FileNotFoundError):
+            instance._compute_peak_fluxes(aligned, use_dataset_h5=False, subdir="gen")
+        assert not (np_array_parent / "gen" / paths.MAXVALS).exists()
+
+
+class TestGetDatasetArraysFromFiles:
+    """Tests for the get_dataset_arrays_from_files method, fed through alignment as __init__ does."""
+
+    def test_output_feeds_peak_flux_inversion(self, np_array_parent, tmp_path, monkeypatch):
+        """
+        Test that the arrays read from FITS files carry the key _compute_peak_fluxes reads, so the generated-images
+        path recovers the prompted peak fluxes end to end (FITS -> align -> invert).
+        """
+        from diffracc.utils.power_transform import PeakFluxPowerTransformer
+
+        fits_root = tmp_path / "fits_root"
+        (fits_root / "gen").mkdir(parents=True)
+        monkeypatch.setattr(paths, "FITS_PARENT", fits_root)
+
+        (np_array_parent / "gen").mkdir(parents=True, exist_ok=True)
+        maxvals = np.abs(np.random.default_rng(1).normal(5, 1, 30)) + 1.0
+        np.save(np_array_parent / "gen" / paths.MAXVALS, maxvals)
+        pt = PeakFluxPowerTransformer("gen")
+
+        true_peak_mjy = np.array([4.0, 5.0, 6.0])
+        for i, (peak, fxscld) in enumerate(zip(true_peak_mjy, pt.transform(true_peak_mjy / 1000))):
+            hdu = fits.PrimaryHDU(data=np.full((4, 4), peak, dtype=np.float32))
+            hdu.header["FXSCLD"] = float(fxscld)
+            hdu.writeto(fits_root / "gen" / f"image{i}.fits")
+
+        instance = _bare_instance()
+        source = instance.get_dataset_arrays_from_files("gen")
+        aligned = instance._align_arrays([source])
+        peak_fluxes_mjy, _ = instance._compute_peak_fluxes(aligned, use_dataset_h5=False, subdir="gen")
+
+        np.testing.assert_allclose(np.sort(peak_fluxes_mjy), true_peak_mjy, rtol=1e-4)
+
+
+class TestGetCatalogArrays:
+    """Tests for the get_catalog_arrays method."""
+
+    def test_unpacks_indices_and_sizes_in_returned_order(self, np_array_parent, monkeypatch):
+        """
+        Test that the (indices, sizes) returned by estimate_angular_sizes become the source's indices and las_values
+        respectively, not the other way round.
+        """
+        indices = np.array([3, 7, 11])
+        sizes = np.array([12.5, 40.25, 88.75])
+
+        class FakeEstimator:
+            def estimate_angular_sizes(self, **kwargs):
+                return indices, sizes
+
+        monkeypatch.setattr(img_data_arrays, "AngularSizeEstimator", FakeEstimator)
+        instance = _bare_instance()
+
+        source = instance.get_catalog_arrays("gen")
+
+        np.testing.assert_array_equal(source.indices, indices)
+        np.testing.assert_array_equal(source.arrays["las_values"], sizes)
+
+
+class TestCacheDir:
+    """Tests for the _cache_dir method, which decides where each subdir's arrays are cached."""
+
+    def _h5_config(self, train_data_path):
+        return {"dataset_subdir": "dset", "generated_subdir": "gen", "train_data_path": train_data_path}
+
+    def test_generated_subdir_caches_directly_under_its_name(self, np_array_parent):
+        """Test that the generated subdir caches under nparrays/<subdir>/ even when a dataset h5 is configured."""
+        instance = _bare_instance(config=self._h5_config("/data/clean.h5"))
+        assert instance._cache_dir("gen") == np_array_parent / "gen"
+
+    def test_dataset_subdir_with_h5_caches_per_h5_file(self, np_array_parent):
+        """Test that the dataset subdir caches under nparrays/<subdir>/<h5 stem>/ when read from an HDF5 file."""
+        instance = _bare_instance(config=self._h5_config("/data/clean.h5"))
+        assert instance._cache_dir("dset") == np_array_parent / "dset" / "clean"
+
+    def test_dataset_subdir_without_h5_caches_directly_under_its_name(self, np_array_parent):
+        """Test that with no dataset h5 configured, the dataset subdir caches under nparrays/<subdir>/."""
+        instance = _bare_instance(config=self._h5_config("None"))
+        assert instance._cache_dir("dset") == np_array_parent / "dset"
+
+    def test_configs_with_different_h5_files_do_not_share_dataset_arrays(self, np_array_parent):
+        """
+        Test that dataset arrays cached for one h5 file are not loaded by a config using another - previously both
+        cached to nparrays/<dataset_subdir>/, so whichever ran first supplied the dataset arrays for every config.
+        """
+        clean = _bare_instance(config=self._h5_config("/data/clean.h5"))
+        dirty = _bare_instance(config=self._h5_config("/data/dirty.h5"))
+        arrays = {name: np.arange(3).astype(np.float64) for name in SubdirData().get_array_names()}
+
+        clean.save_arrays("dset", **arrays)
+
+        clean.load_from_cache("dset")
+        with pytest.raises(FileNotFoundError):
+            dirty.load_from_cache("dset")
 
 
 class TestBuildSubdirData:
@@ -196,6 +354,12 @@ class TestLoadFromCacheAndSaveArrays:
         assert (np_array_parent / "gen" / "images.npy").exists()
         assert not (np_array_parent / "gen" / "not_an_array.npy").exists()
 
+    def test_save_arrays_creates_a_missing_cache_dir(self, np_array_parent):
+        """Test that save_arrays creates the cache directory if it does not exist yet (e.g. a new h5 file's)."""
+        instance = self._instance()
+        instance.save_arrays("gen", images=np.array([1.0]))
+        assert (np_array_parent / "gen" / "images.npy").exists()
+
 
 class TestSaveAllArrays:
     """Tests for the save_all_arrays method of the ImageDataArrays class."""
@@ -204,7 +368,7 @@ class TestSaveAllArrays:
         """Test that save_all_arrays saves the arrays for both the dataset and generated subdirectories."""
         instance = _bare_instance(
             logger=get_logger("test_img_data_arrays"),
-            config={"dataset_subdir": "dset", "generated_subdir": "gen"},
+            config={"dataset_subdir": "dset", "generated_subdir": "gen", "train_data_path": "None"},
             dataset_data=SubdirData(images=np.array([1.0])),
             generated_data=SubdirData(images=np.array([2.0])),
         )
@@ -220,7 +384,7 @@ class TestSaveAllArrays:
         """Test that specifying only_subdirs restricts the saving to only those subdirectories."""
         instance = _bare_instance(
             logger=get_logger("test_img_data_arrays"),
-            config={"dataset_subdir": "dset", "generated_subdir": "gen"},
+            config={"dataset_subdir": "dset", "generated_subdir": "gen", "train_data_path": "None"},
             dataset_data=SubdirData(images=np.array([1.0])),
             generated_data=SubdirData(images=np.array([2.0])),
         )
@@ -231,3 +395,44 @@ class TestSaveAllArrays:
 
         assert not (np_array_parent / "dset" / "images.npy").exists()
         np.testing.assert_array_equal(np.load(np_array_parent / "gen" / "images.npy"), [2.0])
+
+    def test_skips_a_side_that_was_not_built(self, np_array_parent):
+        """Test that a side left as None (built with `only`) is skipped rather than crashing the save."""
+        instance = _bare_instance(
+            config={"dataset_subdir": "dset", "generated_subdir": "gen", "train_data_path": "None"},
+            dataset_data=None,
+            generated_data=SubdirData(images=np.array([2.0])),
+        )
+
+        instance.save_all_arrays()
+
+        assert not (np_array_parent / "dset").exists()
+        np.testing.assert_array_equal(np.load(np_array_parent / "gen" / "images.npy"), [2.0])
+
+
+class TestInitOnly:
+    """Tests for the `only` argument of ImageDataArrays.__init__."""
+
+    @pytest.fixture
+    def config_name(self, monkeypatch):
+        """Point paths.config at a single no-HDF5 test section and return its name."""
+        monkeypatch.setattr(paths, "config", {"cfg": dict(_NO_H5_CONFIG)})
+        return "cfg"
+
+    def test_only_generated_loads_that_side_and_leaves_the_other_none(self, np_array_parent, config_name):
+        """
+        Test that only='generated' loads the generated cache and never touches the dataset side, whose inputs here do
+        not exist (building it would fail).
+        """
+        arrays = {name: np.arange(3).astype(np.float64) for name in SubdirData().get_array_names()}
+        _bare_instance().save_arrays("gen", **arrays)
+
+        data_arrays = ImageDataArrays(config_name, only="generated")
+
+        np.testing.assert_array_equal(data_arrays.generated_data.images, arrays["images"])
+        assert data_arrays.dataset_data is None
+
+    def test_invalid_only_raises(self, np_array_parent, config_name):
+        """Test that an unrecognised `only` value raises rather than silently building nothing."""
+        with pytest.raises(ValueError):
+            ImageDataArrays(config_name, only="generted")
