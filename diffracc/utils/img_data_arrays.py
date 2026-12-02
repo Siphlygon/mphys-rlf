@@ -68,10 +68,11 @@ class NamedArrays(NamedTuple):
     The not-yet-aligned output of a single data source (log analyzer, residual/model images, dataset, or catalog):
     its arrays keyed by name, and the per-array index each entry corresponds to. `_align_arrays` uses the indices to
     restrict every source to a common set of entries and merges the named arrays into one dict, so callers never have
-    to track which position in a list belongs to which source.
+    to track which position in a list belongs to which source. `name` labels the source in the dropped-image log.
     """
     arrays: dict[str, Any]
     indices: np.ndarray
+    name: str = 'unnamed'
 
 
 class ImageDataArrays:
@@ -272,15 +273,18 @@ class ImageDataArrays:
         return sources
 
 
-    def _align_arrays(self, sources: list[NamedArrays]) -> dict[str, np.ndarray]:
+    def _align_arrays(self, sources: list[NamedArrays], subdir: str | None = None) -> dict[str, np.ndarray]:
         """
         Restrict every source to the intersection of indices present in all sources, and merge their named arrays
-        into a single dict keyed by array name, ordered consistently with that shared set of indices.
+        into a single dict keyed by array name, ordered consistently with that shared set of indices. Any image
+        missing from at least one source (e.g. one PyBDSF failed on) is dropped, and the drop is logged per source.
 
         Parameters
         ----------
         sources : list[NamedArrays]
             The not-yet-aligned arrays from each data source, as returned by `_gather_source_arrays`.
+        subdir : str | None, optional
+            The subdirectory being aligned, used only to label the log message, by default None
 
         Returns
         -------
@@ -289,15 +293,42 @@ class ImageDataArrays:
         """
         intersect = reduce(lambda x, y: np.intersect1d(x, y, assume_unique=True),
                            (source.indices for source in sources))
+        self._log_dropped(sources, intersect, subdir)
 
         aligned: dict[str, np.ndarray] = {}
-        for arrays, indices in sources:
-            indices = np.asarray(indices)
+        for source in sources:
+            indices = np.asarray(source.indices)
             sorter = np.argsort(indices)
             order = sorter[np.searchsorted(indices, intersect, sorter=sorter)]
-            for name, values in arrays.items():
+            for name, values in source.arrays.items():
                 aligned[name] = np.asarray(values)[order]
         return aligned
+
+
+    def _log_dropped(self, sources: list[NamedArrays], kept: np.ndarray, subdir: str | None = None) -> None:
+        """
+        Log how many images alignment kept, and, when any were dropped, how many each source was missing. Dropped
+        images never reach a downstream consumer (e.g. completeness), so this is the only record that they existed.
+
+        Parameters
+        ----------
+        sources : list[NamedArrays]
+            The not-yet-aligned arrays from each data source.
+        kept : np.ndarray
+            The indices present in every source.
+        subdir : str | None, optional
+            The subdirectory being aligned, used only to label the message, by default None
+        """
+        label = f' for {subdir}' if subdir else ''
+        union = reduce(np.union1d, (np.asarray(source.indices) for source in sources))
+        n_dropped = len(union) - len(kept)
+        if n_dropped == 0:
+            self.logger.info(f'Aligned all {len(kept)} images{label}; none dropped')
+            return
+
+        missing = ', '.join(f'{source.name} {len(np.setdiff1d(union, source.indices))}' for source in sources)
+        self.logger.warning(f'Aligned {len(kept)} of {len(union)} images{label}; dropped {n_dropped} missing from at '
+                            f'least one source (missing per source: {missing})')
 
 
     def _compute_peak_fluxes(self,
@@ -425,7 +456,7 @@ class ImageDataArrays:
             'sigma_clipped_rmsds': sigma_clipped_rmsds,
             'unclipped_rmsds': unclipped_rmsds,
         }
-        return NamedArrays(arrays, log_ana_inds)
+        return NamedArrays(arrays, log_ana_inds, 'pybdsf_logs')
 
 
     def get_residual_arrays(self, subdir: str) -> NamedArrays:
@@ -449,7 +480,7 @@ class ImageDataArrays:
                                                              pattern=r'.*?\D+(\d+)\.fits$',
                                                              return_nums=True,
                                                              expected_shape=(80, 80))
-        return NamedArrays({'residual_images': residual_images}, residual_indexes)  # type: ignore
+        return NamedArrays({'residual_images': residual_images}, residual_indexes, 'pybdsf_residual_images')  # type: ignore
 
 
     def get_model_arrays(self, subdir: str) -> NamedArrays:
@@ -473,7 +504,7 @@ class ImageDataArrays:
                                                        pattern=r'.*?\D+(\d+)\.fits$',
                                                        return_nums=True,
                                                        expected_shape=(80, 80))
-        return NamedArrays({'model_images': model_images}, model_indexes)  # type: ignore
+        return NamedArrays({'model_images': model_images}, model_indexes, 'pybdsf_model_images')  # type: ignore
 
 
     def get_dataset_arrays_from_h5(self) -> NamedArrays:
@@ -493,7 +524,7 @@ class ImageDataArrays:
             images = train_data['images'][:]
             data_inds = train_data['indices'][:]
             las_values = train_data['cat_info']['LAS'][:]
-        return NamedArrays({'images': images, 'las_values': las_values}, data_inds)  # type: ignore
+        return NamedArrays({'images': images, 'las_values': las_values}, data_inds, 'dataset_h5')  # type: ignore
 
 
     def get_dataset_arrays_from_files(self, subdir: str) -> NamedArrays:
