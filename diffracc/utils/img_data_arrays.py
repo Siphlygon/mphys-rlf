@@ -84,7 +84,8 @@ class ImageDataArrays:
     def __init__(self,
                  config_name: str,
                  load_from_files: bool = True,
-                 mmap_mode: Literal['r+', 'r', 'w+', 'c'] | None = None):
+                 mmap_mode: Literal['r+', 'r', 'w+', 'c'] | None = None,
+                 only: Literal['generated', 'dataset'] | None = None):
         """
         Initializes the ImageDataArrays class by loading or generating the necessary numpy arrays for the specified
         subdirectories based on the provided configuration. If load_from_files is True, it attempts to load the arrays
@@ -101,45 +102,51 @@ class ImageDataArrays:
             Whether to attempt loading from existing numpy files, by default True
         mmap_mode : Literal['r+', 'r', 'w+', 'c'] | None, optional
             The memory mapping mode for loading numpy arrays, by default None
+        only : Literal['generated', 'dataset'] | None, optional
+            Build or load only one side of the config, leaving the other side's attribute as None, by default None
+            (both). Use it when a consumer needs one side only (e.g. completeness on the generated images), so the
+            other side's PyBDSF outputs and dataset neither need to exist nor get loaded.
         """
         self.logger = get_logger(__name__, logging.DEBUG)
         self.du = DistributedUtils()
         self.config = paths.config[config_name]
 
+        if only not in (None, 'generated', 'dataset'):
+            raise ValueError(f"only must be None, 'generated' or 'dataset', got {only!r}")
+
+        self.generated_data: SubdirData | None = None
+        self.dataset_data: SubdirData | None = None
+
+        sides = {'generated': self.config['generated_subdir'], 'dataset': self.config['dataset_subdir']}
+        if only is not None:
+            sides = {only: sides[only]}
+
         any_dirty = False
 
-        for subdir in [self.config['generated_subdir'], self.config['dataset_subdir']]:
-            self.logger.debug(f'Entering image data arrays for subdir {subdir}')
+        for side, subdir in sides.items():
+            self.logger.debug(f'Entering image data arrays for {side} subdir {subdir}')
 
+            subdir_data = None
             if load_from_files:
                 try:
                     subdir_data = self.load_from_cache(subdir, mmap_mode=mmap_mode)
                     self.logger.debug(f'Loaded from files for subdir {subdir}')
-                    if subdir == self.config['generated_subdir']:
-                        self.generated_data = subdir_data
-                    else:
-                        self.dataset_data = subdir_data
-                    continue
                 except Exception:
                     self.logger.debug(f'Failed to load cache for {subdir}, regenerating from source files')
-                    any_dirty = True
 
-            # Assume we are using a HDF5 dataset if the subdir is the dataset subdir and the train_data_path is not
-            # 'None' (corresponding to the dr2 cutouts, which do not have a dataset h5 file)
-            use_dataset_h5 = subdir == self.config['dataset_subdir'] and self.config['train_data_path'] != 'None'
+            if subdir_data is None:
+                any_dirty = True
+                use_dataset_h5 = self._uses_dataset_h5(subdir)
 
-            # Gather the source arrays from the various data sources (log analyzer, residual/model images, dataset, and
-            # catalog if not using HDF5), align them to a common set of indices, and build the SubdirData object
-            sources = self._gather_source_arrays(subdir, use_dataset_h5)
-            aligned = self._align_arrays(sources)
-            subdir_data = self._build_subdir_data(subdir, aligned, use_dataset_h5)
+                # Gather the source arrays from the various data sources (log analyzer, residual/model images,
+                # dataset, and catalog if not using HDF5), align them to a common set of indices, and build the
+                # SubdirData object
+                sources = self._gather_source_arrays(subdir, use_dataset_h5)
+                aligned = self._align_arrays(sources, subdir=subdir)
+                subdir_data = self._build_subdir_data(subdir, aligned, use_dataset_h5)
+                self.save_arrays(subdir, **vars(subdir_data))
 
-            self.logger.debug('saved all parameters to subdir_data')
-            if subdir == self.config['generated_subdir']:
-                self.generated_data = subdir_data
-            else:
-                self.dataset_data = subdir_data
-            self.save_arrays(subdir, **vars(subdir_data))
+            setattr(self, f'{side}_data', subdir_data)
 
         if any_dirty:
             self.logger.debug('Done! Regenerated and saved image data arrays for subdirs missing a cache.')
@@ -627,8 +634,12 @@ if __name__ == "__main__":
     parser.add_argument("--config",
                         help=f"Which config to use for image data arrays, as defined in {paths.PROGRAM_CONFIG.name}",
                         type=str)
+    parser.add_argument("--only",
+                        help="Build only one side of the config, 'generated' or 'dataset' (default: both)",
+                        choices=['generated', 'dataset'],
+                        default=None)
     args = parser.parse_args()
 
     # constructing the object saves the numpy arrays if they don't exist
-    ImageDataArrays(args.config)
+    ImageDataArrays(args.config, only=args.only)
     print("done")
