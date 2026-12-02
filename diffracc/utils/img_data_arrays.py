@@ -2,18 +2,28 @@ import argparse
 import logging
 from dataclasses import dataclass, field
 from functools import reduce
+from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import h5py
 import numpy as np
 
-from ..analysis.log_analyzer import get_model_flux, get_rms, get_sigma_clipped_mean, get_sigma_clipped_rms
+from ..analysis.log_analyzer import (
+    get_model_flux,
+    get_rms,
+    get_sigma_clipped_mean,
+    get_sigma_clipped_rms,
+)
 from ..las.angular_size_estimator import AngularSizeEstimator
 from ..utils import paths
 from .distributed import DistributedUtils
 from .logger import get_logger
 from .power_transform import PeakFluxPowerTransformer
-from .recursive_file_analyzer import RecursiveFileAnalyzer, get_fits_primaryhdu_data, get_fits_primaryhdu_header
+from .recursive_file_analyzer import (
+    RecursiveFileAnalyzer,
+    get_fits_primaryhdu_data,
+    get_fits_primaryhdu_header,
+)
 
 
 def _empty_array() -> np.ndarray:
@@ -136,6 +146,50 @@ class ImageDataArrays:
             self.logger.debug('Done! All image data arrays loaded from cache; not re-saving.')
 
 
+    # ---------- CACHE LOCATION ----------
+    def _uses_dataset_h5(self, subdir: str) -> bool:
+        """
+        Whether a subdir's arrays come from the configured HDF5 dataset: true for the dataset subdir unless
+        train_data_path is 'None' (the dr2 cutouts, which have no dataset h5 file).
+
+        Parameters
+        ----------
+        subdir : str
+            The subdirectory name.
+
+        Returns
+        -------
+        bool
+            Whether the subdir's dataset arrays are read from the configured HDF5 file.
+        """
+        return subdir == self.config['dataset_subdir'] and self.config['train_data_path'] != 'None'
+
+
+    def _cache_dir(self, subdir: str) -> Path:
+        """
+        The directory a subdir's cached arrays are saved to and loaded from.
+
+        Arrays read from an HDF5 dataset are cached per HDF5 file, under `nparrays/<dataset_subdir>/<h5 file stem>/`.
+        Configs share a dataset subdir but not a training set, so caching on the subdir alone handed every config the
+        arrays of whichever h5 file happened to be cached first. Everything else is cached under `nparrays/<subdir>/`.
+        This keys on the file name only: two different files saved under the same name still share a cache.
+
+        Parameters
+        ----------
+        subdir : str
+            The subdirectory name.
+
+        Returns
+        -------
+        Path
+            The cache directory for the subdir.
+        """
+        cache_dir = paths.NP_ARRAY_PARENT / subdir
+        if self._uses_dataset_h5(subdir):
+            cache_dir = cache_dir / Path(self.config['train_data_path']).stem
+        return cache_dir
+
+
     # ---------- DATA EXTRACTION ----------
     def load_from_cache(self,
                         subdir: str,
@@ -155,13 +209,13 @@ class ImageDataArrays:
         SubdirData
             An instance of SubdirData containing the loaded numpy arrays.
         """
-        self.logger.debug('Attempting to load from files')
-        parent = paths.NP_ARRAY_PARENT
+        cache_dir = self._cache_dir(subdir)
+        self.logger.debug(f'Attempting to load from files in {cache_dir}')
         subdir_data = SubdirData()
         for array_name in subdir_data.get_array_names():
             try:
                 array = np.load(
-                    parent / subdir / (array_name + '.npy'),
+                    cache_dir / (array_name + '.npy'),
                     mmap_mode=mmap_mode,
                     allow_pickle=False,
                 )
@@ -508,16 +562,14 @@ class ImageDataArrays:
         only_subdirs : set[str] | None, optional
             Which specific subdirectories to save arrays for, by default None
         """
-        parent = paths.NP_ARRAY_PARENT
-        dataset_dict = vars(self.dataset_data)
-        generated_dict = vars(self.generated_data)
-        for subdir_dict, subdir in zip([dataset_dict, generated_dict],
+        for subdir_data, subdir in zip([self.dataset_data, self.generated_data],
                                        [self.config['dataset_subdir'], self.config['generated_subdir']]):
+            # A side that was not built (see `only` in __init__) has nothing to save
+            if subdir_data is None:
+                continue
             if only_subdirs is not None and subdir not in only_subdirs:
                 continue
-            for key, val in subdir_dict.items():
-                if isinstance(val, np.ndarray):
-                    np.save(parent / subdir / ( key + '.npy' ), val)
+            self.save_arrays(subdir, **vars(subdir_data))
 
 
     def save_arrays(self, subdir: str, **arrays: np.ndarray):
@@ -532,10 +584,11 @@ class ImageDataArrays:
             The numpy arrays to be saved, passed as keyword arguments where the key is the array name and the value is
             the numpy array itself.
         """
-        parent = paths.NP_ARRAY_PARENT
+        cache_dir = self._cache_dir(subdir)
+        cache_dir.mkdir(parents=True, exist_ok=True)
         for key, val in arrays.items():
             if isinstance(val, np.ndarray):
-                np.save(parent / subdir / ( key + '.npy' ), val)
+                np.save(cache_dir / ( key + '.npy' ), val)
 
 
 if __name__ == "__main__":
