@@ -34,6 +34,9 @@ class FlatSettings(StageSettings):
 
 
 FLAT = {"n_bins": 15, "threshold": 5, "label": "x", "enabled": True, "mode": "a", "edges": [0.1, 1.0], "box": [60, 15]}
+# The same settings, with most keys grouped into sections
+SECTIONED = {"n_bins": 15, "binning": {"threshold": 5, "edges": [0.1, 1.0], "box": [60, 15]},
+             "text": {"label": "x", "enabled": True, "mode": "a"}}
 
 
 def from_raw(tmp_path, raw, cls=FlatSettings):
@@ -121,6 +124,19 @@ class TestFromToml:
             from_raw(tmp_path, {"values": [1, 2]}, cls=ListSettings)
 
 
+class TestSections:
+    """Tests for [sections], which group keys for the reader but are read as if the file were flat."""
+
+    def test_keys_in_sections_are_read_like_top_level_keys(self, tmp_path):
+        """Test that grouping keys into sections gives the same settings as the flat file."""
+        assert from_raw(tmp_path, SECTIONED) == from_raw(tmp_path, FLAT)
+
+    def test_a_key_appearing_twice_is_an_error_naming_both_places(self, tmp_path):
+        """Test that a key at the top level and in a section is refused, saying where each copy is."""
+        with pytest.raises(ValueError, match=r"n_bins in the top level, \[extra\]"):
+            from_raw(tmp_path, FLAT | {"extra": {"n_bins": 3}})
+
+
 class TestLoad:
     """Tests for load: freezing on first use, then using the frozen copy."""
 
@@ -173,6 +189,28 @@ class TestLoad:
         FlatSettings.load(stage, overrides={"n_bins": 3})
         assert FlatSettings.from_toml(stage / "flat.toml").n_bins == 3
         assert "Overridden when frozen: n_bins" in (stage / "flat.toml").read_text()
+
+    def test_overrides_replace_a_key_inside_its_section(self, workspace, top_level):
+        """Test that an override is written where its key sits, so the frozen copy keeps the file's sections."""
+        top_level.write_text(tomli_w.dumps(SECTIONED))
+        stage = workspace / "stage"
+
+        assert FlatSettings.load(stage, overrides={"threshold": 3.0}).threshold == 3.0
+
+        frozen = base._read_toml(stage / "flat.toml")
+        assert frozen["binning"]["threshold"] == 3.0
+        assert "threshold" not in frozen
+
+    def test_moving_a_key_to_another_section_is_not_logged_as_a_difference(self, workspace, top_level, recorded):
+        """Test that a frozen copy is compared with the top-level file key by key, whichever section each key is in."""
+        stage = workspace / "stage"
+        FlatSettings.load(stage)
+        top_level.write_text(tomli_w.dumps(SECTIONED))
+        recorded.clear()
+
+        FlatSettings.load(stage)
+
+        assert recorded == []
 
     def test_overrides_on_a_frozen_stage_are_refused(self, workspace, top_level):
         """Test that overriding an already-frozen stage is refused, since the override would not be recorded."""
