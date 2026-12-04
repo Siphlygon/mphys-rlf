@@ -1,8 +1,15 @@
-"""Unit tests for diffracc/utils/paths.py's cast_to_path and rename_files."""
+"""
+Unit tests for diffracc/utils/paths.py: cast_to_path, rename_files and the location functions.
+
+Every location function currently returns the location data has today, so these tests pin those locations: moving a
+caller from a paths constant onto a function must not change where it reads or writes. The workspace fixture points
+every location at a temporary folder.
+"""
 from pathlib import Path
 
 import pytest
 
+from diffracc.utils import paths
 from diffracc.utils.paths import cast_to_path, rename_files
 
 
@@ -81,3 +88,94 @@ class TestRenameFiles:
         rename_files(root, "new_model")
 
         assert (root / "completely_different.txt").exists()
+
+
+class TestRuns:
+    """Tests for the run functions: images_dir, pybdsf_dir and cache_dir."""
+
+    def test_run_locations(self, workspace):
+        """Test that a run's images, PyBDSF outputs and cache are where today's code puts them."""
+        run = "snr5_inclusive_las_tran_clean_loguniform"
+        assert paths.images_dir(run) == workspace / "fits_images" / run
+        assert paths.pybdsf_dir(run, "logs") == workspace / "pybdsf" / "logs" / run
+        assert paths.pybdsf_dir(run, "catalogs") == workspace / "pybdsf" / "catalogs" / run
+        assert paths.pybdsf_dir(run, "gaus_model") == workspace / "pybdsf" / "images" / run / "gaus_model"
+        assert paths.pybdsf_dir(run, "gaus_resid") == workspace / "pybdsf" / "images" / run / "gaus_resid"
+        assert paths.cache_dir(run) == workspace / "nparrays" / run
+
+    def test_dr2_stands_in_for_a_run_under_either_name(self, workspace):
+        """
+        Test that DR2 and today's DR2 folder name give the same locations, so callers still passing config.ini's
+        DATASET_SUBDIR keep working.
+        """
+        folder = "dr2_cutouts_download"
+        for name in (paths.DR2, folder):
+            assert paths.images_dir(name) == workspace / "fits_images" / folder
+            assert paths.pybdsf_dir(name, "logs") == workspace / "pybdsf" / "logs" / folder
+            assert paths.pybdsf_dir(name, "gaus_resid") == workspace / "pybdsf" / "images" / folder / "gaus_resid"
+            assert paths.cache_dir(name) == workspace / "nparrays" / folder
+
+    @pytest.mark.parametrize("bad", ["", ".", "..", "a/b", "../escape", "a\\b"])
+    def test_rejects_names_that_are_not_plain_folder_names(self, workspace, bad):
+        """Test that empty names and paths are rejected rather than joined, so nothing can escape the workspace."""
+        with pytest.raises(ValueError):
+            paths.images_dir(bad)
+        with pytest.raises(ValueError):
+            paths.pybdsf_dir("run", bad)
+
+
+def test_configs_parent_is_diffracc_configs():
+    """Test that the stages' top-level settings TOMLs are read from diffracc/configs/ in the repo."""
+    assert paths.CONFIGS_PARENT == paths.BASE_PARENT / "diffracc" / "configs"
+
+
+class TestDR2:
+    """Tests for the DR2 functions: catalogue_dir, download_dir and preprocessing_dir."""
+
+    def test_today_all_three_are_the_preprocessing_folder(self, workspace):
+        """Test that catalogues, download bookkeeping and derived files all live in datasets/preprocessing today."""
+        expected = workspace / "datasets" / "preprocessing"
+        assert paths.catalogue_dir() == expected
+        assert paths.download_dir() == expected
+        assert paths.preprocessing_dir() == expected
+
+
+class TestDatasetsAndModels:
+    """Tests for the dataset file functions and model_dir."""
+
+    def test_dataset_files(self, workspace):
+        """Test that a dataset's HDF5, cuts summary and flux transform sit side by side in datasets/ today."""
+        name = "snr5_peak500_inclusive_clean"
+        assert paths.dataset_h5(name) == workspace / "datasets" / f"{name}.h5"
+        assert paths.dataset_cuts(name) == workspace / "datasets" / f"{name}.txt"
+        assert paths.dataset_flux_transform(name) == workspace / "datasets" / f"{name}_flux_transform.json"
+
+    def test_model_dir(self, workspace):
+        """Test that a model's folder is under model_results/ today."""
+        assert paths.model_dir("snr5_inclusive_las_tran") == workspace / "model_results" / "snr5_inclusive_las_tran"
+
+
+class TestCreate:
+    """Tests for the create argument."""
+
+    def test_create_makes_the_folder_and_its_parents(self, workspace):
+        """Test that create=True makes a missing folder with every missing parent, as writers need."""
+        folder = paths.pybdsf_dir("run", "gaus_model", create=True)
+        assert folder.is_dir()
+
+    def test_without_create_nothing_is_made(self, workspace):
+        """Test that only asking for a location never touches the disk."""
+        assert not paths.images_dir("run").exists()
+        assert not workspace.exists()
+
+    def test_create_for_a_file_makes_its_folder_only(self, workspace):
+        """Test that create=True on a file function makes the folder the file goes in, not the file."""
+        h5 = paths.dataset_h5("name", create=True)
+        assert h5.parent.is_dir()
+        assert not h5.exists()
+
+
+def test_locations_follow_a_monkeypatched_constant(tmp_path, monkeypatch):
+    """Test that the location functions read the constants when called, as the workspace fixture relies on."""
+    monkeypatch.setattr(paths, "MODEL_PARENT", tmp_path / "elsewhere")
+    assert paths.model_dir("m") == tmp_path / "elsewhere" / "m"

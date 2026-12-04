@@ -21,8 +21,8 @@ DATASET_PARENT = STORAGE_PARENT / "datasets"
 MAXVALS = "maxvals.npy"
 
 # Model configuration presets
-CONFIG_PARENT = BASE_PARENT / "diffracc/model/configs"
-MODEL_CONFIGS = IndexedOrderedDict({f.stem: f for f in CONFIG_PARENT.glob("*.json")})
+MODEL_CONFIG_PARENT = BASE_PARENT / "diffracc/model/configs"
+MODEL_CONFIGS = IndexedOrderedDict({f.stem: f for f in MODEL_CONFIG_PARENT.glob("*.json")})
 
 # Config file
 PROGRAM_CONFIG = BASE_PARENT / "diffracc/config.ini"
@@ -31,6 +31,9 @@ config.read( PROGRAM_CONFIG )
 
 # PYBDSF config
 PYBDSF_CONFIG = BASE_PARENT / "diffracc/analysis/pybdsf_config.toml"
+
+# Each pipeline stage's top-level (editable) settings TOML, read by diffracc/settings/
+CONFIGS_PARENT = BASE_PARENT / "diffracc/configs"
 
 # Model Names of models to download and copy
 MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
@@ -69,22 +72,15 @@ RAW_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-release-v1.2-LM_opt_mass.f
 COMPONENT_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-components-v1.1.fits"
 
 CUTOUTS_PATH = FITS_PARENT / "dr2_cutouts_download"
-# COMBINED_CUTOUTS_PATH_H5 = PREPROCESSING_PARENT / "hardcastle_catalogue_with_images.h5"
-# COMBINED_CUTOUTS_PATH_FITS = PREPROCESSING_PARENT / "hardcastle_catalogue_with_images.fits"
 
 DATASET_PATH_H5 = DATASET_PARENT / "clean_hardcastle_catalogue.h5"
-DATASET_PATH_FITS = DATASET_PARENT / "clean_hardcastle_catalogue.fits"
-# Paths for training data processing
-# LOFAR_DATA_PATH = IMG_DATA_PARENT / "LOFAR" / "LOFAR_Dataset.h5"
-# MOSAIC_DIR = IMG_DATA_PARENT / "LOFAR" / "mosaics"
-# CUTOUTS_DIR = IMG_DATA_PARENT / "LOFAR" / "cutouts"
-# LOFAR_RES_CAT = IMG_DATA_PARENT / "LOFAR" / "6-LoTSS_DR2-public-resolved_sources.csv"
 
 
-def cast_to_path(path):
+def cast_to_path(path: str | Path) -> Path:
     """
-    Cast a string object to a Path object. If the input is already a Path object,
-    return it as is. If not Path or str, raise a TypeError.
+    Cast a string object to a Path object.
+    
+    If the input is already a Path object, return it as is. If not Path or str, raise a TypeError.
 
     Parameters
     ----------
@@ -110,10 +106,9 @@ def cast_to_path(path):
             raise TypeError(f"Expected Path or str, got {type(path)}")
 
 
-def rename_files(path, model_name_new, model_name_old=None):
+def rename_files(path: Path, model_name_new: str, model_name_old: str | None = None):
     """
-    Rename all files in the given directory and its subdirectories that contain
-    the old model name to the new model name.
+    Rename all files in the given directory and its subdirectories that contain the old model name to the new model name.
 
     Parameters
     ----------
@@ -136,21 +131,272 @@ def rename_files(path, model_name_new, model_name_old=None):
             rename_files(file, model_name_new, model_name_old)
 
 
-if __name__ == "__main__":
+# ======================================================================================================================
+# LOCATIONS AS FUNCTIONS
+# Code asks for a location, e.g. ``images_dir(run)`` or ``model_dir(name)``, instead of joining the constants above
+# itself. For now every function returns the location that data has today, so moving callers onto them changes nothing.
+# Once every caller goes through here, switching to the new workspace layout (surveys/, datasets/, models/, runs/) is a
+# change to these functions, plus moving the data.
+#
+# Code that writes should pass create=True: the folder (or, for a file, its folder) is then made first, with any missing
+# parents.
+# ======================================================================================================================
 
-    print("Base directories for code base & storage")
-    print(f"\tBASE_PARENT: {BASE_PARENT}")
-    print(f"\tSTORAGE_PARENT: {STORAGE_PARENT}")
+# The name under which the DR2 cutouts stand in for a run, and the folder name their files use today. Either name refers
+# to DR2, so callers still passing config.ini's DATASET_SUBDIR keep working.
+DR2 = "dr2"
+_DR2_FOLDER = "dr2_cutouts_download"
 
-    print("\nThree main storage folders.")
-    print(f"\tMODEL_PARENT: {MODEL_PARENT}")
-    print(f"\tANALYSIS_PARENT: {ANALYSIS_PARENT}")
-    print(f"\tIMG_DATA_PARENT: {IMG_DATA_PARENT}")
 
-    print("\nFolders for different kinds of image data")
-    print(f"\tLOFAR_DATA_PARENT: {IMG_DATA_PARENT}/LOFAR")
-    print(f"\tFIRST_DATA_PARENT: {IMG_DATA_PARENT}/FIRST")
+def _check_name(name: str, what: str) -> str:
+    """
+    Check that a name is a single plain folder name, not empty and not a path.
 
-    print("\nTrain data subsets")
-    for k, v in LOFAR_SUBSETS.items():
-        print(f"\t{k}: {v}")
+    Parameters
+    ----------
+    name : str
+        The name to check.
+    what : str
+        What the name is of, for the error message.
+
+    Returns
+    -------
+    str
+        The name, unchanged.
+
+    Raises
+    ------
+    ValueError
+        If the name is empty, or contains a path separator or is a relative reference like "..".
+    """
+    if not isinstance(name, str) or not name or name in {".", ".."} or "/" in name or "\\" in name:
+        raise ValueError(f"{what} must be a plain folder name, got {name!r}")
+    return name
+
+
+def _dir(path: Path, create: bool) -> Path:
+    """Return a folder, making it (and any missing parents) first if create is set."""
+    if create:
+        path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def _file(path: Path, create: bool) -> Path:
+    """Return a file path, making its folder (and any missing parents) first if create is set."""
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+# ---------- RUNS (or DR2, standing in for one) ----------
+def _run_folder(run: str) -> str:
+    """
+    The folder name a run's files use today: the run name itself, or for DR2, its cutout folder name.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2 (or its old folder name).
+
+    Returns
+    -------
+    str
+        The folder name.
+    """
+    _check_name(run, "run")
+    return _DR2_FOLDER if run in {DR2, _DR2_FOLDER} else run
+
+
+def images_dir(run: str, create: bool = False) -> Path:
+    """
+    The folder of a run's sampled FITS images, or for DR2, the DR2 cutouts.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The images folder.
+    """
+    return _dir(FITS_PARENT / _run_folder(run), create)
+
+
+def pybdsf_dir(run: str, kind: str, create: bool = False) -> Path:
+    """
+    The folder of one kind of PyBDSF output for a run, or for DR2.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    kind : str
+        "logs", "catalogs", or an exported PyBDSF image type such as "gaus_model" or "gaus_resid".
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The PyBDSF output folder.
+    """
+    _check_name(kind, "PyBDSF output kind")
+    folder = _run_folder(run)
+    if kind == "logs":
+        return _dir(PYBDSF_LOG_PARENT / folder, create)
+    if kind == "catalogs":
+        return _dir(PYBDSF_CATALOG_PARENT / folder, create)
+    return _dir(PYBDSF_EXPORT_IMAGE_PARENT / folder / kind, create)
+
+
+def cache_dir(run: str, create: bool = False) -> Path:
+    """
+    The folder of a run's cached arrays, or DR2's (safe to delete; rebuilt on demand).
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The cache folder.
+    """
+    return _dir(NP_ARRAY_PARENT / _run_folder(run), create)
+
+
+# ---------- DR2 (the survey's downloads and the files made from them) ----------
+def catalogue_dir(create: bool = False) -> Path:
+    """
+    The folder of the DR2 catalogues, as downloaded.
+
+    Parameters
+    ----------
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The catalogue folder.
+    """
+    return _dir(PREPROCESSING_PARENT, create)
+
+
+def download_dir(create: bool = False) -> Path:
+    """
+    The folder of the DR2 download bookkeeping (positions to fetch, download errors).
+
+    Parameters
+    ----------
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The download folder.
+    """
+    return _dir(PREPROCESSING_PARENT, create)
+
+
+def preprocessing_dir(create: bool = False) -> Path:
+    """
+    The folder of files derived from the DR2 downloads (e.g. the stripped catalogue, cutout quality flags).
+
+    Parameters
+    ----------
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The preprocessing folder.
+    """
+    return _dir(PREPROCESSING_PARENT, create)
+
+
+# ---------- DATASETS ----------
+def dataset_h5(name: str, create: bool = False) -> Path:
+    """
+    A training dataset's HDF5 file.
+
+    Parameters
+    ----------
+    name : str
+        The dataset name, e.g. "snr5_peak500_inclusive_clean".
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The HDF5 file path.
+    """
+    return _file(DATASET_PARENT / f"{_check_name(name, 'dataset')}.h5", create)
+
+
+def dataset_cuts(name: str, create: bool = False) -> Path:
+    """
+    A training dataset's summary of how many sources each cut removed.
+
+    Parameters
+    ----------
+    name : str
+        The dataset name.
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The cuts summary file path.
+    """
+    return _file(DATASET_PARENT / f"{_check_name(name, 'dataset')}.txt", create)
+
+
+def dataset_flux_transform(name: str, create: bool = False) -> Path:
+    """
+    The flux transform fitted on a training dataset.
+
+    Parameters
+    ----------
+    name : str
+        The dataset name.
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The flux transform JSON file path.
+    """
+    return _file(DATASET_PARENT / f"{_check_name(name, 'dataset')}_flux_transform.json", create)
+
+
+# ---------- MODELS ----------
+def model_dir(name: str, create: bool = False) -> Path:
+    """
+    A trained model's folder.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The model folder.
+    """
+    return _dir(MODEL_PARENT / _check_name(name, "model"), create)
