@@ -25,6 +25,8 @@ dependencies = [
     "nvidia-ml-py3",
     "indexed",
     "tenacity",
+    "tomli",
+    "tomli-w"
 ]
 authors = [
   {name = "Ashley Parr", email = "ashley.parr@protonmail.com"},
@@ -51,6 +53,7 @@ diffracc = ["*.toml", "*.dat"]
 test = [
   "pytest",
   "pytest-cov",
+  "pytest-testmon"
 ]
 
 [tool.pytest.ini_options]

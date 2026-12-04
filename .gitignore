@@ -45,3 +45,6 @@ flagfiles/
 # Python virtual environments
 .venv/
 venv/
+
+# pytest-testmon dependency database
+.testmondata*
