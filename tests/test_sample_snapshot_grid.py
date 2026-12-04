@@ -139,6 +139,7 @@ def _save_snapshot(model_dir, model, iteration=10):
     return path
 
 
+@pytest.mark.slow
 class TestSampleGrid:
     """
     Unit tests for the `sample_grid` function in sample_snapshot_grid.py, which generates a grid of samples from a

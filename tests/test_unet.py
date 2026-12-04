@@ -257,6 +257,7 @@ class TestUnetDropoutGating:
             without_context_train = model(x, time, context=None)
         torch.testing.assert_close(with_context_train, without_context_train)
 
+    @pytest.mark.slow
     def test_multi_condition_drops_all_features_jointly_at_the_nominal_rate(self, monkeypatch):
         """
         Test that with multiple conditions the *fully unconditional* state - the one classifier-free guidance

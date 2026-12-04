@@ -3,11 +3,13 @@ End-to-end tests for the completeness estimation pipeline, including _detect_moc
 _compute_completeness_per_bin, and _fit_function.
 """
 import numpy as np
+import pytest
 
 
 class TestEstimateCompleteness:
     """End-to-end test tying _detect_mock_sources, _compute_completeness_per_bin, and _fit_function together."""
 
+    @pytest.mark.slow
     def test_runs_end_to_end_and_completeness_rises_with_flux(self,
                                                               completeness_estimator_factory,
                                                               monkeypatch,

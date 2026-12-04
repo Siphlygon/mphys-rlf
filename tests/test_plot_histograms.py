@@ -100,6 +100,7 @@ class TestHistogramPlotterSetUpFigure:
         assert plotter.bin_count == 10
 
 
+@pytest.mark.slow
 class TestHistogramPlotterPlotHistograms:
     """Tests for the plot_histograms method of the HistogramPlotter class."""
 

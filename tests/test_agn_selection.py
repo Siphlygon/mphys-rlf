@@ -559,6 +559,7 @@ class TestGetWise3Absmag:
         assert np.isnan(result)
 
 
+@pytest.mark.slow
 class TestPlotRlagnSelectionContour:
     """
     Smoke test for the plotting function itself - forced onto the Agg backend (see module-level matplotlib.use at

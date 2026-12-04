@@ -25,7 +25,6 @@ dependencies = [
     "nvidia-ml-py3",
     "indexed",
     "tenacity",
-    "tomli"
 ]
 authors = [
   {name = "Ashley Parr", email = "ashley.parr@protonmail.com"},
@@ -37,7 +36,7 @@ license = "MIT"
 license-files = ["LICEN[CS]E.*"]
 
 [project.urls]
-Repository = "https://github.com/solalunara/MPhys-RLF"
+Repository = "https://github.com/Siphlygon/MPhys-RLF"
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -56,3 +55,6 @@ test = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: takes about 0.5 s or more (sampling, model forward passes, full figures); deselect with -m \"not slow\"",
+]

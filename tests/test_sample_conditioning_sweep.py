@@ -131,6 +131,7 @@ def _write_train_h5(path, n=30, seed=0):
         f.create_dataset("cat_info", data=np.array([(v,) for v in las_values], dtype=[("LAS", "f4")]))
 
 
+@pytest.mark.slow
 class TestSweepConditioning:
     """
     Unit tests for the `sweep_conditioning` function in sample_conditioning_sweep.py, which performs a sweep over
