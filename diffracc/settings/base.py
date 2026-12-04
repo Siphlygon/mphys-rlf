@@ -1,0 +1,350 @@
+"""
+The base class for a pipeline stage's settings, read from the stage's TOML file in ``paths.CONFIGS_PARENT``.
+
+Each stage (e.g. cosmology, sampling, completeness) has one TOML file of settings and one frozen dataclass that holds
+them, subclassing ``StageSettings``. All reading, checking and freezing goes through this module, so every stage handles
+its settings the same way.
+
+The rules the base class enforces:
+* Every field must be specified in the TOML; there are no defaults.
+* Unknown keys raise errors. ``[sections]`` may group keys for the reader, but keys are read as if the file were flat:
+  which section a key sits in does not matter, and each key may appear only once.
+* Values are checked against each field's type: float, int, bool, str, a tuple of these, or a ``Literal`` of allowed
+  values. TOML arrays become tuples, and integers are accepted for float fields.
+* Settings are frozen on first use into a separate, "local" file in the stage's folder. Reading from there is the
+  priority; otherwise, the top-level file is read and frozen into the local file.
+
+A subclass adds its own checks by overriding ``validate``. That runs after the type checks every time a settings object
+is made, so an invalid settings object can never exist.
+"""
+from __future__ import annotations
+
+import dataclasses
+import os
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, ClassVar, Literal, get_args, get_origin, get_type_hints
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    import tomli as tomllib
+
+import tomli_w
+from typing_extensions import Self
+
+from ..utils import paths
+from ..utils.logger import get_logger
+
+logger = get_logger("diffracc.settings.base")
+
+
+def _check(name: str, value: Any, annotation: Any) -> Any:
+    """
+    Check a value against a field's type, converting TOML arrays to tuples and integers to floats where the type asks.
+
+    This current supports the following data types:
+    - primitive types: float, int, bool, str
+    - tuples of the above, e.g. tuple[float, int] or tuple[float, ...]
+    - Literal types, e.g. Literal["option1", "option2"]
+    
+    Parameters
+    ----------
+    name : str
+        The field name (or element, e.g. "box[1]"), for error messages.
+    value : Any
+        The value to check.
+    annotation : Any
+        The field's type: float, int, bool, str, a tuple of these, or a Literal.
+
+    Returns
+    -------
+    Any
+        The value, converted where needed.
+
+    Raises
+    ------
+    TypeError
+        If the value has the wrong type, or the field's type is not one of those above.
+    ValueError
+        If the value is not one of a Literal's options, or an array has the wrong length.
+    """
+    origin, args = get_origin(annotation), get_args(annotation)
+
+    if origin is Literal:
+        if value not in args:
+            raise ValueError(f"{name} must be one of {list(args)}, got {value!r}")
+        return value
+
+    if origin is tuple:
+        if not isinstance(value, (list, tuple)):
+            raise TypeError(f"{name} must be an array, got {value!r}")
+        if len(args) == 2 and args[1] is Ellipsis:  # tuple[float, ...]: any length
+            args = (args[0],) * len(value)
+        elif len(value) != len(args):
+            raise ValueError(f"{name} must have {len(args)} elements, got {len(value)}")
+        return tuple(_check(f"{name}[{i}]", item, arg) for i, (item, arg) in enumerate(zip(value, args)))
+
+    if annotation in (float, int, bool, str):
+        # bool is a subclass of int in Python, so True must not pass as a number
+        if isinstance(value, bool) and annotation is not bool:
+            raise TypeError(f"{name} must be {annotation.__name__}, got {value!r}")
+        if annotation is float and isinstance(value, int):
+            return float(value)
+        if not isinstance(value, annotation):
+            raise TypeError(f"{name} must be {annotation.__name__}, got {value!r}")
+        return value
+
+    raise TypeError(f"{name} has type {annotation}; settings must be float, int, bool, str, a tuple of these, or a "
+                    "Literal")
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    """Read a TOML file into a dictionary."""
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def _flatten(raw: Mapping[str, Any], source: Path) -> dict[str, Any]:
+    """
+    Lift the keys of every ``[section]`` to the top level, since sections only group keys for the reader.
+
+    Parameters
+    ----------
+    raw : Mapping[str, Any]
+        A TOML file's contents.
+    source : Path
+        Where the contents came from, named in error messages.
+
+    Returns
+    -------
+    dict[str, Any]
+        Every key and its value, whichever section it was in.
+
+    Raises
+    ------
+    ValueError
+        If a key appears more than once, at the top level or in different sections.
+    """
+    flat: dict[str, Any] = {}
+    places: dict[str, list[str]] = {}
+    for key, value in raw.items():
+        if isinstance(value, Mapping):
+            items, where = value.items(), f"[{key}]"
+        else:
+            items, where = [(key, value)], "the top level"
+        for name, item in items:
+            flat[name] = item
+            places.setdefault(name, []).append(where)
+
+    repeated = sorted((name, where) for name, where in places.items() if len(where) > 1)
+    if repeated:
+        listed = "; ".join(f"{name} in {', '.join(where)}" for name, where in repeated)
+        raise ValueError(f"{source}: each key may appear only once, but found {listed}")
+    return flat
+
+
+def _apply_overrides(raw: Mapping[str, Any], overrides: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    A copy of a TOML file's contents with some values replaced, each where its key sits: at the top level or in its
+    section. A key the file does not have is added at the top level, where it is then refused as unknown.
+
+    Parameters
+    ----------
+    raw : Mapping[str, Any]
+        A TOML file's contents.
+    overrides : Mapping[str, Any]
+        The keys to replace and their new values.
+
+    Returns
+    -------
+    dict[str, Any]
+        The contents with the overrides applied.
+    """
+    result = {key: dict(value) if isinstance(value, Mapping) else value for key, value in raw.items()}
+    for name, value in overrides.items():
+        section = next((table for table in result.values() if isinstance(table, dict) and name in table), None)
+        (section if section is not None else result)[name] = value
+    return result
+
+
+def _write_toml(path: Path, raw: Mapping[str, Any], header: str) -> None:
+    """
+    Write a dictionary to a TOML file under a comment header, making its folder if needed.
+
+    The file is written to a temporary file first and then renamed into place, so another process reading it (e.g.
+    another job of the same SLURM array) never sees a half-written file.
+    """
+    text = "".join(f"# {line}\n" for line in header.splitlines()) + "\n" + tomli_w.dumps(dict(raw))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _log_drift(frozen_flat: Mapping[str, Any], frozen: Path, top_level: Path) -> None:
+    """
+    Log one line naming the keys where a frozen copy differs from the current top-level file, if it does.
+
+    Freezing lets the top-level settings change without changing a stage that already ran, so the stage can be re-run
+    with the settings it used before. That can be confusing when the top-level file has changed and the frozen copy has
+    not, so this names the keys that differ.
+
+    Parameters
+    ----------
+    frozen_flat : Mapping[str, Any]
+        The frozen copy's keys and values, with sections flattened.
+    frozen : Path
+        The frozen copy's path.
+    top_level : Path
+        The top-level file's path.
+    """
+    if not top_level.exists():
+        return
+    try:
+        current = _flatten(_read_toml(top_level), top_level)
+    except (tomllib.TOMLDecodeError, ValueError) as exc:
+        logger.debug(f"Could not compare {frozen} with {top_level}: {exc}")
+        return
+    changed = sorted(key for key in frozen_flat.keys() | current.keys() if frozen_flat.get(key) != current.get(key))
+    if changed:
+        logger.info(f"Using frozen {frozen}; it differs from {top_level} in: {', '.join(changed)}")
+
+
+class StageSettings:
+    """
+    Base class for a stage's settings. Subclass it as a ``@dataclass(frozen=True)``, set ``FILENAME``, and declare one
+    field per TOML key.
+    """
+    # The TOML file name, both in paths.CONFIGS_PARENT and in the stage folder it is frozen into
+    FILENAME: ClassVar[str]
+
+    def __post_init__(self) -> None:
+        hints = get_type_hints(type(self))
+        for field in dataclasses.fields(self):  # type: ignore[arg-type]
+            object.__setattr__(self, field.name, _check(field.name, getattr(self, field.name), hints[field.name]))
+        self.validate()
+
+    def validate(self) -> None:
+        """
+        Stage-specific checks, run every time a settings object is made, after the type checks. Override to add them,
+        raising ValueError for a bad value. The base implementation checks nothing.
+        """
+
+    @classmethod
+    def _from_raw(cls, raw: Mapping[str, Any], source: Path) -> Self:
+        """
+        Build settings from a TOML file's contents, with sections flattened, refusing unknown and missing keys.
+
+        Parameters
+        ----------
+        raw : Mapping[str, Any]
+            The TOML contents.
+        source : Path
+            Where the contents came from, named in error messages.
+
+        Returns
+        -------
+        Self
+            The checked settings.
+
+        Raises
+        ------
+        ValueError, TypeError
+            If the contents are invalid; the message names the source and lists every unknown and missing key.
+        """
+        flat = _flatten(raw, source)
+        names = {field.name for field in dataclasses.fields(cls)}  # type: ignore[arg-type]
+        unknown = sorted(set(flat) - names)
+        missing = sorted(names - set(flat))
+        problems = []
+        if unknown:
+            problems.append(f"unknown {', '.join(unknown)}")
+        if missing:
+            problems.append(f"missing {', '.join(missing)}")
+        if problems:
+            raise ValueError(f"{source}: invalid {cls.__name__}: {'; '.join(problems)}")
+
+        try:
+            return cls(**flat)
+        except (ValueError, TypeError) as exc:
+            raise type(exc)(f"{source}: {exc}") from exc
+
+    @classmethod
+    def from_toml(cls, path: str | Path) -> Self:
+        """
+        Read and check settings from a TOML file.
+
+        Parameters
+        ----------
+        path : str | Path
+            The TOML file.
+
+        Returns
+        -------
+        Self
+            The checked settings.
+        """
+        path = Path(path)
+        return cls._from_raw(_read_toml(path), path)
+
+    @classmethod
+    def load(cls, stage_dir: str | Path, overrides: Mapping[str, Any] | None = None) -> Self:
+        """
+        The settings a stage should use, frozen into its folder on first use.
+
+        If ``stage_dir/<FILENAME>`` exists, it is used as it is. Otherwise the top-level file is read, any overrides are
+        applied, and the result is checked and written to ``stage_dir/<FILENAME>`` before being returned. To apply a
+        changed top-level file to a stage that is already frozen, delete its frozen copy.
+
+        Parameters
+        ----------
+        stage_dir : str | Path
+            The folder the stage writes its outputs to, which holds the frozen copy. Made if needed.
+        overrides : Mapping[str, Any] | None, optional
+            Values replacing the top-level file's, recorded in the frozen copy, by default None. Only allowed when
+            freezing, so the frozen copy always records exactly what was used.
+
+        Returns
+        -------
+        Self
+            The settings to use.
+
+        Raises
+        ------
+        ValueError
+            If overrides are given for a stage that is already frozen.
+        FileNotFoundError
+            If there is neither a frozen copy nor a top-level file.
+        """
+        frozen = Path(stage_dir) / cls.FILENAME
+        top_level = paths.CONFIGS_PARENT / cls.FILENAME
+
+        if frozen.exists():
+            if overrides:
+                raise ValueError(f"{frozen} is already frozen, so overrides would not be recorded in it. Delete it to "
+                                 f"freeze again with these overrides: {', '.join(sorted(overrides))}.")
+            raw = _read_toml(frozen)
+            settings = cls._from_raw(raw, frozen)
+            _log_drift(_flatten(raw, frozen), frozen, top_level)
+            return settings
+
+        raw = _apply_overrides(_read_toml(top_level), overrides or {})
+        settings = cls._from_raw(raw, top_level)
+
+        # Name a top-level file in the repo by its repo path, so records copied between machines carry no machine paths
+        in_repo = top_level.is_relative_to(paths.BASE_PARENT)
+        shown = top_level.relative_to(paths.BASE_PARENT).as_posix() if in_repo else str(top_level)
+        header = (f"Frozen copy of {cls.FILENAME}: what this stage used, and what it uses if run again.\n"
+                  f"Edit {shown} to change future work; delete this file to apply it here.")
+        if overrides:
+            header += f"\nOverridden when frozen: {', '.join(sorted(overrides))}"
+        _write_toml(frozen, raw, header)
+        logger.info(f"Froze {cls.FILENAME} into {frozen.parent}")
+        return settings

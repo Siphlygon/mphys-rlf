@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "diffracc"
 version = "1.0.0"
+requires-python = ">=3.10"
 dependencies = [
     "numpy",
     "matplotlib",
@@ -26,7 +27,8 @@ dependencies = [
     "indexed",
     "tenacity",
     "tomli",
-    "tomli-w"
+    "tomli-w",
+    "typing-extensions"
 ]
 authors = [
   {name = "Ashley Parr", email = "ashley.parr@protonmail.com"},
