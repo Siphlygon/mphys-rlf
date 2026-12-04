@@ -134,16 +134,14 @@ def rename_files(path: Path, model_name_new: str, model_name_old: str | None = N
 # ======================================================================================================================
 # LOCATIONS AS FUNCTIONS
 # Code asks for a location, e.g. ``images_dir(run)`` or ``model_dir(name)``, instead of joining the constants above
-# itself. For now every function returns the location that data has today, so moving callers onto them changes nothing.
-# Once every caller goes through here, switching to the new workspace layout (surveys/, datasets/, models/, runs/) is a
-# change to these functions, plus moving the data.
+# itself, so files and folders can be moved by changing these functions alone, without touching the code that uses them.
 #
 # Code that writes should pass create=True: the folder (or, for a file, its folder) is then made first, with any missing
 # parents.
 # ======================================================================================================================
 
-# The name under which the DR2 cutouts stand in for a run, and the folder name their files use today. Either name refers
-# to DR2, so callers still passing config.ini's DATASET_SUBDIR keep working.
+# The name under which the DR2 cutouts stand in for a run, and the folder their files are stored under. Either name
+# refers to DR2, so config.ini's DATASET_SUBDIR (the folder name) works too.
 DR2 = "dr2"
 _DR2_FOLDER = "dr2_cutouts_download"
 
@@ -191,7 +189,7 @@ def _file(path: Path, create: bool) -> Path:
 # ---------- RUNS (or DR2, standing in for one) ----------
 def _run_folder(run: str) -> str:
     """
-    The folder name a run's files use today: the run name itself, or for DR2, its cutout folder name.
+    The folder name a run's files are stored under: the run name itself, or for DR2, its cutout folder name.
 
     Parameters
     ----------

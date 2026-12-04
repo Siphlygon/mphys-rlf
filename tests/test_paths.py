@@ -1,9 +1,8 @@
 """
 Unit tests for diffracc/utils/paths.py: cast_to_path, rename_files and the location functions.
 
-Every location function currently returns the location data has today, so these tests pin those locations: moving a
-caller from a paths constant onto a function must not change where it reads or writes. The workspace fixture points
-every location at a temporary folder.
+These tests pin where each location function points, so moving a caller from a paths constant onto a function
+cannot silently change where it reads or writes. The workspace fixture points every location at a temporary folder.
 """
 from pathlib import Path
 
@@ -94,7 +93,7 @@ class TestRuns:
     """Tests for the run functions: images_dir, pybdsf_dir and cache_dir."""
 
     def test_run_locations(self, workspace):
-        """Test that a run's images, PyBDSF outputs and cache are where today's code puts them."""
+        """Test that a run's images, PyBDSF outputs and cache are under fits_images/, pybdsf/ and nparrays/."""
         run = "snr5_inclusive_las_tran_clean_loguniform"
         assert paths.images_dir(run) == workspace / "fits_images" / run
         assert paths.pybdsf_dir(run, "logs") == workspace / "pybdsf" / "logs" / run
@@ -105,7 +104,7 @@ class TestRuns:
 
     def test_dr2_stands_in_for_a_run_under_either_name(self, workspace):
         """
-        Test that DR2 and today's DR2 folder name give the same locations, so callers still passing config.ini's
+        Test that DR2 and its folder name give the same locations, so callers passing config.ini's
         DATASET_SUBDIR keep working.
         """
         folder = "dr2_cutouts_download"
@@ -132,8 +131,8 @@ def test_configs_parent_is_diffracc_configs():
 class TestDR2:
     """Tests for the DR2 functions: catalogue_dir, download_dir and preprocessing_dir."""
 
-    def test_today_all_three_are_the_preprocessing_folder(self, workspace):
-        """Test that catalogues, download bookkeeping and derived files all live in datasets/preprocessing today."""
+    def test_all_three_are_the_preprocessing_folder(self, workspace):
+        """Test that catalogues, download bookkeeping and derived files all live in datasets/preprocessing."""
         expected = workspace / "datasets" / "preprocessing"
         assert paths.catalogue_dir() == expected
         assert paths.download_dir() == expected
@@ -144,14 +143,14 @@ class TestDatasetsAndModels:
     """Tests for the dataset file functions and model_dir."""
 
     def test_dataset_files(self, workspace):
-        """Test that a dataset's HDF5, cuts summary and flux transform sit side by side in datasets/ today."""
+        """Test that a dataset's HDF5, cuts summary and flux transform sit side by side in datasets/."""
         name = "snr5_peak500_inclusive_clean"
         assert paths.dataset_h5(name) == workspace / "datasets" / f"{name}.h5"
         assert paths.dataset_cuts(name) == workspace / "datasets" / f"{name}.txt"
         assert paths.dataset_flux_transform(name) == workspace / "datasets" / f"{name}_flux_transform.json"
 
     def test_model_dir(self, workspace):
-        """Test that a model's folder is under model_results/ today."""
+        """Test that a model's folder is under model_results/."""
         assert paths.model_dir("snr5_inclusive_las_tran") == workspace / "model_results" / "snr5_inclusive_las_tran"
 
 
