@@ -26,7 +26,9 @@ class PeakFluxPowerTransformer:
         subdir : str
             The subdirectory to use for the maxvals file
         maxvals : np.ndarray | None, optional
-            The maxvals to use if the file is not found, by default None
+            The maxvals to fit to if the file is not found, by default None. These are used in memory only and are
+            never written to the maxvals file: that file must describe the training set, and caching whatever a caller
+            happened to pass would make every later transform for this subdir silently fit the wrong distribution.
 
         Raises
         ------
@@ -41,19 +43,21 @@ class PeakFluxPowerTransformer:
         self.subdir = subdir
         self.maxvals_path = paths.NP_ARRAY_PARENT / subdir / paths.MAXVALS
 
-        if not self.maxvals_path.exists():
-            if maxvals is None:
-                raise FileNotFoundError(
-                    f'Could not find {self.maxvals_path} - please make sure all dependencies are satisfied')
-
-            self.logger.warning(f'Maxvals not found at {self.maxvals_path}, using maxvals argument to populate...')
-            np.save(self.maxvals_path, maxvals)
-
+        if self.maxvals_path.exists():
+            values = np.load(self.maxvals_path)
+        elif maxvals is not None:
+            self.logger.warning(f'Maxvals not found at {self.maxvals_path}; fitting to the maxvals argument in memory '
+                                '(not saved)')
+            values = np.asarray(maxvals)
+        else:
+            raise FileNotFoundError(
+                f'Could not find {self.maxvals_path}. It must hold the peak fluxes of the training set the model was '
+                'trained on; write it with `python -m diffracc.dataset_prep.save_dataset_maxvals --config <section>`.')
 
         # Method selection must mirror ImagePathDataset._power_transform exactly, or the standardised context space
         # here differs from the one the model was trained on and every peak-flux prompt is silently miscalibrated.
         # Box-Cox requires strictly-positive input, so both sides fall back to Yeo-Johnson when any value is <= 0.
-        values = np.load(self.maxvals_path).reshape(-1, 1)
+        values = values.reshape(-1, 1)
         method = "yeo-johnson" if bool((values <= 0).any()) else "box-cox"
         self.pt = PowerTransformer(method=method)
         self.pt.fit(values)

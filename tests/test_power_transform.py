@@ -6,6 +6,7 @@ directory - only small synthetic maxvals arrays and temp files are used.
 """
 import numpy as np
 import pytest
+from sklearn.preprocessing import PowerTransformer
 
 from diffracc.utils import paths
 from diffracc.utils.power_transform import PeakFluxPowerTransformer
@@ -25,17 +26,35 @@ class TestConstruction:
         with pytest.raises(FileNotFoundError):
             PeakFluxPowerTransformer("subdir")
 
-    def test_maxvals_argument_is_saved_to_the_expected_path(self, np_array_parent):
-        """Test that providing a maxvals argument saves it to the expected path in the subdir."""
+    def test_maxvals_argument_is_fit_in_memory_and_never_written(self, np_array_parent):
+        """
+        Test that a maxvals argument, used when the file is missing, is fit in memory and not written to disk - a
+        written file would make every later transform for the subdir fit whatever this caller passed.
+        """
         subdir = np_array_parent / "subdir"
         subdir.mkdir()
         maxvals = np.abs(np.random.default_rng(0).normal(loc=10, scale=2, size=50)) + 1.0  # box-cox needs > 0
 
-        PeakFluxPowerTransformer("subdir", maxvals=maxvals)
+        transformer = PeakFluxPowerTransformer("subdir", maxvals=maxvals)
 
-        saved_path = subdir / paths.MAXVALS
-        assert saved_path.exists()
-        np.testing.assert_allclose(np.load(saved_path), maxvals)
+        assert not (subdir / paths.MAXVALS).exists()
+        expected = PowerTransformer(method="box-cox").fit(maxvals.reshape(-1, 1))
+        np.testing.assert_allclose(transformer.pt.lambdas_, expected.lambdas_)
+
+    def test_existing_file_takes_precedence_over_the_argument(self, np_array_parent):
+        """Test that an existing maxvals file is used even when a maxvals argument is also passed."""
+        subdir = np_array_parent / "subdir"
+        subdir.mkdir()
+        rng = np.random.default_rng(3)
+        on_disk = np.abs(rng.normal(loc=10, scale=2, size=50)) + 1.0
+        argument = np.abs(rng.normal(loc=100, scale=30, size=50)) + 1.0
+        np.save(subdir / paths.MAXVALS, on_disk)
+
+        transformer = PeakFluxPowerTransformer("subdir", maxvals=argument)
+
+        expected = PowerTransformer(method="box-cox").fit(on_disk.reshape(-1, 1))
+        np.testing.assert_allclose(transformer.pt.lambdas_, expected.lambdas_)
+        np.testing.assert_allclose(np.load(subdir / paths.MAXVALS), on_disk)
 
     def test_loads_existing_maxvals_file_without_needing_the_argument(self, np_array_parent):
         """
