@@ -32,7 +32,7 @@ class AngularSizeEstimator:
     extracted from PyBDSF catalogue FITS files.
     """
     def __init__(self,
-                 root_dir: Path = paths.PYBDSF_CATALOG_PARENT / "dr2_cutouts_download",
+                 root_dir: Path = paths.pybdsf_dir(paths.DR2, "catalogs"),
                  flux_threshold: float = 0.95,
                  n_points: int = MakeShape.DEFAULT_ELLIPSE_POINTS,
                  num_processes: int = 1):
@@ -43,8 +43,8 @@ class AngularSizeEstimator:
         Parameters
         ----------
         root_dir : Path, optional
-            The root directory containing the FITS files to be processed, by default
-            `paths.PYBDSF_CATALOG_PARENT / "dr2_cutouts_download"`.
+            The root directory containing the FITS files to be processed, by default DR2's PyBDSF catalogues,
+            `paths.pybdsf_dir(paths.DR2, "catalogs")`.
         flux_threshold : float, optional
             The fraction of total flux to keep when filtering components, by default 0.95. Components contributing to
             the dimmest flux are removed while keeping total flux above this threshold.
@@ -326,8 +326,8 @@ def build_arg_parser():
     """
     parser = argparse.ArgumentParser(description="Estimate angular sizes of radio sources from FITS files.")
     parser.add_argument("--root-dir", type=str, default=None,
-                        help="Root directory containing the FITS files. Default is "
-                             "'diffracc/completeness/dr2_cutouts_download_catalogs'.")
+                        help="Root directory containing the FITS files. Default is DR2's PyBDSF catalogues, "
+                             "paths.pybdsf_dir(paths.DR2, 'catalogs').")
     parser.add_argument("--output-file", type=str, default='estimated_angular_sizes.csv',
                         help="Output CSV file to save the estimated angular sizes. Default is "
                              "'estimated_angular_sizes.csv'.")
@@ -362,7 +362,7 @@ def build_arg_parser():
 
 
 if __name__ == "__main__":
-    _default_root = paths.PYBDSF_CATALOG_PARENT / "dr2_cutouts_download"
+    _default_root = paths.pybdsf_dir(paths.DR2, "catalogs")
 
     parser = build_arg_parser()
     args = parser.parse_args()
