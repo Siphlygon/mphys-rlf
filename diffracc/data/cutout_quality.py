@@ -439,7 +439,7 @@ def _lookup_id_name(query_names: np.ndarray, sorted_names: np.ndarray, sorted_id
 
 def add_optical_missplit_flag(flags: pd.DataFrame,
                               target_source_name,
-                              optical_catalogue_path=paths.RAW_CATALOGUE_PATH) -> pd.DataFrame:
+                              optical_catalogue_path=paths.STRIPPED_CATALOGUE_PATH) -> pd.DataFrame:
     """
     Add a light record of whether a flagged foreign contaminant might actually be the target's own emission split off
     under a different `Parent_Source` (a catalogue mis-association).
