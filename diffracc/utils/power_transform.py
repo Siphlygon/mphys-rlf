@@ -41,7 +41,7 @@ class PeakFluxPowerTransformer:
         self.du = DistributedUtils()
 
         self.subdir = subdir
-        self.maxvals_path = paths.NP_ARRAY_PARENT / subdir / paths.MAXVALS
+        self.maxvals_path = paths.cache_dir(subdir) / paths.MAXVALS
 
         if self.maxvals_path.exists():
             values = np.load(self.maxvals_path)

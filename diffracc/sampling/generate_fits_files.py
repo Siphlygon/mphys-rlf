@@ -141,7 +141,7 @@ def get_path_from_index(index: int,
     lower_bound = int(math.floor((index) / bin_size) * bin_size)
     upper_bound = int(math.ceil((index + 1) / bin_size) * bin_size) - 1
     postfix = PurePath(*[f"{lower_bound}-{upper_bound}", f"image{index}.fits"])
-    full_image_path = (paths.FITS_PARENT / subdir) / postfix
+    full_image_path = paths.images_dir(subdir) / postfix
     return full_image_path, postfix
 
 
@@ -162,7 +162,7 @@ def _existing_sample_indices(generated_subdir: str, n_samples: int) -> set[int]:
     set[int]
         The indices in [0, n_samples) whose FITS file already exists
     """
-    generated_images_dir = paths.FITS_PARENT / generated_subdir
+    generated_images_dir = paths.images_dir(generated_subdir)
     if not generated_images_dir.exists():
         return set()
     analyzer = RecursiveFileAnalyzer(generated_images_dir)
@@ -204,7 +204,7 @@ def _get_fpeak_dist(args: SampleArgs,
     if args.distribution == 'dataset':
         return model_sampler.get_fpeak_model_dist(
             train_set_path=None,
-            max_vals=paths.NP_ARRAY_PARENT / args.generated_subdir / paths.MAXVALS)
+            max_vals=paths.cache_dir(args.generated_subdir) / paths.MAXVALS)
 
     scipy_dist = _FPEAK_DISTRIBUTIONS[args.distribution]
 
@@ -257,7 +257,7 @@ def _get_model_flux_transform(model_name: str) -> dict | None:
     Parameters
     ----------
     model_name : str
-        The model name, as stored in model_results/<NAME>/config_<NAME>.json
+        The model name; its config is config_<NAME>.json in the model's folder (paths.model_dir)
 
     Returns
     -------
@@ -265,7 +265,7 @@ def _get_model_flux_transform(model_name: str) -> dict | None:
         The flux transform parameter dict, or None if the config records no transform (raw-pixel models)
     """
     logger = get_logger(__name__)
-    config_file = paths.MODEL_PARENT / model_name / f"config_{model_name}.json"
+    config_file = paths.model_dir(model_name) / f"config_{model_name}.json"
     if not config_file.exists():
         logger.warning(f'No saved model config found at {config_file}; assuming no flux transform to invert.')
         return None

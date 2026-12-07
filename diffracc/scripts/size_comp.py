@@ -8,7 +8,7 @@ from ..utils import paths
 
 
 def main(args):
-    img_directory = paths.FITS_PARENT / args.subdir
+    img_directory = paths.images_dir(args.subdir)
 
     lass = []
     lass_from_img = []
