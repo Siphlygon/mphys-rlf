@@ -5,12 +5,16 @@ These use the rlf_factory fixture (tests/conftest.py), which builds RLF instance
 completeness-args file rather than the real ones - real N_MC_PTS (100000) and LUM_BINS (16) would make this suite far
 too slow, per rlf_config_path's small N_MC_PTS/LUM_BINS.
 """
+import inspect
+
 import numpy as np
 import pytest
 from astropy import units as u
 
+from diffracc.rlf.rlf import RLF
 from diffracc.rlf.rlf_constants import shimwell_data
 from diffracc.utils import functions as func
+from diffracc.utils import paths
 
 EMPTY = np.array([])
 EMPTY_BOOL = np.array([], dtype=bool)
@@ -38,6 +42,11 @@ class TestConstructorBinning:
         """Test that the constructor raises a FileNotFoundError when the completeness file is missing."""
         with pytest.raises(FileNotFoundError):
             rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, completeness_path=tmp_path / "does_not_exist.txt")
+
+    def test_completeness_path_defaults_to_the_completeness_fit(self):
+        """Test that with no completeness file given, the RLF reads the completeness fit in paths.py."""
+        default = inspect.signature(RLF).parameters["completeness_path"].default
+        assert default == paths.COMPLETENESS_FIT_PATH
 
 
 class TestGetCompleteness:

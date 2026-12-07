@@ -157,14 +157,12 @@ class TestDownloadOne:
 class TestDownloadErrorLog:
     """
     Tests that CutoutDownloader.download_all_cutouts records each run's failed downloads at paths.DOWNLOAD_ERRORS_PATH.
-    Downloads (_download_one) and cutout folders (_make_folder) are monkeypatched out, so no request is made and no
-    folder is created outside tmp_path.
+    Downloads (_download_one) are monkeypatched out, so no request is made; the cutout folders are made in tmp_path.
     """
 
     @staticmethod
     def _run(downloader, monkeypatch, tmp_path, errors):
         """Run download_all_cutouts over one position per entry in `errors`, each download returning that error."""
-        monkeypatch.setattr(downloader, "_make_folder", lambda folder_num, directory_path=None: tmp_path)
         monkeypatch.setattr(downloader, "_download_one", lambda task: (task[0], errors[task[0]]))
         downloader.download_all_cutouts(directory_path=tmp_path / "cutouts",
                                         custom_positions=[(float(i), float(i)) for i in range(len(errors))])
@@ -187,6 +185,32 @@ class TestDownloadErrorLog:
         self._run(cutout_downloader_factory(), monkeypatch, tmp_path, errors=[None, None])
 
         assert not error_log_path.exists()
+
+
+class TestDownloadFolders:
+    """
+    Tests that CutoutDownloader.download_all_cutouts saves each cutout in its numbered folder inside the given directory.
+    Downloads (_download_one) are monkeypatched out to record each task, so no request is made.
+    """
+
+    def test_cutouts_go_in_numbered_folders_inside_the_given_directory(self, cutout_downloader_factory, tmp_path,
+                                                                       monkeypatch):
+        """Test that the cutouts are split across numbered folders made inside directory_path, given as a str."""
+        downloader = cutout_downloader_factory()  # FOLDER_SIZE=100
+        monkeypatch.setattr(paths, "DOWNLOAD_ERRORS_PATH", tmp_path / "download_errors.log")
+        tasks = []
+        monkeypatch.setattr(downloader, "_download_one", lambda task: (tasks.append(task), (task[0], None))[1])
+        directory = tmp_path / "cutouts"
+
+        downloader.download_all_cutouts(directory_path=str(directory),
+                                        custom_positions=[(float(i), float(i)) for i in range(150)])
+
+        cutout_paths = {i: path for i, _, _, path in tasks}
+        assert cutout_paths[0] == directory / "0-99" / "cutout0.fits"
+        assert cutout_paths[99] == directory / "0-99" / "cutout99.fits"
+        assert cutout_paths[100] == directory / "100-199" / "cutout100.fits"
+        assert cutout_paths[149] == directory / "100-199" / "cutout149.fits"
+        assert (directory / "0-99").is_dir() and (directory / "100-199").is_dir()
 
 
 class TestLoadSingleCutout:
