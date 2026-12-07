@@ -61,19 +61,32 @@ LOFAR_SUBSETS = IndexedOrderedDict(
     }
 )
 
-# Paths for the training datasets/processing
+# Folders of the DR2 files: the catalogues as downloaded, the download bookkeeping, and the files derived from the
+# downloads. Each role has its own name so it can move on its own; all three share one folder.
 PREPROCESSING_PARENT = DATASET_PARENT / "preprocessing"
+CATALOGUE_PARENT = PREPROCESSING_PARENT
+DOWNLOAD_PARENT = PREPROCESSING_PARENT
 
-# Paths for the different catalogue files
-STRIPPED_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-release-v1.2-LM_opt_mass_stripped.fits"
-RAW_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-release-v1.2-LM_opt_mass.fits"
+# The DR2 catalogues, as downloaded
+RAW_CATALOGUE_PATH = CATALOGUE_PARENT / "combined-release-v1.2-LM_opt_mass.fits"
 # The LoTSS DR2 value-added component catalogue (Hardcastle et al. 2023). Its Parent_Source column names the source each
 # radio component belongs to, used to flag foreign (neighbour) contamination.
-COMPONENT_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-components-v1.1.fits"
+COMPONENT_CATALOGUE_PATH = CATALOGUE_PARENT / "combined-components-v1.1.fits"
 
-CUTOUTS_PATH = FITS_PARENT / "dr2_cutouts_download"
+# DR2 download bookkeeping: the positions of the resolved sources to fetch cutouts for, and the cutout download errors
+RESOLVED_POSITIONS_PATH = DOWNLOAD_PARENT / "resolved_positions.txt"
+DOWNLOAD_ERRORS_PATH = DOWNLOAD_PARENT / "download_errors.log"
 
-DATASET_PATH_H5 = DATASET_PARENT / "clean_hardcastle_catalogue.h5"
+# Files derived from the DR2 downloads: the source catalogue stripped to the columns the project uses, and the
+# per-source cutout quality (foreign contamination and cropping) flags
+STRIPPED_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-release-v1.2-LM_opt_mass_stripped.fits"
+CUTOUT_QUALITY_FLAGS_PATH = PREPROCESSING_PARENT / "cutout_quality_flags.csv"
+
+# The completeness fit the RLF reads when it is given none
+COMPLETENESS_FIT_PATH = NP_ARRAY_PARENT / "completeness_args.json"
+
+# CUTOUTS_PATH (the DR2 cutouts) and DATASET_PATH_H5 (the default training dataset) are defined at the bottom of this
+# file, through the location functions.
 
 
 def cast_to_path(path: str | Path) -> Path:
@@ -133,11 +146,12 @@ def rename_files(path: Path, model_name_new: str, model_name_old: str | None = N
 
 # ======================================================================================================================
 # LOCATIONS AS FUNCTIONS
-# Code asks for a location, e.g. ``images_dir(run)`` or ``model_dir(name)``, instead of joining the constants above
-# itself, so files and folders can be moved by changing these functions alone, without touching the code that uses them.
+# A location that depends on a name (a run, a dataset or a model) is a function, e.g. ``images_dir(run)`` or
+# ``model_dir(name)``; a fixed location is a constant above. Code asks for a location instead of joining the constants
+# itself, so files and folders can be moved by changing this file alone, without touching the code that uses them.
 #
 # Code that writes should pass create=True: the folder (or, for a file, its folder) is then made first, with any missing
-# parents.
+# parents. Code that writes to a constant location makes the folder itself.
 # ======================================================================================================================
 
 # The name under which the DR2 cutouts stand in for a run, and the folder their files are stored under. Either name
@@ -219,7 +233,7 @@ def images_dir(run: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The images folder.
+        The images folder: ``FITS_PARENT/<run>``, or for DR2 ``FITS_PARENT/dr2_cutouts_download``.
     """
     return _dir(FITS_PARENT / _run_folder(run), create)
 
@@ -240,7 +254,8 @@ def pybdsf_dir(run: str, kind: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The PyBDSF output folder.
+        The PyBDSF output folder: ``PYBDSF_LOG_PARENT/<run>`` for logs, ``PYBDSF_CATALOG_PARENT/<run>`` for catalogs, or
+        ``PYBDSF_EXPORT_IMAGE_PARENT/<run>/<kind>`` for an image type. For DR2, ``<run>`` is ``dr2_cutouts_download``.
     """
     _check_name(kind, "PyBDSF output kind")
     folder = _run_folder(run)
@@ -265,61 +280,9 @@ def cache_dir(run: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The cache folder.
+        The cache folder: ``NP_ARRAY_PARENT/<run>``, or for DR2 ``NP_ARRAY_PARENT/dr2_cutouts_download``.
     """
     return _dir(NP_ARRAY_PARENT / _run_folder(run), create)
-
-
-# ---------- DR2 (the survey's downloads and the files made from them) ----------
-def catalogue_dir(create: bool = False) -> Path:
-    """
-    The folder of the DR2 catalogues, as downloaded.
-
-    Parameters
-    ----------
-    create : bool, optional
-        Make the folder first if it does not exist, by default False.
-
-    Returns
-    -------
-    Path
-        The catalogue folder.
-    """
-    return _dir(PREPROCESSING_PARENT, create)
-
-
-def download_dir(create: bool = False) -> Path:
-    """
-    The folder of the DR2 download bookkeeping (positions to fetch, download errors).
-
-    Parameters
-    ----------
-    create : bool, optional
-        Make the folder first if it does not exist, by default False.
-
-    Returns
-    -------
-    Path
-        The download folder.
-    """
-    return _dir(PREPROCESSING_PARENT, create)
-
-
-def preprocessing_dir(create: bool = False) -> Path:
-    """
-    The folder of files derived from the DR2 downloads (e.g. the stripped catalogue, cutout quality flags).
-
-    Parameters
-    ----------
-    create : bool, optional
-        Make the folder first if it does not exist, by default False.
-
-    Returns
-    -------
-    Path
-        The preprocessing folder.
-    """
-    return _dir(PREPROCESSING_PARENT, create)
 
 
 # ---------- DATASETS ----------
@@ -337,7 +300,7 @@ def dataset_h5(name: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The HDF5 file path.
+        The HDF5 file path: ``DATASET_PARENT/<name>.h5``.
     """
     return _file(DATASET_PARENT / f"{_check_name(name, 'dataset')}.h5", create)
 
@@ -356,7 +319,7 @@ def dataset_cuts(name: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The cuts summary file path.
+        The cuts summary file path: ``DATASET_PARENT/<name>.txt``.
     """
     return _file(DATASET_PARENT / f"{_check_name(name, 'dataset')}.txt", create)
 
@@ -375,7 +338,7 @@ def dataset_flux_transform(name: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The flux transform JSON file path.
+        The flux transform JSON file path: ``DATASET_PARENT/<name>_flux_transform.json``.
     """
     return _file(DATASET_PARENT / f"{_check_name(name, 'dataset')}_flux_transform.json", create)
 
@@ -395,6 +358,18 @@ def model_dir(name: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The model folder.
+        The model folder: ``MODEL_PARENT/<name>``.
     """
     return _dir(MODEL_PARENT / _check_name(name, "model"), create)
+
+
+# ======================================================================================================================
+# FIXED LOCATIONS DEFINED THROUGH THE FUNCTIONS ABOVE
+# Each is one case of a function's rule, so that rule stays written in one place.
+# ======================================================================================================================
+
+# The DR2 cutouts, as downloaded
+CUTOUTS_PATH = images_dir(DR2)
+
+# The default training dataset
+DATASET_PATH_H5 = dataset_h5("clean_hardcastle_catalogue")

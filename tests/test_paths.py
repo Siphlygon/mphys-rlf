@@ -1,8 +1,9 @@
 """
-Unit tests for diffracc/utils/paths.py: cast_to_path, rename_files and the location functions.
+Unit tests for diffracc/utils/paths.py: cast_to_path, rename_files, the location functions and the fixed locations.
 
-These tests pin where each location function points, so moving a caller from a paths constant onto a function
-cannot silently change where it reads or writes. The workspace fixture points every location at a temporary folder.
+These tests pin where each location points, so moving a caller onto paths.py cannot silently change where it reads or
+writes. The workspace fixture points the location functions at a temporary folder; the fixed locations are constants,
+set at import, so their tests check them directly.
 """
 from pathlib import Path
 
@@ -129,14 +130,38 @@ def test_configs_parent_is_diffracc_configs():
 
 
 class TestDR2:
-    """Tests for the DR2 functions: catalogue_dir, download_dir and preprocessing_dir."""
+    """Tests for the DR2 folder constants and the files placed in them."""
 
-    def test_all_three_are_the_preprocessing_folder(self, workspace):
+    def test_all_three_folders_are_the_preprocessing_folder(self):
         """Test that catalogues, download bookkeeping and derived files all live in datasets/preprocessing."""
-        expected = workspace / "datasets" / "preprocessing"
-        assert paths.catalogue_dir() == expected
-        assert paths.download_dir() == expected
-        assert paths.preprocessing_dir() == expected
+        expected = paths.DATASET_PARENT / "preprocessing"
+        assert paths.CATALOGUE_PARENT == expected
+        assert paths.DOWNLOAD_PARENT == expected
+        assert paths.PREPROCESSING_PARENT == expected
+
+    def test_each_file_sits_in_the_folder_for_its_role(self):
+        """Test that each fixed file is placed in the folder for its role, so it moves with that folder."""
+        assert paths.RAW_CATALOGUE_PATH.parent == paths.CATALOGUE_PARENT
+        assert paths.COMPONENT_CATALOGUE_PATH.parent == paths.CATALOGUE_PARENT
+        assert paths.RESOLVED_POSITIONS_PATH.parent == paths.DOWNLOAD_PARENT
+        assert paths.DOWNLOAD_ERRORS_PATH.parent == paths.DOWNLOAD_PARENT
+        assert paths.STRIPPED_CATALOGUE_PATH.parent == paths.PREPROCESSING_PARENT
+        assert paths.CUTOUT_QUALITY_FLAGS_PATH.parent == paths.PREPROCESSING_PARENT
+        assert paths.COMPLETENESS_FIT_PATH.parent == paths.NP_ARRAY_PARENT
+
+
+class TestFixedLocationsFromFunctions:
+    """Tests for the constants defined through the location functions."""
+
+    def test_cutouts_path_is_the_dr2_images_folder(self):
+        """Test that the DR2 cutouts are the images folder of DR2 standing in for a run."""
+        assert paths.CUTOUTS_PATH == paths.images_dir(paths.DR2)
+        assert paths.CUTOUTS_PATH == paths.FITS_PARENT / "dr2_cutouts_download"
+
+    def test_default_dataset_is_a_named_dataset(self):
+        """Test that the default training dataset follows the same rule as every named dataset."""
+        assert paths.DATASET_PATH_H5 == paths.dataset_h5("clean_hardcastle_catalogue")
+        assert paths.DATASET_PATH_H5 == paths.DATASET_PARENT / "clean_hardcastle_catalogue.h5"
 
 
 class TestDatasetsAndModels:
