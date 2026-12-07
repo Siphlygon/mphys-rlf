@@ -249,7 +249,7 @@ class CutoutDownloader:
             hdc_positions = self._read_positions()
 
         # Check if target directory exists, create if not
-        target_directory = directory_path
+        target_directory = Path(directory_path)
         if not os.path.exists(target_directory):
             self.logger.info(f'Creating directory {target_directory}...')
             os.makedirs(target_directory)
@@ -265,9 +265,9 @@ class CutoutDownloader:
         # On a slurm cluster, this list will be sliced according to the number of nodes, and distributed accordingly
         image_nums = distribute(list(range(len(hdc_positions))))
 
-        # Cutout images will be stored in folders of configurable size, by image index
+        # Cutout images will be stored in folders of configurable size, by image index, inside the target directory
         folder_index = image_nums[0] // self.folder_size
-        target_directory = target_directory / self._make_folder(folder_index)
+        folder_path = self._make_folder(folder_index, directory_path=target_directory)
 
         # Build a list of tasks for downloading cutouts, each task is a tuple of (index, RA, DEC, path)
         self.logger.info('Building task list for downloading... ')
@@ -279,8 +279,8 @@ class CutoutDownloader:
             # if we've crossed a folder boundary, check the new folder exists and update the current folder index
             if new_index != folder_index:
                 folder_index = new_index
-                target_directory = self._make_folder(folder_index)
-            cutout_path = target_directory / f"cutout{i}.fits"
+                folder_path = self._make_folder(folder_index, directory_path=target_directory)
+            cutout_path = folder_path / f"cutout{i}.fits"
 
             tasks.append((i, ra, dec, cutout_path))
 
