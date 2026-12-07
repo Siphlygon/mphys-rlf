@@ -169,77 +169,12 @@ def load_single_cutout(file: Path, logger: Logger) -> np.ndarray:
 
 
 # ---------- SAVING DATA ----------
-def save_to_fits(cat_info: fits.FITS_rec,
-                 pixel_values: np.ndarray,
-                 indices: np.ndarray,
-                 logger: Logger,
-                 save_path: Path = paths.DATASET_PATH_FITS):
-    """
-    Saves a full dataset, combining catalogue information with pixel values, to a FITS file.
-
-    Parameters
-    ----------
-    cat_info : fits.FITS_rec
-        The catalogue information.
-    pixel_values : np.ndarray
-        The list of pixel value arrays for each image.
-    indices : np.ndarray
-        The list of indices corresponding to the pixel values, to link back to the original catalogue information.
-    save_path : Path, optional
-        The path to save the FITS file, by default paths.DATASET_PATH_FITS
-    """
-    logger.info(f"Saving Hardcastle catalogue to {save_path}")
-    hdu_list = []
-
-    # Create PrimaryHDU (empty, as we will use extensions)
-    logger.info("Creating PrimaryHDU...")
-    primary_hdu = fits.PrimaryHDU()
-    hdu_list.append(primary_hdu)
-
-    # Create BinTableHDU with the catalogue information from the Hardcastle release
-    logger.info("Creating BinTableHDU from Hardcastle catalogue...")
-    hdu_list.append(fits.BinTableHDU(data=cat_info, name="CATALOGUE_INFO"))
-
-    # Create BinTableHDU with the indices linking the pixel values to the original catalogue information, to ensure
-    # we can link back to the catalogue information for each image. BinTableHDU requires a structured/record array,
-    # not a plain array, so the indices must be wrapped in a Column first.
-    logger.info("Creating BinTableHDU for indices linking pixel values to catalogue information...")
-    index_column = fits.Column(name="INDEX", format="K", array=np.array(indices))
-    hdu_list.append(fits.BinTableHDU.from_columns([index_column], name="CATALOGUE_INDEX"))
-
-    # Create extension HDUs as ImageHDUs for each cutout image
-    logger.info("Creating ImageHDUs for each cutout image...")
-    for idx, item in enumerate(tqdm(pixel_values, desc="Creating ImageHDUs")):
-        try:
-            hdu = fits.ImageHDU(data=item, name=f"CUTOUT_IMAGE{idx}")
-        except KeyError as e:
-            logger.error(f"Missing pixel values for item {idx}: {e}. Not saving this to file.")
-            continue
-
-        # Add WCS information to the header for pyBDSF
-        hdu.header["CTYPE1"] = "RA---SIN"
-        hdu.header["CTYPE2"] = "DEC--SIN"
-        hdu.header["CDELT1"] = 1.5 * 0.00027778
-        hdu.header["CDELT2"] = 1.5 * 0.00027778
-        hdu.header["CUNIT1"] = "deg"
-        hdu.header["CUNIT2"] = "deg"
-
-        # Add an index so the original header information can be restored from PrimaryHDU
-        hdu.header["CATIDX"] = idx
-        hdu_list.append(hdu)
-
-    hdul = fits.HDUList(hdu_list)
-    logger.info(f"Writing HDUList to {save_path}...")
-    hdul.writeto(save_path, overwrite=True)
-    logger.info(f'Hardcastle catalogue with images saved to {save_path}.')
-
-
 def save_to_hdf5(cat_info: fits.FITS_rec,
                  pixel_values: np.ndarray,
                  indices: np.ndarray,
                  logger: Logger,
-                 cat_columns: fits.column.ColDefs | None = None,
-                 save_path: Path = paths.DATASET_PATH_H5):
+                 save_path: Path,
+                 cat_columns: fits.column.ColDefs | None = None):
     """
     Saves a full dataset, combining catalogue information with pixel values, to a HDF5 file.
 
@@ -253,11 +188,11 @@ def save_to_hdf5(cat_info: fits.FITS_rec,
         The indices corresponding to the pixel values, to link back to the original catalogue information.
     logger : Logger
         The logger instance for logging messages.
+    save_path : Path
+        The path to save the HDF5 file.
     cat_columns : fits.column.ColDefs | None, optional
         The column definitions for the Hardcastle catalogue, by default None, which means no custom dtype will be built
         for the catalogue information.
-    save_path : Path, optional
-        The path to save the HDF5 file, by default paths.DATASET_PATH_H5
     """
     if cat_columns is not None:
         logger.info("Creating custom dtype for Hardcastle header to save to HDF5...")

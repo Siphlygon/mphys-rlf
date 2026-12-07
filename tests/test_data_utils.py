@@ -125,53 +125,6 @@ class TestLoadFitsCatalogue:
         assert columns.names == ["flux"]
 
 
-class TestSaveToFits:
-    """Tests for the save_to_fits function, which saves catalogue information and cutout images to a FITS file."""
-
-    def _make_cat_info(self):
-        """Helper method to create a simple catalogue info array for testing."""
-        col = fits.Column(name="flux", format="E", array=np.array([1.0, 2.0], dtype=np.float32))
-        return fits.BinTableHDU.from_columns([col]).data
-
-    def test_round_trips_catalogue_indices_and_images(self, tmp_path, logger):
-        """
-        Test that catalogue info, indices, and cutout images are saved to a FITS file and can be read back correctly.
-        """
-        cat_info = self._make_cat_info()
-        pixel_values = [np.full((5, 5), 1.0, dtype=np.float32), np.full((5, 5), 2.0, dtype=np.float32)]
-        indices = np.array([10, 20])
-        save_path = tmp_path / "out.fits"
-
-        du.save_to_fits(cat_info, pixel_values, indices, logger, save_path=save_path)
-
-        with fits.open(save_path) as hdul:
-            names = [hdu.name for hdu in hdul]
-            assert "CATALOGUE_INFO" in names
-            assert "CATALOGUE_INDEX" in names
-            assert "CUTOUT_IMAGE0" in names
-            assert "CUTOUT_IMAGE1" in names
-
-            np.testing.assert_allclose(hdul["CATALOGUE_INFO"].data["flux"], [1.0, 2.0])
-            np.testing.assert_array_equal(hdul["CATALOGUE_INDEX"].data["INDEX"], indices)
-            np.testing.assert_allclose(hdul["CUTOUT_IMAGE0"].data, pixel_values[0])
-            np.testing.assert_allclose(hdul["CUTOUT_IMAGE1"].data, pixel_values[1])
-
-    def test_writes_wcs_header_keys_and_catalogue_index(self, tmp_path, logger):
-        """Test that the WCS header keys and catalogue index are correctly written to the FITS file."""
-        cat_info = self._make_cat_info()
-        pixel_values = [np.zeros((5, 5), dtype=np.float32)]
-        indices = np.array([0])
-        save_path = tmp_path / "out.fits"
-
-        du.save_to_fits(cat_info, pixel_values, indices, logger, save_path=save_path)
-
-        with fits.open(save_path) as hdul:
-            header = hdul["CUTOUT_IMAGE0"].header
-            assert header["CTYPE1"] == "RA---SIN"
-            assert header["CTYPE2"] == "DEC--SIN"
-            assert header["CATIDX"] == 0
-
-
 class TestSaveToHdf5:
     """Tests for the save_to_hdf5 function, which saves catalogue information and cutout images to an HDF5 file."""
 
