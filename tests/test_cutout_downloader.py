@@ -5,6 +5,7 @@ Built against the cutout_downloader_factory fixture (tests/conftest.py), which c
 FOLDER_SIZE-only config. No real network requests are made anywhere here - _get_cutout/download_all_cutouts are
 always mocked or monkeypatched out.
 """
+import inspect
 import time
 
 import numpy as np
@@ -12,6 +13,7 @@ import pytest
 from astropy.io import fits
 
 from diffracc.data import cutout_downloader as cdl
+from diffracc.utils import paths
 
 
 class TestReadPositions:
@@ -32,6 +34,11 @@ class TestReadPositions:
         downloader = cutout_downloader_factory()
         with pytest.raises(Exception):
             downloader._read_positions(file_path=tmp_path / "does_not_exist.txt")
+
+    def test_defaults_to_resolved_positions_path(self):
+        """Test that _read_positions reads paths.RESOLVED_POSITIONS_PATH by default."""
+        default = inspect.signature(cdl.CutoutDownloader._read_positions).parameters["file_path"].default
+        assert default == paths.RESOLVED_POSITIONS_PATH
 
 
 class TestMakeFolder:
@@ -145,6 +152,41 @@ class TestDownloadOne:
         assert i == 0
         assert err == "Status 500"
         assert downloader.recent_errors == 1
+
+
+class TestDownloadErrorLog:
+    """
+    Tests that CutoutDownloader.download_all_cutouts records each run's failed downloads at paths.DOWNLOAD_ERRORS_PATH.
+    Downloads (_download_one) and cutout folders (_make_folder) are monkeypatched out, so no request is made and no
+    folder is created outside tmp_path.
+    """
+
+    @staticmethod
+    def _run(downloader, monkeypatch, tmp_path, errors):
+        """Run download_all_cutouts over one position per entry in `errors`, each download returning that error."""
+        monkeypatch.setattr(downloader, "_make_folder", lambda folder_num, directory_path=None: tmp_path)
+        monkeypatch.setattr(downloader, "_download_one", lambda task: (task[0], errors[task[0]]))
+        downloader.download_all_cutouts(directory_path=tmp_path / "cutouts",
+                                        custom_positions=[(float(i), float(i)) for i in range(len(errors))])
+
+    def test_failed_downloads_are_logged_in_a_new_folder(self, cutout_downloader_factory, tmp_path, monkeypatch):
+        """Test that failures, but not successes or existing files, are logged, making the log's folder if needed."""
+        error_log_path = tmp_path / "new_folder" / "download_errors.log"
+        monkeypatch.setattr(paths, "DOWNLOAD_ERRORS_PATH", error_log_path)
+
+        self._run(cutout_downloader_factory(), monkeypatch, tmp_path, errors=[None, "Status 500", "exists"])
+
+        assert error_log_path.read_text(encoding="utf-8").splitlines() == ["1: Status 500"]
+
+    def test_previous_runs_errors_are_cleared(self, cutout_downloader_factory, tmp_path, monkeypatch):
+        """Test that a run with no failures leaves no error log behind, even if an earlier run left one."""
+        error_log_path = tmp_path / "download_errors.log"
+        error_log_path.write_text("0: Status 500\n", encoding="utf-8")
+        monkeypatch.setattr(paths, "DOWNLOAD_ERRORS_PATH", error_log_path)
+
+        self._run(cutout_downloader_factory(), monkeypatch, tmp_path, errors=[None, None])
+
+        assert not error_log_path.exists()
 
 
 class TestLoadSingleCutout:

@@ -98,6 +98,7 @@ class CatalogueDownloader:
 
             # Save to a new FITS file
             self.logger.info(f'Saving stripped catalogue to {file_path}.')
+            Path(file_path).parent.mkdir(parents=True, exist_ok=True)
             new_hdu.writeto(file_path, overwrite=True)
 
         except Exception as e:
@@ -141,9 +142,9 @@ class CatalogueDownloader:
         response = requests.get(url, stream=True, timeout=60)
 
         if response.status_code == 200:
+            Path(raw_catalogue_path).parent.mkdir(parents=True, exist_ok=True)
             with open(raw_catalogue_path, 'wb') as f:
-                for chunk in response.iter_content(chunk_size=8192):
-                    f.write(chunk)
+                f.writelines(response.iter_content(chunk_size=8192))
             self.logger.info(f'Catalogue downloaded and saved to {raw_catalogue_path}.')
         else:
             self.logger.error(f'Failed to download catalogue. Status code: {response.status_code}')
@@ -189,7 +190,7 @@ class CatalogueDownloader:
 
     def _write_positions_to_file(self,
                                 positions: list[tuple[float, float]],
-                                positions_path: Path = paths.PREPROCESSING_PARENT / "resolved_positions.txt"):
+                                positions_path: Path = paths.RESOLVED_POSITIONS_PATH):
         """
         Writes the RA and DEC positions to a text file, with each line containing a pair of RA and DEC values.
 
@@ -198,12 +199,12 @@ class CatalogueDownloader:
         positions : list[tuple[float, float]]
             A list of tuples containing the RA and DEC positions.
         positions_path : Path, optional
-            The path to save the positions text file, by default paths.PREPROCESSING_PARENT / "resolved_positions.txt"
+            The path to save the positions text file, by default paths.RESOLVED_POSITIONS_PATH
         """
         try:
+            Path(positions_path).parent.mkdir(parents=True, exist_ok=True)
             with open(positions_path, 'w', encoding='utf-8') as f:
-                for ra, dec in positions:
-                    f.write(f"{ra} {dec}\n")
+                f.writelines(f"{ra} {dec}\n" for ra, dec in positions)
             self.logger.info(f'Positions written to {positions_path}.')
         except Exception as e:
             self.logger.error(f"Error writing positions to file: {e}")
@@ -213,7 +214,7 @@ class CatalogueDownloader:
              catalogue_path: Path = paths.RAW_CATALOGUE_PATH,
              stripped_path: Path = paths.STRIPPED_CATALOGUE_PATH,
              component_path: Path = paths.COMPONENT_CATALOGUE_PATH,
-             positions_path: Path = paths.PREPROCESSING_PARENT / "resolved_positions.txt"):
+             positions_path: Path = paths.RESOLVED_POSITIONS_PATH):
         """
         Downloads the Hardcastle catalogue and accompanying component catalogue, extracts the RA and DEC positions of
         resolved sources, and writes those positions to a text file.
@@ -228,7 +229,7 @@ class CatalogueDownloader:
             The path to save the downloaded Hardcastle component catalogue FITS file, by default
             `paths.COMPONENT_CATALOGUE_PATH`.
         positions_path : Path, optional
-            The path to save the positions text file, by default `paths.PREPROCESSING_PARENT/"resolved_positions.txt"`.
+            The path to save the positions text file, by default `paths.RESOLVED_POSITIONS_PATH`.
         """
         # Download the Hardcastle catalogue if it doesn't exist, and load it
         self.download_catalogue(cat="hardcastle2023",

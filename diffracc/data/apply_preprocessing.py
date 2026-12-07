@@ -550,13 +550,11 @@ class CutoutPreprocessor:
         catalogue_path : Path, optional
             The path to the catalogue file, by default `paths.STRIPPED_CATALOGUE_PATH`.
         output_file_path : Path | str | None, optional
-            The path to save the cleaned dataset file, by default None, which will save to `paths.DATASET_PATH_H5`. If
-            set to "default", it will save to a file named based on the filtering criteria in the `paths.DATASET_PARENT`
-            directory.
+            The path to save the cleaned dataset file, with its cuts summary saved beside it as a .txt file. By default
+            None, which saves to `paths.DATASET_PATH_H5`. If set to "default", the dataset is named after the filtering
+            criteria (e.g. "snr5_peak500_inclusive") and saved to `paths.dataset_h5(name)`, with its cuts summary at
+            `paths.dataset_cuts(name)`.
         """
-        if output_file_path is None:
-            output_file_path = paths.DATASET_PATH_H5
-
         if output_file_path == "default":
             # The selection tag has to distinguish all three modes, or two runs differing only in selection would
             # silently overwrite each other's dataset.
@@ -564,13 +562,20 @@ class CutoutPreprocessor:
                 selection_tag = 'noncontaminant'
             else:
                 selection_tag = 'exclusive' if self.exclusive else 'inclusive'
-            file_name = (
+            dataset_name = (
                 f"snr{int(self.snr_threshold)}" +
                 f"_peak{int(self.peak_flux_threshold)}" +
-                f"_{selection_tag}" +
-                ".h5"
+                f"_{selection_tag}"
             )
-            output_file_path = paths.DATASET_PARENT / file_name
+            output_file_path = paths.dataset_h5(dataset_name, create=True)
+            context_file_path = paths.dataset_cuts(dataset_name, create=True)
+        else:
+            # A given file, or the default dataset, keeps its cuts summary beside it
+            if output_file_path is None:
+                output_file_path = paths.DATASET_PATH_H5
+            output_file_path = Path(output_file_path)
+            output_file_path.parent.mkdir(parents=True, exist_ok=True)
+            context_file_path = output_file_path.with_suffix('.txt')
 
         # Load the initial dataset with pixel values
         dataset, cat_info, cat_columns = self._load_initial_dataset(catalogue_path)
@@ -630,7 +635,6 @@ class CutoutPreprocessor:
 
         if save_context:
             # Save the number of sources removed at each step to a text file for reference
-            context_file_path = Path(output_file_path).with_suffix('.txt')
             with open(context_file_path, 'w', encoding='utf-8') as f:
                 f.write(f"Number of sources removed as broken/missing: {num_broken}\n")
                 f.write(f"Number of sources removed as incomplete: {num_incomplete}\n")
@@ -681,7 +685,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--output-file-path",
-        help=f"The path to save the cleaned dataset file, as a .h5 file. Default {paths.DATASET_PATH_H5}",
+        help="The path to save the cleaned dataset file, as a .h5 file. Default: a dataset named after the filtering "
+        "criteria (e.g. snr5_peak500_inclusive), saved to paths.dataset_h5.",
         type=Path,
         default=None
     )

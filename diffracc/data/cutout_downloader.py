@@ -8,7 +8,12 @@ from pathlib import Path
 import numpy as np
 import requests
 from astropy.io import fits
-from tenacity import retry, retry_if_not_exception_type, stop_after_attempt, wait_exponential
+from tenacity import (
+    retry,
+    retry_if_not_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 from tqdm import tqdm
 
 from ..utils import paths
@@ -54,7 +59,7 @@ class CutoutDownloader:
 
     # ---------- SET UP ----------
     def _read_positions(self,
-                       file_path : Path = paths.PREPROCESSING_PARENT / "resolved_positions.txt")\
+                       file_path : Path = paths.RESOLVED_POSITIONS_PATH)\
             -> list[tuple[float, float]]:
         """
         Reads the RA and DEC positions of resolved sources from a text file and returns them as a list of tuples.
@@ -62,8 +67,7 @@ class CutoutDownloader:
         Parameters
         ----------
         file_path : Path, optional
-            The path to the text file containing the RA and DEC positions, by default
-            paths.PREPROCESSING_PARENT / "resolved_positions.txt"
+            The path to the text file containing the RA and DEC positions, by default paths.RESOLVED_POSITIONS_PATH
 
         Returns
         -------
@@ -250,11 +254,12 @@ class CutoutDownloader:
             self.logger.info(f'Creating directory {target_directory}...')
             os.makedirs(target_directory)
 
-        # Clean the error log file for this run
-        error_log_path = paths.PREPROCESSING_PARENT / "download_errors.log"
+        # Clean the error log file for this run, making its folder if needed
+        error_log_path = paths.DOWNLOAD_ERRORS_PATH
         if os.path.exists(error_log_path):
             self.logger.info(f'Cleaning existing error log file {error_log_path}...')
             os.remove(error_log_path)
+        error_log_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Create a list of image numbers corresponding to the number of positions
         # On a slurm cluster, this list will be sliced according to the number of nodes, and distributed accordingly
@@ -288,7 +293,7 @@ class CutoutDownloader:
                 i, err = f.result()
 
                 if err and err != "exists":
-                    with open(paths.PREPROCESSING_PARENT / "download_errors.log", "a", encoding="utf-8") as log:
+                    with open(error_log_path, "a", encoding="utf-8") as log:
                         log.write(f"{i}: {err}\n")
 
 

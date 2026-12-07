@@ -5,11 +5,14 @@ _create_stripped_catalogue/_get_positions_from_hardcastle/_write_positions_to_fi
 synthetic FITS/text files in tmp_path (no real catalogue). download_catalogue's network call is mocked via a fake
 requests.get - no real HTTP request is ever made.
 """
+import inspect
+
 import numpy as np
 import pytest
 from astropy.io import fits
 
 from diffracc.data import catalogue_downloader as cd
+from diffracc.utils import paths
 
 
 class TestCataloguesSchema:
@@ -65,6 +68,16 @@ class TestCreateStrippedCatalogue:
             names = set(hdul[1].columns.names)
         assert names == {"RA", "DEC", "Total_flux"}
 
+    def test_creates_missing_folder_for_stripped_file(self, downloader, tmp_path):
+        """Test that _create_stripped_catalogue makes the stripped file's folder when it does not exist yet."""
+        raw_path = tmp_path / "raw.fits"
+        _write_catalogue_fits(raw_path, {"RA": np.array([1.0], dtype=np.float32)})
+        stripped_path = tmp_path / "new_folder" / "stripped.fits"
+
+        downloader._create_stripped_catalogue(file_path=stripped_path, catalogue_path=raw_path)
+
+        assert stripped_path.exists()
+
     def test_skips_creation_if_stripped_file_already_exists(self, downloader, tmp_path):
         """Test that _create_stripped_catalogue skips creation if the stripped file already exists."""
         stripped_path = tmp_path / "stripped.fits"
@@ -117,6 +130,13 @@ class TestWritePositionsToFile:
 
         lines = out_path.read_text(encoding="utf-8").splitlines()
         assert lines == ["1.5 2.5", "3.0 4.0"]
+
+    def test_creates_missing_folder_for_positions_file(self, downloader, tmp_path):
+        """Test that _write_positions_to_file makes the positions file's folder when it does not exist yet."""
+        out_path = tmp_path / "new_folder" / "positions.txt"
+        downloader._write_positions_to_file([(1.5, 2.5)], positions_path=out_path)
+
+        assert out_path.read_text(encoding="utf-8").splitlines() == ["1.5 2.5"]
 
     def test_logs_error_instead_of_raising_for_an_unwritable_path(self, downloader, tmp_path):
         """Test that _write_positions_to_file logs an error instead of raising an exception for an unwritable path."""
@@ -184,6 +204,17 @@ class TestDownloadCatalogue:
         assert raw_path.read_bytes() == b"fake fits bytes"
         assert calls == [(stripped_path, raw_path)]
 
+    def test_successful_download_creates_missing_folder_for_raw_file(self, downloader, tmp_path, monkeypatch):
+        """Test that download_catalogue makes the raw catalogue's folder when it does not exist yet."""
+        monkeypatch.setattr(cd.requests, "get", lambda *a, **k: _FakeResponse(200, b"fake fits bytes"))
+        monkeypatch.setattr(downloader, "_create_stripped_catalogue", lambda file_path, catalogue_path: None)
+        raw_path = tmp_path / "new_folder" / "raw.fits"
+
+        downloader.download_catalogue("hardcastle2023", raw_catalogue_path=raw_path,
+                                      stripped_catalogue_path=tmp_path / "stripped.fits")
+
+        assert raw_path.read_bytes() == b"fake fits bytes"
+
     def test_failed_download_raises_runtime_error(self, downloader, tmp_path, monkeypatch):
         """Test that download_catalogue raises a RuntimeError when the download fails (non-200 status code)."""
         monkeypatch.setattr(cd.requests, "get", lambda *a, **k: _FakeResponse(404))
@@ -193,3 +224,14 @@ class TestDownloadCatalogue:
                                           raw_catalogue_path=tmp_path / "raw.fits",
                                           stripped_catalogue_path=tmp_path / "stripped.fits")
         assert not (tmp_path / "raw.fits").exists()
+
+
+class TestDefaultLocations:
+    """Tests that CatalogueDownloader reads and writes the DR2 files at their locations in paths.py by default."""
+
+    def test_positions_file_defaults_to_resolved_positions_path(self):
+        """Test that both methods taking the positions file default to paths.RESOLVED_POSITIONS_PATH."""
+        for method in (cd.CatalogueDownloader._write_positions_to_file,
+                       cd.CatalogueDownloader.download_hardcastle_catalogue):
+            default = inspect.signature(method).parameters["positions_path"].default
+            assert default == paths.RESOLVED_POSITIONS_PATH, method.__name__

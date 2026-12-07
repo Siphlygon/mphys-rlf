@@ -570,7 +570,7 @@ if __name__ == "__main__":
     parser.add_argument("--cutout-arcsec", type=float, default=CUTOUT_SIZE_ARCSEC,
                         help=f"Square cutout side length in arcsec (default {CUTOUT_SIZE_ARCSEC:g}).")
     parser.add_argument("--output", type=str,
-                        default=str(paths.PREPROCESSING_PARENT / "cutout_quality_flags.csv"),
+                        default=str(paths.CUTOUT_QUALITY_FLAGS_PATH),
                         help="Where to write the per-source flag CSV.")
     parser.add_argument("--no-optical", action="store_true",
                         help="Skip the soft optical mis-split cross-check (foreign_shares_optical_id).")
@@ -580,5 +580,6 @@ if __name__ == "__main__":
                                      sigma_threshold=args.sigma,
                                      boundary_sigma=args.boundary_sigma,
                                      record_optical=not args.no_optical)
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     result.to_csv(args.output, index=False)
     logger.info(f"Saved contamination + cropping flags to {args.output}")
