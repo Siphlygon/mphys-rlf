@@ -21,7 +21,7 @@ from diffracc.utils import paths
 
 def _fake_om(**attrs):
     """A stand-in for OutputManager exposing just the attributes the wandb-resume helpers read."""
-    defaults = dict(pickup=False, ready_to_write=True)
+    defaults = dict(pickup=False, ready_to_write=True, model_name="m")
     defaults.update(attrs)
     return types.SimpleNamespace(**defaults)
 
@@ -128,12 +128,12 @@ class TestGetEmaAvgFn:
 
 
 class TestWandbRunIdFile:
-    """Tests for _wandb_run_id_file()'s path, which deliberately does not embed the model name."""
+    """Tests for _wandb_run_id_file()'s path."""
 
-    def test_path_is_fixed_name_inside_results_folder(self, tmp_path):
-        """Testing the marker file lives at <results_folder>/wandb_run_id.txt, not templated on the model name."""
-        trainer = _bare_trainer(OM=_fake_om(results_folder=tmp_path))
-        assert trainer._wandb_run_id_file() == tmp_path / "wandb_run_id.txt"
+    def test_path_is_the_models_wandb_run_id_file(self, workspace):
+        """Testing the marker file is the model's run id file in paths.py, found from the model name."""
+        trainer = _bare_trainer(OM=_fake_om(model_name="m"))
+        assert trainer._wandb_run_id_file() == paths.model_wandb_run_id_file("m")
 
 
 class TestWandbJobMetadata:
@@ -189,27 +189,27 @@ class TestWandbJobMetadata:
 class TestResolveWandbResume:
     """Tests for _resolve_wandb_resume()'s decision between a fresh wandb run and reattaching to a saved one."""
 
-    def test_fresh_run_when_not_pickup(self, tmp_path):
+    def test_fresh_run_when_not_pickup(self, workspace):
         """Testing a non-pickup run always starts fresh, even if a stale run-id file happens to exist."""
-        (tmp_path / "wandb_run_id.txt").write_text("stale-id", encoding="utf-8")
-        trainer = _bare_trainer(OM=_fake_om(pickup=False, ready_to_write=True, results_folder=tmp_path))
+        paths.model_wandb_run_id_file("m", create=True).write_text("stale-id", encoding="utf-8")
+        trainer = _bare_trainer(OM=_fake_om(pickup=False, ready_to_write=True, model_name="m"))
         assert trainer._resolve_wandb_resume(write_output=True) == (None, None)
 
-    def test_fresh_run_when_write_output_false(self, tmp_path):
+    def test_fresh_run_when_write_output_false(self, workspace):
         """Testing that without output writing, there's nowhere to read a saved id from, so it's always fresh."""
-        (tmp_path / "wandb_run_id.txt").write_text("some-id", encoding="utf-8")
-        trainer = _bare_trainer(OM=_fake_om(pickup=True, ready_to_write=True, results_folder=tmp_path))
+        paths.model_wandb_run_id_file("m", create=True).write_text("some-id", encoding="utf-8")
+        trainer = _bare_trainer(OM=_fake_om(pickup=True, ready_to_write=True, model_name="m"))
         assert trainer._resolve_wandb_resume(write_output=False) == (None, None)
 
-    def test_fresh_run_when_pickup_but_no_saved_id_yet(self, tmp_path):
+    def test_fresh_run_when_pickup_but_no_saved_id_yet(self, workspace):
         """Testing a pickup of a model trained before this feature existed (no run-id file) starts fresh, not error."""
-        trainer = _bare_trainer(OM=_fake_om(pickup=True, ready_to_write=True, results_folder=tmp_path))
+        trainer = _bare_trainer(OM=_fake_om(pickup=True, ready_to_write=True, model_name="m"))
         assert trainer._resolve_wandb_resume(write_output=True) == (None, None)
 
-    def test_resumes_saved_run_id_on_pickup(self, tmp_path):
+    def test_resumes_saved_run_id_on_pickup(self, workspace):
         """Testing a pickup with a saved run-id file reattaches to that exact run with resume='allow'."""
-        (tmp_path / "wandb_run_id.txt").write_text("saved-run-id\n", encoding="utf-8")
-        trainer = _bare_trainer(OM=_fake_om(pickup=True, ready_to_write=True, results_folder=tmp_path))
+        paths.model_wandb_run_id_file("m", create=True).write_text("saved-run-id\n", encoding="utf-8")
+        trainer = _bare_trainer(OM=_fake_om(pickup=True, ready_to_write=True, model_name="m"))
         assert trainer._resolve_wandb_resume(write_output=True) == ("saved-run-id", "allow")
 
 

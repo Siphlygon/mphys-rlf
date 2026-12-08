@@ -195,14 +195,20 @@ class TestDatasetsAndModels:
         assert paths.model_dir("snr5_inclusive_las_tran") == workspace / "model_results" / "snr5_inclusive_las_tran"
 
     def test_model_files(self, workspace):
-        """Test that a model's config, final checkpoint, snapshots folder and split sit in its folder, each file named
-        after the model."""
+        """Test that every file and folder of a model sits in the model's folder under a fixed name, so renaming the
+        folder renames the model."""
         name = "snr5_inclusive_las_tran"
         folder = workspace / "model_results" / name
-        assert paths.model_config_file(name) == folder / f"config_{name}.json"
-        assert paths.model_parameters_file(name) == folder / f"parameters_{name}.pt"
+        assert paths.model_config_file(name) == folder / "config.json"
+        assert paths.model_parameters_file(name) == folder / "parameters.pt"
         assert paths.model_snapshots_dir(name) == folder / "snapshots"
-        assert paths.model_split_file(name) == folder / f"split_{name}.npz"
+        assert paths.model_split_file(name) == folder / "split.npz"
+        assert paths.model_train_losses_file(name) == folder / "losses_train.csv"
+        assert paths.model_val_losses_file(name) == folder / "losses_val.csv"
+        assert paths.model_training_log_file(name) == folder / "training_log.log"
+        assert paths.model_power_ema_file(name) == folder / "power_ema.pt"
+        assert paths.model_power_ema_dir(name) == folder / "power_ema"
+        assert paths.model_wandb_run_id_file(name) == folder / "wandb_run_id.txt"
 
 
 class TestCreate:

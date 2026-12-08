@@ -53,13 +53,13 @@ if __name__ == "__main__":
         setattr(conf, "model_name", os.environ["MODEL_NAME"])
 
     # Whether to resume ("pick up") a crashed/interrupted run instead of starting fresh, continuing from
-    # model_results/<MODEL_NAME>/parameters_<MODEL_NAME>.pt (the rolling main checkpoint, not a specific snapshot).
+    # paths.model_parameters_file(MODEL_NAME) (the rolling main checkpoint, not a specific snapshot).
     #
     # `conf` is deliberately still loaded from the static MODEL_PRESET file above rather than the run's own saved
-    # config_<MODEL_NAME>.json: OutputManager overwrites that file's "iterations" field with the *elapsed* iteration
-    # count on every log interval, so loading it as the main config here would silently replace the true target
-    # iteration count with wherever training had gotten to - making the training loop's range empty and exiting
-    # immediately as if already done. The static preset's "iterations" is never touched, so it stays a reliable
+    # config, paths.model_config_file(MODEL_NAME): OutputManager overwrites that file's "iterations" field with the
+    # *elapsed* iteration count on every log interval, so loading it as the main config here would silently replace
+    # the true target iteration count with wherever training had gotten to - making the training loop's range empty
+    # and exiting immediately as if already done. The static preset's "iterations" is never touched, so it stays a reliable
     # target; per-run state (elapsed iterations, model/EMA/optimizer weights) is restored separately by pickup=True.
     #
     # If this model's results directory was ever renamed/moved, run

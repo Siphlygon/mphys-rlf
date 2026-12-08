@@ -270,10 +270,10 @@ def cutout_downloader_factory(monkeypatch, cutout_downloader_config_path):
 
 
 @pytest.fixture
-def make_tiny_model_dir(tmp_path):
+def make_tiny_model_dir(workspace):
     """
-    Returns a factory that builds a real (but tiny) model directory on disk: config_<name>.json plus a real
-    EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint. init_channels=32/channel_mults=[1] is
+    Returns a factory that builds a real (but tiny) model folder in the workspace (paths.model_dir): its config file
+    (paths.model_config_file) plus a real EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint. init_channels=32/channel_mults=[1] is
     the smallest configuration that satisfies ResidualLinearAttention's hardcoded GroupNorm(32, ...) in the U-Net's
     (always-present) middle block, keeping a full forward pass fast enough for real end-to-end tests (~0.1-0.5s for
     a handful of images/timesteps) without needing to fake diffusion.edm_sampling or the network itself.
@@ -284,8 +284,7 @@ def make_tiny_model_dir(tmp_path):
     from diffracc.model.unet import EDMPrecond
 
     def _make(model_name="tinymodel", context=None, flux_transform=None, **extra_config):
-        model_dir = tmp_path / model_name
-        model_dir.mkdir(parents=True, exist_ok=True)
+        model_dir = paths.model_dir(model_name, create=True)
 
         config_dict = {
             "init_channels": 32, "channel_mults": [1], "image_channels": 1,
@@ -297,7 +296,7 @@ def make_tiny_model_dir(tmp_path):
             config_dict["flux_transform"] = flux_transform
         config_dict.update(extra_config)
 
-        (model_dir / f"config_{model_name}.json").write_text(json.dumps(config_dict), encoding="utf-8")
+        paths.model_config_file(model_name).write_text(json.dumps(config_dict), encoding="utf-8")
 
         config = ModelConfig(**config_dict)
         model = EDMPrecond.from_config(config).eval()

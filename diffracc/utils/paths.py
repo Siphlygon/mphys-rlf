@@ -347,7 +347,7 @@ def dataset_flux_transform(name: str, create: bool = False) -> Path:
 # ---------- MODELS ----------
 def model_dir(name: str, create: bool = False) -> Path:
     """
-    A trained model's folder.
+    A trained model's folder. Every file in it has a fixed name, so renaming the folder renames the model.
 
     Parameters
     ----------
@@ -378,9 +378,9 @@ def model_config_file(name: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The config file path: ``MODEL_PARENT/<name>/config_<name>.json``.
+        The config file path: ``MODEL_PARENT/<name>/config.json``.
     """
-    return _file(model_dir(name) / f"config_{name}.json", create)
+    return _file(model_dir(name) / "config.json", create)
 
 
 def model_parameters_file(name: str, create: bool = False) -> Path:
@@ -397,9 +397,9 @@ def model_parameters_file(name: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The checkpoint path: ``MODEL_PARENT/<name>/parameters_<name>.pt``.
+        The checkpoint path: ``MODEL_PARENT/<name>/parameters.pt``.
     """
-    return _file(model_dir(name) / f"parameters_{name}.pt", create)
+    return _file(model_dir(name) / "parameters.pt", create)
 
 
 def model_snapshots_dir(name: str, create: bool = False) -> Path:
@@ -435,9 +435,124 @@ def model_split_file(name: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The split file path: ``MODEL_PARENT/<name>/split_<name>.npz``.
+        The split file path: ``MODEL_PARENT/<name>/split.npz``.
     """
-    return _file(model_dir(name) / f"split_{name}.npz", create)
+    return _file(model_dir(name) / "split.npz", create)
+
+
+def model_train_losses_file(name: str, create: bool = False) -> Path:
+    """
+    A trained model's training losses, one row per logged iteration, appended to as training runs.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The training losses file path: ``MODEL_PARENT/<name>/losses_train.csv``.
+    """
+    return _file(model_dir(name) / "losses_train.csv", create)
+
+
+def model_val_losses_file(name: str, create: bool = False) -> Path:
+    """
+    A trained model's validation losses (model and EMA model), one row per validation, appended to as training runs.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The validation losses file path: ``MODEL_PARENT/<name>/losses_val.csv``.
+    """
+    return _file(model_dir(name) / "losses_val.csv", create)
+
+
+def model_training_log_file(name: str, create: bool = False) -> Path:
+    """
+    A trained model's training log, appended to by every run that trains or resumes the model.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The training log path: ``MODEL_PARENT/<name>/training_log.log``.
+    """
+    return _file(model_dir(name) / "training_log.log", create)
+
+
+def model_power_ema_file(name: str, create: bool = False) -> Path:
+    """
+    A trained model's power-EMA checkpoint, one of the output files training checks for before it overwrites a model.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The power-EMA checkpoint path: ``MODEL_PARENT/<name>/power_ema.pt``.
+    """
+    return _file(model_dir(name) / "power_ema.pt", create)
+
+
+def model_power_ema_dir(name: str, create: bool = False) -> Path:
+    """
+    The folder of a trained model's power-EMA snapshots, the power-EMA models kept at fixed iterations.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The power-EMA snapshots folder: ``MODEL_PARENT/<name>/power_ema``.
+    """
+    return _dir(model_dir(name) / "power_ema", create)
+
+
+def model_wandb_run_id_file(name: str, create: bool = False) -> Path:
+    """
+    The record of a trained model's Weights & Biases run id, so that resuming the model's training reattaches to the
+    same wandb run.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The run id file path: ``MODEL_PARENT/<name>/wandb_run_id.txt``.
+    """
+    return _file(model_dir(name) / "wandb_run_id.txt", create)
 
 
 # ======================================================================================================================

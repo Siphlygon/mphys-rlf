@@ -276,7 +276,7 @@ def sweep_snapshots(model_name: str,
     with training iteration.
 
     At training, a number of images and their related conditioning information (peak/LAS) are held-out from the training
-    set and recorded in a split file (split_<model_name>.npz) in the model directory. This function loads that split,
+    set and recorded in a split file (paths.model_split_file) in the model directory. This function loads that split,
     draws the held-out reference and its physical prompts, and samples each requested snapshot using those prompts. 
     This provides a test with fixed latents and fixed prompts, with the latter having never been seen during training,
     ensuring that differences between snapshots reflect the model's training progress rather than sampling or prompt

@@ -293,8 +293,7 @@ class TestSample:
         inverted back to physical Jy/beam.
         """
         transform_dict = {"name": "GlobalAsinhScale", "beta": 3.36e-4, "k": 0.658}
-        model_dir = paths.model_dir("LOFAR_model", create=True)
-        (model_dir / "config_LOFAR_model.json").write_text(
+        paths.model_config_file("LOFAR_model", create=True).write_text(
             '{"model_name": "LOFAR_model", "flux_transform": '
             '{"name": "GlobalAsinhScale", "beta": 3.36e-4, "k": 0.658}}',
             encoding="utf-8",

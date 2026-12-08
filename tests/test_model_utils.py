@@ -20,7 +20,8 @@ _TINY_CONFIG = {
 
 
 def _write_model_dir(root, model_name):
-    """Helper to write a config_{name}.json (and return the dir) for a tiny, fast-constructing model."""
+    """Helper to write a config_{name}.json (and return the dir) for a tiny, fast-constructing model, named the way
+    load_model's folder case looks it up."""
     model_dir = root / model_name
     model_dir.mkdir(parents=True, exist_ok=True)
     (model_dir / f"config_{model_name}.json").write_text(json.dumps(_TINY_CONFIG))
@@ -59,14 +60,13 @@ class TestLoadModel:
 
     def test_string_source_reads_the_model_config_file(self, workspace):
         """Test that a model name is looked up in the model's folder in paths.py (paths.model_config_file)."""
-        _write_model_dir(paths.MODEL_PARENT, "mymodel")
-        assert paths.model_config_file("mymodel").exists()
+        paths.model_config_file("mymodel", create=True).write_text(json.dumps(_TINY_CONFIG))
         model = model_utils.load_model("mymodel", load_weights=False)
         assert isinstance(model, EDMPrecond)
 
     def test_string_source_loads_weights_from_the_model_parameters_file(self, workspace):
         """Test that loading a model by name takes its weights from paths.model_parameters_file."""
-        _write_model_dir(paths.MODEL_PARENT, "mymodel")
+        paths.model_config_file("mymodel", create=True).write_text(json.dumps(_TINY_CONFIG))
         reference = EDMPrecond.from_config(model_utils.ModelConfig.from_preset(paths.model_config_file("mymodel")))
         torch.save({"model": reference.state_dict()}, paths.model_parameters_file("mymodel"))
 
