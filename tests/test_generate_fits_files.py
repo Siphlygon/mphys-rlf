@@ -138,7 +138,7 @@ def patched_sample_deps(monkeypatch, tmp_path, workspace):
     monkeypatch.setattr(gff.sampler, "Sampler", _FakeSampler)
     monkeypatch.setattr(gff.model_utils, "load_model", _FakeModel.load)
     # a valid, strictly-positive maxvals file so PeakFluxPowerTransformer's box-cox fit succeeds
-    np.save(paths.cache_dir("generated", create=True) / paths.MAXVALS,
+    np.save(paths.maxvals_file("generated", create=True),
             np.abs(np.random.default_rng(0).normal(10, 2, 50)) + 1.0)
     return tmp_path
 
@@ -233,7 +233,7 @@ class TestSample:
         gff.sample(_base_args(distribution="dataset"))
         calls = _FakeSampler.instances[0].get_fpeak_calls
         assert len(calls) == 1
-        assert calls[0][1] == paths.cache_dir("generated") / paths.MAXVALS
+        assert calls[0][1] == paths.maxvals_file("generated")
 
     def test_generates_and_saves_expected_number_of_samples(self, patched_sample_deps):
         """Test that sample() generates and saves the expected number of samples, respecting batch_size."""

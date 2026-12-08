@@ -204,7 +204,7 @@ def _get_fpeak_dist(args: SampleArgs,
     if args.distribution == 'dataset':
         return model_sampler.get_fpeak_model_dist(
             train_set_path=None,
-            max_vals=paths.cache_dir(args.generated_subdir) / paths.MAXVALS)
+            max_vals=paths.maxvals_file(args.generated_subdir))
 
     scipy_dist = _FPEAK_DISTRIBUTIONS[args.distribution]
 

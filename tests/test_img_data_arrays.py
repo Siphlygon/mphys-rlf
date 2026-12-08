@@ -148,7 +148,7 @@ class TestComputePeakFluxes:
         rng = np.random.default_rng(0)
         maxvals = np.abs(rng.normal(5, 1, 30)) + 1.0
         images = np.stack([np.full((4, 4), v) for v in maxvals])
-        np.save(paths.cache_dir("gen") / paths.MAXVALS, maxvals)
+        np.save(paths.maxvals_file("gen"), maxvals)
         pt = PeakFluxPowerTransformer("gen")
         true_peak_mjy = maxvals[:5]
         transformed = pt.transform(true_peak_mjy / 1000)
@@ -171,7 +171,7 @@ class TestComputePeakFluxes:
 
         with pytest.raises(FileNotFoundError):
             instance._compute_peak_fluxes(aligned, use_dataset_h5=False, subdir="gen")
-        assert not (paths.cache_dir("gen") / paths.MAXVALS).exists()
+        assert not (paths.maxvals_file("gen")).exists()
 
 
 class TestGetDatasetArraysFromFiles:
@@ -188,7 +188,7 @@ class TestGetDatasetArraysFromFiles:
 
         paths.cache_dir("gen", create=True)
         maxvals = np.abs(np.random.default_rng(1).normal(5, 1, 30)) + 1.0
-        np.save(paths.cache_dir("gen") / paths.MAXVALS, maxvals)
+        np.save(paths.maxvals_file("gen"), maxvals)
         pt = PeakFluxPowerTransformer("gen")
 
         true_peak_mjy = np.array([4.0, 5.0, 6.0])

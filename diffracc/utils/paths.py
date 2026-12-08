@@ -18,8 +18,6 @@ PYBDSF_PARENT = STORAGE_PARENT / "pybdsf"
 NP_ARRAY_PARENT = STORAGE_PARENT / "nparrays"
 DATASET_PARENT = STORAGE_PARENT / "datasets"
 
-MAXVALS = "maxvals.npy"
-
 # The folder of every editable config file: the program config, the PyBDSF options, the model presets, and each
 # pipeline stage's top-level settings TOML (read by diffracc/settings/)
 CONFIGS_PARENT = BASE_PARENT / "diffracc/configs"
@@ -284,6 +282,26 @@ def cache_dir(run: str, create: bool = False) -> Path:
         The cache folder: ``NP_ARRAY_PARENT/<run>``, or for DR2 ``NP_ARRAY_PARENT/dr2_cutouts_download``.
     """
     return _dir(NP_ARRAY_PARENT / _run_folder(run), create)
+
+
+def maxvals_file(run: str, create: bool = False) -> Path:
+    """
+    The peak fluxes of the training set behind a run's model, which the run's peak-flux transform is fitted to. They
+    cannot be rebuilt from the run's own files: ``dataset_prep.save_dataset_maxvals`` writes them from the training set.
+
+    Parameters
+    ----------
+    run : str
+        A run name.
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The maxvals file path: ``NP_ARRAY_PARENT/<run>/maxvals.npy``.
+    """
+    return _file(cache_dir(run) / "maxvals.npy", create)
 
 
 # ---------- DATASETS ----------

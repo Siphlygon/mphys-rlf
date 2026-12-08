@@ -28,7 +28,7 @@ def fitted_transformer(workspace):
     """
     rng = np.random.default_rng(0)
     maxvals = np.abs(rng.normal(5, 1, 30)) + 1.0
-    np.save(paths.cache_dir("generated", create=True) / paths.MAXVALS, maxvals)
+    np.save(paths.maxvals_file("generated", create=True), maxvals)
     return PeakFluxPowerTransformer("generated")
 
 

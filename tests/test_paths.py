@@ -91,10 +91,10 @@ class TestRenameFiles:
 
 
 class TestRuns:
-    """Tests for the run functions: images_dir, pybdsf_dir and cache_dir."""
+    """Tests for the run functions: images_dir, pybdsf_dir, cache_dir and maxvals_file."""
 
     def test_run_locations(self, workspace):
-        """Test that a run's images, PyBDSF outputs and cache are under fits_images/, pybdsf/ and nparrays/."""
+        """Test that a run's images, PyBDSF outputs, cache and maxvals are under fits_images/, pybdsf/ and nparrays/."""
         run = "snr5_inclusive_las_tran_clean_loguniform"
         assert paths.images_dir(run) == workspace / "fits_images" / run
         assert paths.pybdsf_dir(run, "logs") == workspace / "pybdsf" / "logs" / run
@@ -102,6 +102,7 @@ class TestRuns:
         assert paths.pybdsf_dir(run, "gaus_model") == workspace / "pybdsf" / "images" / run / "gaus_model"
         assert paths.pybdsf_dir(run, "gaus_resid") == workspace / "pybdsf" / "images" / run / "gaus_resid"
         assert paths.cache_dir(run) == workspace / "nparrays" / run
+        assert paths.maxvals_file(run) == workspace / "nparrays" / run / "maxvals.npy"
 
     def test_dr2_stands_in_for_a_run_under_either_name(self, workspace):
         """
