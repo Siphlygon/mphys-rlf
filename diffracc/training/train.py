@@ -59,12 +59,9 @@ if __name__ == "__main__":
     # config, paths.model_config_file(MODEL_NAME): OutputManager overwrites that file's "iterations" field with the
     # *elapsed* iteration count on every log interval, so loading it as the main config here would silently replace
     # the true target iteration count with wherever training had gotten to - making the training loop's range empty
-    # and exiting immediately as if already done. The static preset's "iterations" is never touched, so it stays a reliable
-    # target; per-run state (elapsed iterations, model/EMA/optimizer weights) is restored separately by pickup=True.
-    #
-    # If this model's results directory was ever renamed/moved, run
-    #     python -m diffracc.scripts.rename_model --old-name <old> --new-name <MODEL_NAME>
-    # first, so the checkpoint/config filenames inside match MODEL_NAME - otherwise pickup will not find them.
+    # and exiting immediately as if already done. The static preset's "iterations" is never touched, so it stays a
+    # reliable target; per-run state (elapsed iterations, model/EMA/optimizer weights) is restored separately by
+    # pickup=True.
     pickup = os.environ.get("RESUME", "").lower() == "true"
 
     # Load dataset:
