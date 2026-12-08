@@ -2,9 +2,9 @@
 Shared pytest fixtures for the diffracc test suite.
 
 Several classes in diffracc read a live config.ini and other on-disk files at construction time. Rather than depend on
-the real diffracc/config.ini (which is tuned for full-scale runs - e.g. N_MC_PTS = 100000 - and would make unit tests
-slow), these fixtures write small temp files and monkeypatch diffracc.utils.paths so the code under test believes it's
-reading the real thing.
+the real program config, paths.PROGRAM_CONFIG (which is tuned for full-scale runs - e.g. N_MC_PTS = 100000 - and would
+make unit tests slow), these fixtures write small temp files and monkeypatch diffracc.utils.paths so the code under test
+believes it's reading the real thing.
 """
 import astropy.cosmology
 import astropy.units as u
@@ -52,7 +52,7 @@ def _reset_numpy_error_state():
 
 @pytest.fixture
 def flat_lcdm_cosmo() -> astropy.cosmology.FlatLambdaCDM:
-    """A small, fixed FlatLambdaCDM cosmology (matches diffracc/config.ini's h/Tcmb0/Om0) for reuse across tests."""
+    """A small, fixed FlatLambdaCDM cosmology (matches the program config's h/Tcmb0/Om0) for reuse across tests."""
     return astropy.cosmology.FlatLambdaCDM(H0=70 * u.km / u.s / u.Mpc, Tcmb0=2.725 * u.K, Om0=0.3)
 
 

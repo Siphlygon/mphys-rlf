@@ -40,7 +40,7 @@ _LAS_UPPER_BOUND = 120
 @dataclasses.dataclass(frozen=True)
 class SampleArgs:
     """
-    Typed, validated arguments for `sample`, loaded from a section of diffracc/config.ini.
+    Typed, validated arguments for `sample`, loaded from a section of the program config (`paths.PROGRAM_CONFIG`).
     """
     generated_subdir: str
     batch_size: int

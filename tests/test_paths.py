@@ -124,9 +124,25 @@ class TestRuns:
             paths.pybdsf_dir("run", bad)
 
 
-def test_configs_parent_is_diffracc_configs():
-    """Test that the stages' top-level settings TOMLs are read from diffracc/configs/ in the repo."""
-    assert paths.CONFIGS_PARENT == paths.BASE_PARENT / "diffracc" / "configs"
+class TestConfigs:
+    """Tests for the config folder and the config files kept in it."""
+
+    def test_configs_parent_is_diffracc_configs(self):
+        """Test that the config files are read from diffracc/configs/ in the repo."""
+        assert paths.CONFIGS_PARENT == paths.BASE_PARENT / "diffracc" / "configs"
+
+    def test_every_config_file_is_in_the_configs_folder(self):
+        """Test that the program config, the PyBDSF options and the model presets all sit in the config folder."""
+        assert paths.PROGRAM_CONFIG == paths.CONFIGS_PARENT / "config.ini"
+        assert paths.PYBDSF_CONFIG == paths.CONFIGS_PARENT / "pybdsf.toml"
+        assert paths.MODEL_CONFIG_PARENT == paths.CONFIGS_PARENT / "models"
+
+    def test_the_config_files_exist(self):
+        """Test that the config files are where paths.py says, and that the model presets are found there."""
+        assert paths.PROGRAM_CONFIG.is_file()
+        assert paths.PYBDSF_CONFIG.is_file()
+        assert len(paths.MODEL_CONFIGS) > 0
+        assert all(f.parent == paths.MODEL_CONFIG_PARENT for f in paths.MODEL_CONFIGS.values())
 
 
 class TestDR2:

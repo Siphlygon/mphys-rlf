@@ -20,20 +20,21 @@ DATASET_PARENT = STORAGE_PARENT / "datasets"
 
 MAXVALS = "maxvals.npy"
 
+# The folder of every editable config file: the program config, the PyBDSF options, the model presets, and each
+# pipeline stage's top-level settings TOML (read by diffracc/settings/)
+CONFIGS_PARENT = BASE_PARENT / "diffracc/configs"
+
 # Model configuration presets
-MODEL_CONFIG_PARENT = BASE_PARENT / "diffracc/model/configs"
+MODEL_CONFIG_PARENT = CONFIGS_PARENT / "models"
 MODEL_CONFIGS = IndexedOrderedDict({f.stem: f for f in MODEL_CONFIG_PARENT.glob("*.json")})
 
 # Config file
-PROGRAM_CONFIG = BASE_PARENT / "diffracc/config.ini"
+PROGRAM_CONFIG = CONFIGS_PARENT / "config.ini"
 config = configparser.ConfigParser()
 config.read( PROGRAM_CONFIG )
 
 # PYBDSF config
-PYBDSF_CONFIG = BASE_PARENT / "diffracc/analysis/pybdsf_config.toml"
-
-# Each pipeline stage's top-level (editable) settings TOML, read by diffracc/settings/
-CONFIGS_PARENT = BASE_PARENT / "diffracc/configs"
+PYBDSF_CONFIG = CONFIGS_PARENT / "pybdsf.toml"
 
 # Model Names of models to download and copy
 MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
