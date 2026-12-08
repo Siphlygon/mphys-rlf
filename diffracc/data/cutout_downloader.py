@@ -60,10 +60,11 @@ class CutoutDownloader:
     # ---------- SET UP ----------
     def _read_positions(self,
                        file_path : Path = paths.RESOLVED_POSITIONS_PATH)\
-            -> list[tuple[float, float]]:
+            -> dict[int, tuple[float, float]]:
         """
-        Reads the RA and DEC positions of resolved sources from a text file and returns them as a list of tuples.
-        
+        Reads the RA and DEC positions of resolved sources from a text file holding one `index ra dec` line per source,
+        as `CatalogueDownloader._write_positions_to_file` writes it.
+
         Parameters
         ----------
         file_path : Path, optional
@@ -71,15 +72,15 @@ class CutoutDownloader:
 
         Returns
         -------
-        list[tuple[float, float]]
-            A list of tuples containing the RA and DEC positions of resolved sources.
+        dict[int, tuple[float, float]]
+            The RA and DEC position of each resolved source, keyed by its cutout index.
         """
         try:
-            positions = []
+            positions = {}
             with open(file_path, 'r', encoding='utf-8') as f:
                 for line in f:
-                    ra, dec = map(float, line.split())
-                    positions.append((ra, dec))
+                    i, ra, dec = line.split()
+                    positions[int(i)] = (float(ra), float(dec))
             self.logger.info(f"Successfully read {len(positions)} positions from {file_path}.")
             return positions
         except Exception as e:
@@ -230,17 +231,18 @@ class CutoutDownloader:
 
     def download_all_cutouts(self,
                              directory_path: Path = paths.CUTOUTS_PATH,
-                             custom_positions: list[tuple[float, float]] | None = None):
+                             custom_positions: dict[int, tuple[float, float]] | None = None):
         """
-        Downloads cutouts for all positions in the Hardcastle catalogue, or for a custom list of positions if provided.
+        Downloads cutouts for all positions in the positions file, or for a custom set of positions if provided. Each
+        cutout is saved as `cutout{i}.fits` for its cutout index `i`, in the folder holding that index.
 
         Parameters
         ----------
         directory_path : Path, optional
             The path to the directory where the cutout files will be saved, by default paths.CUTOUTS_PATH.
-        custom_positions : list[tuple[float, float]] | None, optional
-            A list of RA and DEC positions to use instead of loading from the Hardcastle catalogue. This is useful for
-            testing or if you want to download a specific subset of cutouts, by default None
+        custom_positions : dict[int, tuple[float, float]] | None, optional
+            RA and DEC positions keyed by cutout index, to use instead of the positions file. This is useful for
+            testing, or to download a specific subset of cutouts under their own indices, by default None
         """
         if custom_positions is not None:
             self.logger.info('Using custom positions provided as argument for downloading cutouts...')
@@ -261,9 +263,9 @@ class CutoutDownloader:
             os.remove(error_log_path)
         error_log_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # Create a list of image numbers corresponding to the number of positions
+        # The cutout indices to download, in ascending order
         # On a slurm cluster, this list will be sliced according to the number of nodes, and distributed accordingly
-        image_nums = distribute(list(range(len(hdc_positions))))
+        image_nums = distribute(sorted(hdc_positions))
 
         # Cutout images will be stored in folders of configurable size, by image index, inside the target directory
         folder_index = image_nums[0] // self.folder_size
@@ -339,13 +341,14 @@ class CutoutDownloader:
         hdc_positions = self._read_positions()
         pos_count = len(hdc_positions)
         files_to_redownload = []
+        cutout_pattern = r'.*?cutout(\d+)\.fits$'
 
         self.logger.info(f"Finding all present cutout files in {download_path}...")
         rfa = RecursiveFileAnalyzer(download_path)
-        cutout_paths, indices = rfa.get_unwrapped_list(pattern=r'.*?cutout(\d+)\.fits$', return_nums=True)
+        cutout_paths, indices = rfa.get_unwrapped_list(pattern=cutout_pattern, return_nums=True)
 
         # Check indices to see any missing cutout images. These can be added to redownload and avoids some iteration
-        missing_cutouts = set(range(pos_count)) - set(indices)
+        missing_cutouts = set(hdc_positions) - set(indices)
         if missing_cutouts:
             self.logger.warning(f"Total cutouts expected: {pos_count}, found: {len(indices)}")
             self.logger.warning(f"Missing cutout images: {sorted(missing_cutouts)}")
@@ -358,23 +361,23 @@ class CutoutDownloader:
         if num_corrupted > 0:
             self.logger.warning(f"Found {num_corrupted} corrupted cutout files. "
                                 "They have been deleted and will be re-downloaded.")
-            corrupted_indices = [idx for idx, val in zip(indices, values) if not val]
+            corrupted_indices = [int(idx) for idx, val in zip(indices, values) if not val]
             files_to_redownload.extend(corrupted_indices)
 
         # Redownload any files if necessary
         if files_to_redownload:
             self.logger.info(f'Total cutout files to re-download: {len(files_to_redownload)}. Finding positions...')
-            requested_positions = []
-            for pos_num in files_to_redownload:
-                ra, dec = hdc_positions[pos_num]
-                requested_positions.append([ra, dec])
+            # Keyed by cutout index, so each cutout is re-downloaded under its own index
+            requested_positions = {i: hdc_positions[i] for i in sorted(files_to_redownload)}
             self.logger.info('Re-downloading missing cutout files...')
-            self.download_all_cutouts(custom_positions=requested_positions)
+            self.download_all_cutouts(directory_path=download_path, custom_positions=requested_positions)
             self.logger.info("Finished re-downloading. Note that some files from the LOFAR API will always be missing.")
-            # Count the number of files present in dr2_cutouts directly
-            cpt = sum(len(files) for r, d, files in os.walk(download_path))
-            self.logger.info(f"Number of files downloaded: {pos_count - len(files_to_redownload) - cpt}. "
-                             f"Final count of cutout files is {cpt}.")
+            # Count the cutout files now present, by the same pattern as above
+            present = set(RecursiveFileAnalyzer(download_path).get_unwrapped_list(pattern=cutout_pattern,
+                                                                                  return_nums=True).numbers)
+            self.logger.info(f"Number of files downloaded: {len(present.intersection(files_to_redownload))} of "
+                             f"{len(files_to_redownload)}. "
+                             f"Final count of cutout files is {len(present)} of {pos_count}.")
         else:
             self.logger.info('All cutout files are present.')
 

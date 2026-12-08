@@ -156,19 +156,22 @@ class CatalogueDownloader:
 
 
     def _get_positions_from_hardcastle(self, catalogue_path: Path = paths.STRIPPED_CATALOGUE_PATH)\
-                -> list[tuple[float, float]]:
+                -> dict[int, tuple[float, float]]:
         """
-        Extracts the RA and DEC positions of resolved sources from the Hardcastle catalogue file.
-        
+        Extracts the RA and DEC positions of resolved sources from the Hardcastle catalogue file, keyed by cutout index.
+
+        A resolved source's cutout index is its order among the resolved rows of the catalogue: `cutout{i}.fits` is the
+        cutout of the `i`-th resolved source, the order the dataset builders use to match cutouts to catalogue rows.
+
         Parameters
         ----------
         catalogue_path : Path, optional
             The path to the Hardcastle catalogue file, by default paths.STRIPPED_CATALOGUE_PATH
-        
+
         Returns
         -------
-        list[tuple[float, float]]
-            A list of tuples containing the RA and DEC positions of resolved sources.
+        dict[int, tuple[float, float]]
+            The RA and DEC position of each resolved source, keyed by its cutout index.
         """
         try:
             self.logger.info(f'Loading catalogue from {catalogue_path}.')
@@ -180,31 +183,30 @@ class CatalogueDownloader:
                 f"Failed to load catalogue file at {catalogue_path}. Please check the file and try again") from e
 
         resolved_items = catalogue_data[catalogue_data['Resolved']]
-        positions = []
-        for item in tqdm(resolved_items, desc="Extracting positions..."):
-            ra = item['RA']
-            dec = item['DEC']
-            positions.append((ra, dec))
+        positions = {}
+        for i, item in enumerate(tqdm(resolved_items, desc="Extracting positions...")):
+            positions[i] = (item['RA'], item['DEC'])
         return positions
 
 
     def _write_positions_to_file(self,
-                                positions: list[tuple[float, float]],
+                                positions: dict[int, tuple[float, float]],
                                 positions_path: Path = paths.RESOLVED_POSITIONS_PATH):
         """
-        Writes the RA and DEC positions to a text file, with each line containing a pair of RA and DEC values.
+        Writes the RA and DEC positions to a text file, one source per line as `index ra dec`, where `index` is the
+        source's cutout index.
 
         Parameters
         ----------
-        positions : list[tuple[float, float]]
-            A list of tuples containing the RA and DEC positions.
+        positions : dict[int, tuple[float, float]]
+            The RA and DEC positions, keyed by cutout index.
         positions_path : Path, optional
             The path to save the positions text file, by default paths.RESOLVED_POSITIONS_PATH
         """
         try:
             Path(positions_path).parent.mkdir(parents=True, exist_ok=True)
             with open(positions_path, 'w', encoding='utf-8') as f:
-                f.writelines(f"{ra} {dec}\n" for ra, dec in positions)
+                f.writelines(f"{i} {ra} {dec}\n" for i, (ra, dec) in positions.items())
             self.logger.info(f'Positions written to {positions_path}.')
         except Exception as e:
             self.logger.error(f"Error writing positions to file: {e}")
