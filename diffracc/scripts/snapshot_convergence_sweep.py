@@ -495,7 +495,7 @@ def _plot_contact_sheet(sampled: dict, reports: dict, model_name: str, path: Pat
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model-name", required=True, help="Model directory name under model_results/.")
+    parser.add_argument("--model-name", required=True, help="The model's name, its folder's name (paths.model_dir).")
     parser.add_argument("--snapshots", type=int, nargs="+", required=True,
                         help="Snapshot iterations to evaluate, chosen explicitly (e.g. 50000 70000 85000 100000).")
     parser.add_argument("--n", type=int, default=0,

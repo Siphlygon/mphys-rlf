@@ -35,26 +35,26 @@ class _FakeImageDataArrays:
 class TestPlotFluxVsResiduals:
     """Tests for the plot_flux_vs_residuals function."""
 
-    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path, np_array_parent):
+    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path, workspace):
         """Test that the function runs without error and saves a figure."""
         monkeypatch.setattr(paths, "config", {"my_config": {"generated_subdir": "generated",
                                                             "dataset_subdir": "dataset"}})
         monkeypatch.setattr(fvr, "ImageDataArrays", _FakeImageDataArrays)
-        (np_array_parent / "generated").mkdir(parents=True, exist_ok=True)
-        (np_array_parent / "dataset").mkdir(parents=True, exist_ok=True)
+        paths.cache_dir("generated", create=True)
+        paths.cache_dir("dataset", create=True)
         monkeypatch.chdir(tmp_path)
 
         fvr.plot_flux_vs_residuals("my_config")
 
         assert (tmp_path / "scatter.png").exists()
 
-    def test_filters_out_peak_fluxes_at_or_below_half_mjy(self, monkeypatch, tmp_path, np_array_parent):
+    def test_filters_out_peak_fluxes_at_or_below_half_mjy(self, monkeypatch, tmp_path, workspace):
         """Test that the function filters out peak fluxes at or below 0.5 mJy."""
         monkeypatch.setattr(paths, "config", {"my_config": {"generated_subdir": "generated",
                                                             "dataset_subdir": "dataset"}})
         monkeypatch.setattr(fvr, "ImageDataArrays", _FakeImageDataArrays)
-        (np_array_parent / "generated").mkdir(parents=True, exist_ok=True)
-        (np_array_parent / "dataset").mkdir(parents=True, exist_ok=True)
+        paths.cache_dir("generated", create=True)
+        paths.cache_dir("dataset", create=True)
         monkeypatch.chdir(tmp_path)
 
         fvr.plot_flux_vs_residuals("my_config")

@@ -206,7 +206,7 @@ def sample_grid(model_name: str,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model-name", required=True, help="Model directory name under model_results/.")
+    parser.add_argument("--model-name", required=True, help="The model's name, its folder's name (paths.model_dir).")
     parser.add_argument("--n", type=int, default=16, help="Number of images to sample (default 16).")
     parser.add_argument("--snapshot", type=int, default=None,
                         help="Snapshot iteration to load (default: latest).")

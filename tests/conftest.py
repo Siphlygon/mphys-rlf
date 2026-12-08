@@ -129,33 +129,24 @@ def rlf_factory(monkeypatch, rlf_config_path, completeness_args_path, flat_lcdm_
 
 
 @pytest.fixture
-def np_array_parent(tmp_path, monkeypatch):
-    """Fixture to set the NP_ARRAY_PARENT path to a temporary directory."""
-    monkeypatch.setattr(paths, "NP_ARRAY_PARENT", tmp_path)
-    return tmp_path
-
-
-@pytest.fixture
 def workspace(tmp_path, monkeypatch):
     """
-    Point every location that the location functions in diffracc/utils/paths.py read at a fresh temporary folder, laid
-    out the way paths.py lays out the real one (the storage root is the repo folder), and return that folder. Code that
-    reaches files through those functions then never touches real files.
+    Point every location that the location functions in diffracc/utils/paths.py read at a fresh temporary repo folder,
+    laid out the way paths.py lays out the real one (the storage root is the repo's workspace/ folder), and return the
+    storage root. Code that reaches files through those functions then never touches real files.
     """
-    root = tmp_path / "workspace"
+    repo = tmp_path / "repo"
+    root = repo / "workspace"
     locations = {
-        "BASE_PARENT": root,
-        "CONFIGS_PARENT": root / "diffracc" / "configs",
+        "BASE_PARENT": repo,
+        "CONFIGS_PARENT": repo / "diffracc" / "configs",
         "STORAGE_PARENT": root,
-        "MODEL_PARENT": root / "model_results",
-        "FITS_PARENT": root / "fits_images",
-        "PYBDSF_PARENT": root / "pybdsf",
-        "PYBDSF_LOG_PARENT": root / "pybdsf" / "logs",
-        "PYBDSF_CATALOG_PARENT": root / "pybdsf" / "catalogs",
-        "PYBDSF_EXPORT_IMAGE_PARENT": root / "pybdsf" / "images",
-        "NP_ARRAY_PARENT": root / "nparrays",
+        "SURVEY_PARENT": root / "surveys",
+        "DR2_PARENT": root / "surveys" / "dr2",
         "DATASET_PARENT": root / "datasets",
-        "PREPROCESSING_PARENT": root / "datasets" / "preprocessing",
+        "PREPROCESSING_PARENT": root / "datasets" / "preprocessing" / "dr2",
+        "MODEL_PARENT": root / "models",
+        "RUN_PARENT": root / "runs",
     }
     for name, location in locations.items():
         monkeypatch.setattr(paths, name, location)
@@ -273,10 +264,11 @@ def cutout_downloader_factory(monkeypatch, cutout_downloader_config_path):
 def make_tiny_model_dir(workspace):
     """
     Returns a factory that builds a real (but tiny) model folder in the workspace (paths.model_dir): its config file
-    (paths.model_config_file) plus a real EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint. init_channels=32/channel_mults=[1] is
-    the smallest configuration that satisfies ResidualLinearAttention's hardcoded GroupNorm(32, ...) in the U-Net's
-    (always-present) middle block, keeping a full forward pass fast enough for real end-to-end tests (~0.1-0.5s for
-    a handful of images/timesteps) without needing to fake diffusion.edm_sampling or the network itself.
+    (paths.model_config_file) plus a real EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint.
+    init_channels=32/channel_mults=[1] is the smallest configuration that satisfies ResidualLinearAttention's hardcoded
+    GroupNorm(32, ...) in the U-Net's (always-present) middle block, keeping a full forward pass fast enough for real
+    end-to-end tests (~0.1-0.5s for a handful of images/timesteps) without needing to fake diffusion.edm_sampling or
+    the network itself.
     """
     import json
 
