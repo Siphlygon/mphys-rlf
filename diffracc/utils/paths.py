@@ -324,6 +324,24 @@ def dataset_h5(name: str, create: bool = False) -> Path:
     return _file(DATASET_PARENT / f"{_check_name(name, 'dataset')}.h5", create)
 
 
+def dataset_name(h5: str | Path) -> str:
+    """
+    The name of the dataset an HDF5 file belongs to: the inverse of ``dataset_h5``, for code given a dataset's file
+    rather than its name.
+
+    Parameters
+    ----------
+    h5 : str or Path
+        A dataset's HDF5 file, as ``dataset_h5`` gives it.
+
+    Returns
+    -------
+    str
+        The dataset name: the file name without ``.h5``.
+    """
+    return _check_name(cast_to_path(h5).stem, "dataset")
+
+
 def dataset_cuts(name: str, create: bool = False) -> Path:
     """
     A training dataset's summary of how many sources each cut removed.
@@ -360,6 +378,26 @@ def dataset_flux_transform(name: str, create: bool = False) -> Path:
         The flux transform JSON file path: ``DATASET_PARENT/<name>_flux_transform.json``.
     """
     return _file(DATASET_PARENT / f"{_check_name(name, 'dataset')}_flux_transform.json", create)
+
+
+def dataset_cache_dir(name: str, create: bool = False) -> Path:
+    """
+    The folder of a training dataset's cached arrays: its images and catalogue values with the DR2 PyBDSF outputs of
+    the same sources (safe to delete; rebuilt on demand).
+
+    Parameters
+    ----------
+    name : str
+        The dataset name.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The cache folder: ``NP_ARRAY_PARENT/dr2_cutouts_download/<name>``.
+    """
+    return _dir(cache_dir(DR2) / _check_name(name, "dataset"), create)
 
 
 # ---------- MODELS ----------

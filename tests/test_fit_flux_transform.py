@@ -103,7 +103,7 @@ class TestFitAndReport:
         """
         fit_and_report(dataset_path, kind="linear", sigma_data=0.5, sample_images=0)
 
-        assert paths.dataset_flux_transform(dataset_path.stem).exists()
+        assert paths.dataset_flux_transform(paths.dataset_name(dataset_path)).exists()
         assert not (dataset_path.parent / (dataset_path.stem + "_flux_transform.json")).exists()
 
     def test_fits_linear_transform(self, dataset_path):
@@ -124,7 +124,7 @@ class TestFitAndReport:
         fit_and_report(dataset_path, kind="asinh", sample_images=0, output=out_dir)
 
         assert (out_dir / ft.FLUX_TRANSFORM_FILE).exists()
-        assert not paths.dataset_flux_transform(dataset_path.stem).exists()
+        assert not paths.dataset_flux_transform(paths.dataset_name(dataset_path)).exists()
 
     def test_explicit_beta_is_respected_over_computed_noise(self, dataset_path):
         """Test that fit_and_report() respects an explicitly provided beta value over the computed noise."""

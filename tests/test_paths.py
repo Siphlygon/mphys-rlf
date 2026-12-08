@@ -191,6 +191,18 @@ class TestDatasetsAndModels:
         assert paths.dataset_cuts(name) == workspace / "datasets" / f"{name}.txt"
         assert paths.dataset_flux_transform(name) == workspace / "datasets" / f"{name}_flux_transform.json"
 
+    def test_dataset_name_inverts_dataset_h5(self, workspace):
+        """Test that a dataset's name is recovered from its HDF5 file, given as a Path or as a string (as config.ini
+        gives it)."""
+        name = "snr5_peak500_inclusive_clean"
+        assert paths.dataset_name(paths.dataset_h5(name)) == name
+        assert paths.dataset_name(str(paths.dataset_h5(name))) == name
+
+    def test_dataset_cache_dir(self, workspace):
+        """Test that a dataset's cache folder is named after the dataset, inside DR2's cache folder."""
+        name = "snr5_peak500_inclusive_clean"
+        assert paths.dataset_cache_dir(name) == workspace / "nparrays" / "dr2_cutouts_download" / name
+
     def test_model_dir(self, workspace):
         """Test that a model's folder is under model_results/."""
         assert paths.model_dir("snr5_inclusive_las_tran") == workspace / "model_results" / "snr5_inclusive_las_tran"

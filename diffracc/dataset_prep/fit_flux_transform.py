@@ -89,7 +89,7 @@ def fit_and_report(
         Number of images to subsample for fitting. If 0, use all images. Default is 4000.
     output : Path | None
         Path to save the fitted flux transform JSON file. If ``None``, it is saved as the dataset's flux transform,
-        ``paths.dataset_flux_transform(dataset_path.stem)``. Default is ``None``.
+        ``paths.dataset_flux_transform(paths.dataset_name(dataset_path))``. Default is ``None``.
     seed : int
         Random seed for reproducibility. Default is 0.
     
@@ -157,7 +157,8 @@ def fit_and_report(
     if roundtrip_err > 1e-3 * (np.abs(finite).max() + 1e-30): 
         logger.warning("Round-trip error is larger than expected; check the transform / dtype.")
 
-    out_path = output if output is not None else paths.dataset_flux_transform(dataset_path.stem, create=True)
+    out_path = output if output is not None else paths.dataset_flux_transform(paths.dataset_name(dataset_path),
+                                                                              create=True)
     saved = transform.save(out_path)
     logger.info(f"Saved transform to: {saved}")
     return transform
@@ -187,7 +188,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
                         help="Number of images to subsample for fitting. Default 4000. Use 0 for all.")
     parser.add_argument("--output", type=Path, default=None,
                         help="Where to save flux_transform.json (file or directory). Default: the dataset's flux "
-                             "transform, paths.dataset_flux_transform(<dataset file name, without .h5>).")
+                             "transform, paths.dataset_flux_transform(paths.dataset_name(<dataset>)).")
     parser.add_argument("--seed", type=int, default=0, help="Random seed. Default 0.")
     return parser
 

@@ -257,13 +257,13 @@ class TestCacheDir:
 
     def test_generated_subdir_caches_directly_under_its_name(self, workspace):
         """Test that the generated subdir caches in its cache folder even when a dataset h5 is configured."""
-        instance = _bare_instance(config=self._h5_config("/data/clean.h5"))
+        instance = _bare_instance(config=self._h5_config(str(paths.dataset_h5("clean"))))
         assert instance._cache_dir("gen") == paths.cache_dir("gen")
 
-    def test_dataset_subdir_with_h5_caches_per_h5_file(self, workspace):
-        """Test that the dataset subdir caches in a folder named after the h5 stem, in its cache folder."""
-        instance = _bare_instance(config=self._h5_config("/data/clean.h5"))
-        assert instance._cache_dir("dset") == paths.cache_dir("dset") / "clean"
+    def test_dataset_subdir_with_h5_caches_in_the_datasets_cache_folder(self, workspace):
+        """Test that the dataset subdir caches in the cache folder of the dataset the configured h5 file belongs to."""
+        instance = _bare_instance(config=self._h5_config(str(paths.dataset_h5("clean"))))
+        assert instance._cache_dir("dset") == paths.dataset_cache_dir("clean")
 
     def test_dataset_subdir_without_h5_caches_directly_under_its_name(self, workspace):
         """Test that with no dataset h5 configured, the dataset subdir caches in its cache folder."""
@@ -276,8 +276,8 @@ class TestCacheDir:
         cached to the dataset subdir's cache folder, so whichever ran first supplied the dataset arrays for every
         config.
         """
-        clean = _bare_instance(config=self._h5_config("/data/clean.h5"))
-        dirty = _bare_instance(config=self._h5_config("/data/dirty.h5"))
+        clean = _bare_instance(config=self._h5_config(str(paths.dataset_h5("clean"))))
+        dirty = _bare_instance(config=self._h5_config(str(paths.dataset_h5("dirty"))))
         arrays = {name: np.arange(3).astype(np.float64) for name in SubdirData().get_array_names()}
 
         clean.save_arrays("dset", **arrays)
