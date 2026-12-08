@@ -165,7 +165,7 @@ class TestFixedLocationsFromFunctions:
 
 
 class TestDatasetsAndModels:
-    """Tests for the dataset file functions and model_dir."""
+    """Tests for the dataset file functions and the model folder and file functions."""
 
     def test_dataset_files(self, workspace):
         """Test that a dataset's HDF5, cuts summary and flux transform sit side by side in datasets/."""
@@ -177,6 +177,16 @@ class TestDatasetsAndModels:
     def test_model_dir(self, workspace):
         """Test that a model's folder is under model_results/."""
         assert paths.model_dir("snr5_inclusive_las_tran") == workspace / "model_results" / "snr5_inclusive_las_tran"
+
+    def test_model_files(self, workspace):
+        """Test that a model's config, final checkpoint, snapshots folder and split sit in its folder, each file named
+        after the model."""
+        name = "snr5_inclusive_las_tran"
+        folder = workspace / "model_results" / name
+        assert paths.model_config_file(name) == folder / f"config_{name}.json"
+        assert paths.model_parameters_file(name) == folder / f"parameters_{name}.pt"
+        assert paths.model_snapshots_dir(name) == folder / "snapshots"
+        assert paths.model_split_file(name) == folder / f"split_{name}.npz"
 
 
 class TestCreate:
@@ -197,6 +207,12 @@ class TestCreate:
         h5 = paths.dataset_h5("name", create=True)
         assert h5.parent.is_dir()
         assert not h5.exists()
+
+    def test_create_for_a_model_file_makes_the_model_folder(self, workspace):
+        """Test that create=True on a model file makes the model's folder, the parent every model file shares."""
+        config = paths.model_config_file("m", create=True)
+        assert paths.model_dir("m").is_dir()
+        assert not config.exists()
 
 
 def test_locations_follow_a_monkeypatched_constant(tmp_path, monkeypatch):

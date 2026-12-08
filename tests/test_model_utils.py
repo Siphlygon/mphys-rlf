@@ -57,12 +57,24 @@ class TestLoadModel:
         model = model_utils.load_model(model_dir, load_weights=False)
         assert isinstance(model, EDMPrecond)
 
-    def test_string_source_looks_up_model_parent_by_default(self, tmp_path, monkeypatch):
-        """Test that providing a string source looks up the model in MODEL_PARENT by default."""
-        monkeypatch.setattr(paths, "MODEL_PARENT", tmp_path)
-        _write_model_dir(tmp_path, "mymodel")
+    def test_string_source_reads_the_model_config_file(self, workspace):
+        """Test that a model name is looked up in the model's folder in paths.py (paths.model_config_file)."""
+        _write_model_dir(paths.MODEL_PARENT, "mymodel")
+        assert paths.model_config_file("mymodel").exists()
         model = model_utils.load_model("mymodel", load_weights=False)
         assert isinstance(model, EDMPrecond)
+
+    def test_string_source_loads_weights_from_the_model_parameters_file(self, workspace):
+        """Test that loading a model by name takes its weights from paths.model_parameters_file."""
+        _write_model_dir(paths.MODEL_PARENT, "mymodel")
+        reference = EDMPrecond.from_config(model_utils.ModelConfig.from_preset(paths.model_config_file("mymodel")))
+        torch.save({"model": reference.state_dict()}, paths.model_parameters_file("mymodel"))
+
+        loaded = model_utils.load_model("mymodel", load_weights=True, key="model")
+
+        torch.testing.assert_close(
+            loaded.state_dict()["model.init_conv.weight"], reference.state_dict()["model.init_conv.weight"]
+        )
 
     def test_string_source_uses_pretrained_parent_when_requested(self, tmp_path, monkeypatch):#
         """Test that providing a string source with from_pretrained=True looks up the model in PRETRAINED_PARENT."""

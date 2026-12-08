@@ -23,15 +23,15 @@ from ..model.config import ModelConfig
 from ..utils import paths
 
 
-def _find_snapshot(model_dir: Path, snapshot_iter: int | None) -> Path:
+def _find_snapshot(model_name: str, snapshot_iter: int | None) -> Path:
     """
-    Locate a snapshot .pt file in <model_dir>/snapshots. If snapshot_iter is None, return the highest-iteration
-    snapshot; otherwise return the one matching that iteration.
+    Locate a snapshot .pt file in the model's snapshots folder (`paths.model_snapshots_dir`). If snapshot_iter is None,
+    return the highest-iteration snapshot; otherwise return the one matching that iteration.
 
     Parameters
     ----------
-    model_dir : Path
-        The model results directory (contains a 'snapshots' subdirectory).
+    model_name : str
+        The model name.
     snapshot_iter : int or None
         The iteration to load, or None for the latest.
 
@@ -40,7 +40,7 @@ def _find_snapshot(model_dir: Path, snapshot_iter: int | None) -> Path:
     Path
         Path to the chosen snapshot file.
     """
-    snap_dir = model_dir / "snapshots"
+    snap_dir = paths.model_snapshots_dir(model_name)
     if not snap_dir.is_dir():
         raise FileNotFoundError(f"No snapshots directory at {snap_dir}")
 
@@ -60,14 +60,14 @@ def _find_snapshot(model_dir: Path, snapshot_iter: int | None) -> Path:
     return snaps[chosen]
 
 
-def _load_model(model_dir: Path, snapshot_path: Path, key: str) -> tuple[torch.nn.Module, ModelConfig]:
+def _load_model(model_name: str, snapshot_path: Path, key: str) -> tuple[torch.nn.Module, ModelConfig]:
     """
-    Build the model from its saved config and load a snapshot's weights.
+    Build the model from its saved config (`paths.model_config_file`) and load a snapshot's weights.
 
     Parameters
     ----------
-    model_dir : Path
-        The model results directory (contains config_<name>.json).
+    model_name : str
+        The model name.
     snapshot_path : Path
         The snapshot .pt to load weights from.
     key : str
@@ -78,7 +78,7 @@ def _load_model(model_dir: Path, snapshot_path: Path, key: str) -> tuple[torch.n
     tuple[torch.nn.Module, ModelConfig]
         The loaded model (in eval mode, on CPU) and its config.
     """
-    config = ModelConfig.from_preset(model_dir)
+    config = ModelConfig.from_preset(paths.model_config_file(model_name))
     model = unet.EDMPrecond.from_config(config)
 
     # weights_only=False: our snapshots also carry optimizer/EMA-bookkeeping objects, not just plain tensors.
@@ -120,7 +120,7 @@ def sample_grid(model_name: str,
     Parameters
     ----------
     model_name : str
-        Name of the model directory under paths.MODEL_PARENT.
+        The model name; its folder is `paths.model_dir(model_name)`.
     n : int, optional
         Number of images to sample, by default 16.
     snapshot_iter : int or None, optional
@@ -143,11 +143,11 @@ def sample_grid(model_name: str,
         The path the PNG grid was written to.
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model_dir = paths.MODEL_PARENT / model_name
+    model_dir = paths.model_dir(model_name)
 
-    snapshot_path = _find_snapshot(model_dir, snapshot_iter)
+    snapshot_path = _find_snapshot(model_name, snapshot_iter)
     print(f"Loading '{key}' weights from {snapshot_path} onto {device}...")
-    model, config = _load_model(model_dir, snapshot_path, key)
+    model, config = _load_model(model_name, snapshot_path, key)
     model = model.to(device)
 
     # Central conditioning prompt (zeros = median in the standardised context space). context_dim==0 -> unconditional.

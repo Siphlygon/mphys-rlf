@@ -85,9 +85,9 @@ def load_model(
         The iteration number of the snapshot to load. Defaults to None.
     from_pretrained : bool, optional
         Whether to load the model from the PRETRAINED_PARENT. Will be used if
-        model name is passed as 'source'. If False, the MODEL_PARENT directory
-        is used. Set this to False if you want to use your own trained model.
-        Defaults to False.
+        model name is passed as 'source'. If False, the model's folder in paths.py
+        (`paths.model_dir`) is used. Set this to False if you want to use your own
+        trained model. Defaults to False.
 
     Returns:
     ----------
@@ -126,11 +126,15 @@ def load_model(
         # If source is a string, it is assumed to be the model name.
         case str():
             model_name = source
-            model_dir = (
-                paths.PRETRAINED_PARENT if from_pretrained else paths.MODEL_PARENT
-            ) / model_name
-            model_file = model_dir / f"parameters_{model_name}.pt"
-            config_file = model_dir / f"config_{model_name}.json"
+            if from_pretrained:
+                # Unused inherited code (see docs/inherited_dead_code.md), so it keeps its own path
+                model_dir = paths.PRETRAINED_PARENT / model_name
+                model_file = model_dir / f"parameters_{model_name}.pt"
+                config_file = model_dir / f"config_{model_name}.json"
+            else:
+                model_dir = paths.model_dir(model_name)
+                model_file = paths.model_parameters_file(model_name)
+                config_file = paths.model_config_file(model_name)
 
         # Anything else is invalid.
         case _:

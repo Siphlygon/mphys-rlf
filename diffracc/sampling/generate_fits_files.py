@@ -257,7 +257,7 @@ def _get_model_flux_transform(model_name: str) -> dict | None:
     Parameters
     ----------
     model_name : str
-        The model name; its config is config_<NAME>.json in the model's folder (paths.model_dir)
+        The model name; its config is `paths.model_config_file(model_name)`
 
     Returns
     -------
@@ -265,7 +265,7 @@ def _get_model_flux_transform(model_name: str) -> dict | None:
         The flux transform parameter dict, or None if the config records no transform (raw-pixel models)
     """
     logger = get_logger(__name__)
-    config_file = paths.model_dir(model_name) / f"config_{model_name}.json"
+    config_file = paths.model_config_file(model_name)
     if not config_file.exists():
         logger.warning(f'No saved model config found at {config_file}; assuming no flux transform to invert.')
         return None

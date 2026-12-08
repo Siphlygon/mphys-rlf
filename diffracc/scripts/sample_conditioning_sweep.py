@@ -137,7 +137,7 @@ def sweep_conditioning(model_name: str,
     Parameters
     ----------
     model_name : str
-        Name of the model directory under paths.MODEL_PARENT.
+        The model name; its folder is `paths.model_dir(model_name)`.
     train_data_path : str
         Path to the training h5, used to refit the peak-flux / LAS standardisation transforms.
     sweep : str
@@ -176,11 +176,11 @@ def sweep_conditioning(model_name: str,
         raise ValueError(f"sweep must be 'las' or 'peak', got {sweep!r}.")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model_dir = paths.MODEL_PARENT / model_name
+    model_dir = paths.model_dir(model_name)
 
-    snapshot_path = _find_snapshot(model_dir, snapshot_iter)
+    snapshot_path = _find_snapshot(model_name, snapshot_iter)
     print(f"Loading '{key}' weights from {snapshot_path} onto {device}...")
-    model, config = _load_model(model_dir, snapshot_path, key)
+    model, config = _load_model(model_name, snapshot_path, key)
     model = model.to(device)
 
     context_list = list(getattr(config, "context", []))
@@ -265,7 +265,7 @@ def sweep_conditioning(model_name: str,
         ax.set_title(f"{physical[idx]:.3g} {unit}", fontsize=9)
         ax.axis("off")
 
-    iter_tag = int(_find_snapshot(model_dir, snapshot_iter).stem.split("_")[-1])
+    iter_tag = int(_find_snapshot(model_name, snapshot_iter).stem.split("_")[-1])
     fig.suptitle(f"{model_name}  |  sweeping {sweep}  |  iter {iter_tag}  |  {space}", fontsize=10)
     fig.tight_layout()
 

@@ -17,8 +17,8 @@ from ..data.splits import save_split
 from ..model import unet
 from ..model.config import ModelConfig
 from ..model.model_utils import load_parameters
+from ..utils import paths
 from ..utils.device_utils import visible_gpus_by_space
-from ..utils.paths import MODEL_PARENT
 from .output_manager import OutputManager
 from .train_utils import UseEMA, edm_loss, get_power_ema_avg_fn, load_data
 
@@ -84,7 +84,6 @@ class DiffusionTrainer:
         model_name: str | None = None,  # Required for pickup if no config is passed
         iterations: int | None = None,  # Required for pickup if no config is passed
         power_ema: bool = False,
-        parent_dir: Path = MODEL_PARENT,
     ):
         """
         Initialize the trainer object.
@@ -102,8 +101,6 @@ class DiffusionTrainer:
             Whether to pick up training from a previous run, by default False.
         model_name : str, optional
             Name of the model, required for pickup if no config is passed, by default None.
-        parent_dir : Path, optional
-            Parent directory for output folder, by default MODEL_PARENT.
 
         Raises
         ------
@@ -123,7 +120,7 @@ class DiffusionTrainer:
         no model name is specified, the model will not be loaded and no training will happen.
 
         If pickup is False, the model will be initialized from the config and training will start from the beginning.
-        The output directory will be created in the parent directory specified by parent_dir. The training data path
+        The output directory is the model's folder, `paths.model_dir(model_name)`. The training data path
         will be added to the config and the training data will be split into training and validation sets.
 
         The EMA model will be initialized after 500 iterations in the training loop.
@@ -135,7 +132,7 @@ class DiffusionTrainer:
                 "Iterations must be specified if no config is passed, else no more training will happen.")
             assert model_name is not None, (
                 "Model name must be specified if no config is passed, else no files can be found.")
-            config = ModelConfig.from_preset(parent_dir / model_name)
+            config = ModelConfig.from_preset(paths.model_dir(model_name))
         if iterations is not None:
             config.iterations = iterations
         self.config = config
@@ -147,7 +144,6 @@ class DiffusionTrainer:
         self.OM = OutputManager(
             self.config.model_name,
             override=self.config.override_files,
-            parent_dir=parent_dir,
             pickup=pickup,
             write_output=False
         )
@@ -360,7 +356,7 @@ class DiffusionTrainer:
 
             # Record the partition so evaluation can reuse the exact held-out set (see diffracc.data.splits).
             if self.is_primary():
-                save_split(self.OM.results_folder / f"split_{self.config.model_name}.npz",
+                save_split(paths.model_split_file(self.OM.model_name),
                            self.train_set.indices, self.val_set.indices, self.dataset.path)
 
             assert len(self.val_set) >= self.config.batch_size, (

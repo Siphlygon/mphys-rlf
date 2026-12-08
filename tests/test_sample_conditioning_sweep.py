@@ -112,9 +112,8 @@ def patched_sweep_env(monkeypatch, tmp_path):
 
 
 def _save_snapshot(model_dir, model, iteration=10):
-    """Helper function to save a model snapshot in the specified model directory."""
-    snap_dir = model_dir / "snapshots"
-    snap_dir.mkdir(parents=True, exist_ok=True)
+    """Helper function to save a model snapshot in the model's snapshots folder (paths.model_snapshots_dir)."""
+    snap_dir = paths.model_snapshots_dir(model_dir.name, create=True)
     path = snap_dir / f"snapshot_iter_{iteration:08d}.pt"
     torch.save({"model": model.state_dict(), "ema_model": model.state_dict()}, path)
     return path

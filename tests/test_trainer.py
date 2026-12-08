@@ -13,8 +13,10 @@ from pathlib import Path
 import pytest
 import torch
 
+from diffracc.data.splits import load_split
 from diffracc.model.config import ModelConfig
 from diffracc.training.trainer import DiffusionTrainer, get_ema_avg_fn
+from diffracc.utils import paths
 
 
 def _fake_om(**attrs):
@@ -308,3 +310,56 @@ class TestLoadState:
         self._trainer_for(checkpoint_path, stub_scaler).load_state()
 
         assert loaded == []
+
+
+class _TinyDataset(torch.utils.data.Dataset):
+    """A dataset of n scalar items carrying the `path` attribute init_data_sets records in the split."""
+
+    def __init__(self, n: int, path: str):
+        self.n = n
+        self.path = path
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, i):
+        return torch.tensor(float(i))
+
+
+class TestSplitFile:
+    """
+    Tests for where init_data_sets() records the train/val split. Every paths.py location points at a temporary
+    workspace (the workspace fixture).
+    """
+
+    def _trainer(self, model_name, primary=True):
+        """A bare trainer holding just what init_data_sets() reads, for a 20-item dataset."""
+        return _bare_trainer(
+            dataset=_TinyDataset(20, "datasets/tiny.h5"),
+            config=types.SimpleNamespace(batch_size=2),
+            OM=types.SimpleNamespace(model_name=model_name),
+            primary=primary,
+            distributed=False,
+        )
+
+    def test_split_is_saved_as_the_model_split_file(self, workspace):
+        """Testing the split is written to paths.model_split_file for the model's name, holding the 18/2 partition
+        and the dataset path."""
+        self._trainer("mymodel").init_data_sets()
+
+        train_idx, val_idx, dataset_path = load_split(paths.model_split_file("mymodel"))
+        assert len(train_idx) == 18 and len(val_idx) == 2
+        assert sorted([*train_idx, *val_idx]) == list(range(20))
+        assert dataset_path == "datasets/tiny.h5"
+
+    def test_split_follows_a_renamed_model(self, workspace):
+        """Testing the split goes in the folder of the name OutputManager settled on (e.g. after a collision rename to
+        "mymodel_1"), not the requested one."""
+        self._trainer("mymodel_1").init_data_sets()
+        assert paths.model_split_file("mymodel_1").exists()
+        assert not paths.model_dir("mymodel").exists()
+
+    def test_non_primary_rank_writes_no_split(self, workspace):
+        """Testing only the primary rank writes the split file."""
+        self._trainer("mymodel", primary=False).init_data_sets()
+        assert not paths.model_split_file("mymodel").exists()

@@ -363,6 +363,82 @@ def model_dir(name: str, create: bool = False) -> Path:
     return _dir(MODEL_PARENT / _check_name(name, "model"), create)
 
 
+def model_config_file(name: str, create: bool = False) -> Path:
+    """
+    A trained model's config, as written by training.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The config file path: ``MODEL_PARENT/<name>/config_<name>.json``.
+    """
+    return _file(model_dir(name) / f"config_{name}.json", create)
+
+
+def model_parameters_file(name: str, create: bool = False) -> Path:
+    """
+    A trained model's main checkpoint: the latest model, EMA model and optimizer states, overwritten as training runs.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The checkpoint path: ``MODEL_PARENT/<name>/parameters_<name>.pt``.
+    """
+    return _file(model_dir(name) / f"parameters_{name}.pt", create)
+
+
+def model_snapshots_dir(name: str, create: bool = False) -> Path:
+    """
+    The folder of a trained model's snapshots, the checkpoints kept at fixed iterations.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The snapshots folder: ``MODEL_PARENT/<name>/snapshots``.
+    """
+    return _dir(model_dir(name) / "snapshots", create)
+
+
+def model_split_file(name: str, create: bool = False) -> Path:
+    """
+    The train/validation split a model was trained on, recorded so evaluation can reuse the exact held-out set.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The split file path: ``MODEL_PARENT/<name>/split_<name>.npz``.
+    """
+    return _file(model_dir(name) / f"split_{name}.npz", create)
+
+
 # ======================================================================================================================
 # FIXED LOCATIONS DEFINED THROUGH THE FUNCTIONS ABOVE
 # Each is one case of a function's rule, so that rule stays written in one place.

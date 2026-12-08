@@ -16,107 +16,106 @@ from diffracc.utils import paths
 class TestFindSnapshot:
     """
     Unit tests for the `_find_snapshot` function in sample_snapshot_grid.py, which is responsible for locating the
-    appropriate snapshot file in a model's snapshots directory.
+    appropriate snapshot file in a model's snapshots folder (`paths.model_snapshots_dir`).
     """
 
-    def test_missing_snapshots_dir_raises_file_not_found(self, tmp_path):
+    def test_missing_snapshots_dir_raises_file_not_found(self, patched_sample_grid_env):
         """Test that if the snapshots directory is missing, a FileNotFoundError is raised."""
         with pytest.raises(FileNotFoundError):
-            ssg._find_snapshot(tmp_path / "nomodel", None)
+            ssg._find_snapshot("nomodel", None)
 
-    def test_empty_snapshots_dir_raises_file_not_found(self, tmp_path):
+    def test_empty_snapshots_dir_raises_file_not_found(self, patched_sample_grid_env):
         """Test that if the snapshots directory exists but is empty, a FileNotFoundError is raised."""
-        (tmp_path / "snapshots").mkdir()
+        paths.model_snapshots_dir("mymodel", create=True)
         with pytest.raises(FileNotFoundError):
-            ssg._find_snapshot(tmp_path, None)
+            ssg._find_snapshot("mymodel", None)
 
-    def test_none_picks_the_highest_iteration(self, tmp_path):
+    def test_none_picks_the_highest_iteration(self, patched_sample_grid_env):
         """Test that if the iteration is None, the function picks the snapshot with the highest iteration number."""
-        snap_dir = tmp_path / "snapshots"
-        snap_dir.mkdir()
+        snap_dir = paths.model_snapshots_dir("mymodel", create=True)
         (snap_dir / "snapshot_iter_00000005.pt").touch()
         (snap_dir / "snapshot_iter_00000020.pt").touch()
         (snap_dir / "snapshot_iter_00000010.pt").touch()
 
-        result = ssg._find_snapshot(tmp_path, None)
+        result = ssg._find_snapshot("mymodel", None)
 
-        assert result.name == "snapshot_iter_00000020.pt"
+        assert result == snap_dir / "snapshot_iter_00000020.pt"
 
-    def test_specific_iteration_is_selected(self, tmp_path):
+    def test_specific_iteration_is_selected(self, patched_sample_grid_env):
         """Test that if a specific iteration is provided, the function selects the corresponding snapshot."""
-        snap_dir = tmp_path / "snapshots"
-        snap_dir.mkdir()
+        snap_dir = paths.model_snapshots_dir("mymodel", create=True)
         (snap_dir / "snapshot_iter_00000005.pt").touch()
         (snap_dir / "snapshot_iter_00000010.pt").touch()
 
-        result = ssg._find_snapshot(tmp_path, 5)
+        result = ssg._find_snapshot("mymodel", 5)
 
-        assert result.name == "snapshot_iter_00000005.pt"
+        assert result == snap_dir / "snapshot_iter_00000005.pt"
 
-    def test_missing_specific_iteration_raises_file_not_found(self, tmp_path):
+    def test_missing_specific_iteration_raises_file_not_found(self, patched_sample_grid_env):
         """Test that if a specific iteration is requested but does not exist, a FileNotFoundError is raised."""
-        snap_dir = tmp_path / "snapshots"
-        snap_dir.mkdir()
+        snap_dir = paths.model_snapshots_dir("mymodel", create=True)
         (snap_dir / "snapshot_iter_00000005.pt").touch()
 
         with pytest.raises(FileNotFoundError):
-            ssg._find_snapshot(tmp_path, 99)
+            ssg._find_snapshot("mymodel", 99)
 
 
 class TestLoadModel:
     """
-    Unit tests for the `_load_model` function in sample_snapshot_grid.py, which is responsible for loading a model's
-    state_dict from a snapshot file.
+    Unit tests for the `_load_model` function in sample_snapshot_grid.py, which is responsible for building a model
+    from its saved config (`paths.model_config_file`) and loading its state_dict from a snapshot file.
     """
 
-    def test_key_model_loads_state_dict_unmodified(self, make_tiny_model_dir, tmp_path):
+    def test_key_model_loads_state_dict_unmodified(self, make_tiny_model_dir, patched_sample_grid_env, tmp_path):
         """Test that when the key is 'model', the state_dict is loaded without any modifications."""
-        model_dir, reference = make_tiny_model_dir()
+        _, reference = make_tiny_model_dir()
         snapshot_path = tmp_path / "snap.pt"
         torch.save({"model": reference.state_dict()}, snapshot_path)
 
-        loaded, config = ssg._load_model(model_dir, snapshot_path, "model")
+        loaded, config = ssg._load_model("tinymodel", snapshot_path, "model")
 
         torch.testing.assert_close(loaded.state_dict()["model.init_conv.weight"],
                                    reference.state_dict()["model.init_conv.weight"])
         assert loaded.training is False  # returned in eval mode
 
-    def test_ema_key_strips_module_prefix_when_present(self, make_tiny_model_dir, tmp_path):
+    def test_ema_key_strips_module_prefix_when_present(self, make_tiny_model_dir, patched_sample_grid_env, tmp_path):
         """Test that when the key is 'ema_model', any 'module.' prefix in the state_dict keys is stripped."""
-        model_dir, reference = make_tiny_model_dir()
+        _, reference = make_tiny_model_dir()
         prefixed = {f"module.{k}": v for k, v in reference.state_dict().items()}
         snapshot_path = tmp_path / "snap.pt"
         torch.save({"ema_model": prefixed}, snapshot_path)
 
-        loaded, _ = ssg._load_model(model_dir, snapshot_path, "ema_model")
+        loaded, _ = ssg._load_model("tinymodel", snapshot_path, "ema_model")
 
         torch.testing.assert_close(loaded.state_dict()["model.init_conv.weight"],
                                    reference.state_dict()["model.init_conv.weight"])
 
-    def test_ema_key_loads_state_dict_without_module_prefix(self, make_tiny_model_dir, tmp_path):
+    def test_ema_key_loads_state_dict_without_module_prefix(self, make_tiny_model_dir,
+                                                            patched_sample_grid_env, tmp_path):
         """
         Test that when the key is 'ema_model', the state_dict is loaded correctly even if there is no 'module.'
         prefix.
         """
-        model_dir, reference = make_tiny_model_dir()
+        _, reference = make_tiny_model_dir()
         snapshot_path = tmp_path / "snap.pt"
         torch.save({"ema_model": reference.state_dict()}, snapshot_path)
 
-        loaded, _ = ssg._load_model(model_dir, snapshot_path, "ema_model")
+        loaded, _ = ssg._load_model("tinymodel", snapshot_path, "ema_model")
 
         torch.testing.assert_close(loaded.state_dict()["model.init_conv.weight"],
                                    reference.state_dict()["model.init_conv.weight"])
 
-    def test_falls_back_to_model_when_ema_model_absent(self, make_tiny_model_dir, tmp_path, capsys):
+    def test_falls_back_to_model_when_ema_model_absent(self, make_tiny_model_dir,
+                                                       patched_sample_grid_env, tmp_path, capsys):
         """
         Test that if the 'ema_model' key is absent, the function falls back to loading from the 'model' key and logs a
         message.
         """
-        model_dir, reference = make_tiny_model_dir()
+        _, reference = make_tiny_model_dir()
         snapshot_path = tmp_path / "snap.pt"
         torch.save({"model": reference.state_dict()}, snapshot_path)  # no "ema_model" key
 
-        loaded, _ = ssg._load_model(model_dir, snapshot_path, "ema_model")
+        loaded, _ = ssg._load_model("tinymodel", snapshot_path, "ema_model")
 
         torch.testing.assert_close(loaded.state_dict()["model.init_conv.weight"],
                                    reference.state_dict()["model.init_conv.weight"])
@@ -131,9 +130,8 @@ def patched_sample_grid_env(monkeypatch, tmp_path):
 
 
 def _save_snapshot(model_dir, model, iteration=10):
-    """Helper function to save a snapshot of the model's state_dict in the appropriate snapshots directory."""
-    snap_dir = model_dir / "snapshots"
-    snap_dir.mkdir(parents=True, exist_ok=True)
+    """Helper to save a snapshot of the model's state_dict in its snapshots folder."""
+    snap_dir = paths.model_snapshots_dir(model_dir.name, create=True)
     path = snap_dir / f"snapshot_iter_{iteration:08d}.pt"
     torch.save({"model": model.state_dict(), "ema_model": model.state_dict()}, path)
     return path
