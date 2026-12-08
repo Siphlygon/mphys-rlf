@@ -285,6 +285,7 @@ class TestFitFunction:
 class TestPlotCompleteness:
     """Smoke test for plot_completeness - forced onto the Agg backend (see module-level matplotlib.use above)."""
 
+    @pytest.mark.slow
     def test_runs_without_error_and_saves_a_figure(self, completeness_estimator_factory, monkeypatch, tmp_path):
         """Test that plot_completeness runs without error and saves a figure to the specified path."""
         import matplotlib.pyplot as plt

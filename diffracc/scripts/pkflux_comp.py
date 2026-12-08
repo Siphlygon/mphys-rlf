@@ -17,7 +17,7 @@ def main(args):
     args : argparse.Namespace
         Command-line arguments containing the subdirectory path.
     """
-    img_directory = paths.FITS_PARENT / args.subdir
+    img_directory = paths.images_dir(args.subdir)
     power_transformer = PeakFluxPowerTransformer(args.subdir)
 
     peak_fluxes_conditioned = []

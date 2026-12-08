@@ -42,7 +42,7 @@ class RLF:
                  bias: float = 0,
                  vmax_method: bool = False,
                  use_shimwell: bool = True,
-                 completeness_path: str | Path | None = None,
+                 completeness_path: str | Path = paths.COMPLETENESS_FIT_PATH,
                  use_pde: bool = False):
         """
         Initialise the RLF class with the necessary parameters for calculating the radio luminosity function (RLF) of a
@@ -66,8 +66,8 @@ class RLF:
             Whether to use the 1/Vmax method, by default False
         use_shimwell : bool, optional
             Whether to use the Shimwell et al. (2003) method, by default True
-        completeness_path : str | None, optional
-            The path to the completeness arguments file, by default None
+        completeness_path : str | Path, optional
+            The path to the completeness fit file, by default `paths.COMPLETENESS_FIT_PATH`
         use_pde : bool, optional
             Whether to use the PDE method, by default False
         """
@@ -84,8 +84,6 @@ class RLF:
         self.use_shimwell = use_shimwell
         self.use_pde = use_pde
 
-        if completeness_path is None:
-            completeness_path = paths.NP_ARRAY_PARENT / 'completeness_args.json'
         if isinstance(completeness_path, str):
             completeness_path = Path(completeness_path)
 

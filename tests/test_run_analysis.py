@@ -5,19 +5,23 @@ run_analysis.py imports ImageAnalyzer (from image_analyzer.py) at module level, 
 `bdsf` package - not installable on Windows, hence the same importorskip guard as test_image_analyzer.py. See that
 file's docstring for how to run this one under WSL/conda.
 """
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("bdsf", reason="bdsf (PyBDSF) is not installable on Windows; run this file under WSL/conda.")
 
 from diffracc.analysis import run_analysis as ra
-from diffracc.utils import paths
 
 
 class _FakeAnalyzer:
-    """Records the kwargs it was constructed with, and whether/with-what kwargs analyze_all_fits_in_input() ran."""
+    """
+    Records the run and kwargs it was constructed with, and whether/with-what kwargs analyze_all_fits_in_input() ran.
+    """
     instances = []
 
-    def __init__(self, **kwargs):
+    def __init__(self, run, **kwargs):
+        self.run = run
         self.kwargs = kwargs
         self.ran = False
         self.run_kwargs = None
@@ -39,40 +43,48 @@ def _clear_fake_analyzer_instances():
 class TestAnalyze:
     """Tests for the analyze() function in run_analysis.py."""
 
-    def test_constructs_and_runs_one_analyzer_per_subdir(self, monkeypatch):
-        """Test that analyze() constructs and runs one ImageAnalyzer per subdir."""
+    def test_constructs_and_runs_one_analyzer_per_run(self, monkeypatch):
+        """Test that analyze() constructs and runs one ImageAnalyzer per run."""
         monkeypatch.setattr(ra, "ImageAnalyzer", _FakeAnalyzer)
 
-        ra.analyze(["sub1", "sub2"], fits_input_dir="/some/dir")
+        ra.analyze(["run1", "run2"])
 
         assert len(_FakeAnalyzer.instances) == 2
         first, second = _FakeAnalyzer.instances
-        assert first.kwargs["subdir"] == "sub1"
-        assert second.kwargs["subdir"] == "sub2"
+        assert first.run == "run1"
+        assert second.run == "run2"
         assert first.ran and second.ran
 
-    def test_passes_fits_input_dir_export_images_and_catalog_format(self, monkeypatch):
-        """Test that analyze() passes fits_input_dir, export_images, and catalog_format to ImageAnalyzer."""
+    def test_passes_export_images_and_catalog_format(self, monkeypatch):
+        """Test that analyze() passes export_images and catalog_format to ImageAnalyzer."""
         monkeypatch.setattr(ra, "ImageAnalyzer", _FakeAnalyzer)
 
-        ra.analyze(["sub1"], fits_input_dir="/some/dir")
+        ra.analyze(["run1"])
 
         kwargs = _FakeAnalyzer.instances[0].kwargs
-        assert kwargs["fits_input_dir"] == "/some/dir"
         assert kwargs["export_images"] == ["gaus_model", "gaus_resid"]
         assert kwargs["catalog_format"] == "fits"
 
-    def test_defaults_fits_input_dir_to_paths_fits_parent_for_every_subdir(self, monkeypatch):
-        """Test that analyze() defaults fits_input_dir to paths.FITS_PARENT for every subdir."""
+    def test_given_input_dir_holds_a_folder_per_run(self, monkeypatch):
+        """Test that a given input_dir is a folder holding each run's images, in a folder named after the run."""
         monkeypatch.setattr(ra, "ImageAnalyzer", _FakeAnalyzer)
 
-        ra.analyze(["sub1", "sub2"])
+        ra.analyze(["run1", "run2"], input_dir="/some/dir")
 
-        assert _FakeAnalyzer.instances[0].kwargs["fits_input_dir"] == paths.FITS_PARENT
-        assert _FakeAnalyzer.instances[1].kwargs["fits_input_dir"] == paths.FITS_PARENT
+        assert _FakeAnalyzer.instances[0].kwargs["input_dir"] == Path("/some/dir") / "run1"
+        assert _FakeAnalyzer.instances[1].kwargs["input_dir"] == Path("/some/dir") / "run2"
 
-    def test_empty_subdir_list_constructs_nothing(self, monkeypatch):
-        """Test that analyze() constructs nothing if the subdir list is empty."""
+    def test_no_input_dir_leaves_every_run_on_its_images_folder(self, monkeypatch):
+        """Test that with no input_dir, no input folder is passed on, so each run reads from its images folder."""
+        monkeypatch.setattr(ra, "ImageAnalyzer", _FakeAnalyzer)
+
+        ra.analyze(["run1", "run2"])
+
+        assert _FakeAnalyzer.instances[0].kwargs["input_dir"] is None
+        assert _FakeAnalyzer.instances[1].kwargs["input_dir"] is None
+
+    def test_empty_run_list_constructs_nothing(self, monkeypatch):
+        """Test that analyze() constructs nothing if the run list is empty."""
         monkeypatch.setattr(ra, "ImageAnalyzer", _FakeAnalyzer)
 
         ra.analyze([])

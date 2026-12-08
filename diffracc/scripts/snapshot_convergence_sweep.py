@@ -61,14 +61,14 @@ _TABLE_METRICS = [
 ]
 
 
-def _available_snapshots(model_dir: Path) -> list[int]:
+def _available_snapshots(model_name: str) -> list[int]:
     """
     List every snapshot iteration available for a model, sorted ascending.
 
     Parameters
     ----------
-    model_dir : Path
-        The model results directory (containing a 'snapshots' subdirectory).
+    model_name : str
+        The model name; its snapshots are in `paths.model_snapshots_dir(model_name)`.
 
     Returns
     -------
@@ -80,7 +80,7 @@ def _available_snapshots(model_dir: Path) -> list[int]:
     FileNotFoundError
         If the snapshots directory or any snapshot files are missing.
     """
-    snap_dir = model_dir / "snapshots"
+    snap_dir = paths.model_snapshots_dir(model_name)
     if not snap_dir.is_dir():
         raise FileNotFoundError(f"No snapshots directory at {snap_dir}")
     iters = sorted(
@@ -193,7 +193,7 @@ def _build_context(config,
 
 
 @torch.no_grad()
-def _sample_snapshot(model_dir: Path,
+def _sample_snapshot(model_name: str,
                      snapshot_iter: int,
                      context: np.ndarray | None,
                      n: int,
@@ -208,13 +208,13 @@ def _sample_snapshot(model_dir: Path,
 
     Parameters
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model_dir = paths.MODEL_PARENT / model_name
+    model_dir = paths.model_dir(model_name)
 
     available = _available_snapshots(model_dir)
     chosen = sorted(set(snapshots))
     ----------
-    model_dir : Path
-        The model results directory.
+    model_name : str
+        The model name.
     snapshot_iter : int
         Which snapshot iteration to sample from.
     context : np.ndarray | None
@@ -234,8 +234,8 @@ def _sample_snapshot(model_dir: Path,
     np.ndarray
         The sampled images in Jy/beam with shape (n, H, W).
     """
-    snapshot_path = _find_snapshot(model_dir, snapshot_iter)
-    model, config = _load_model(model_dir, snapshot_path, _WEIGHTS_KEY)
+    snapshot_path = _find_snapshot(model_name, snapshot_iter)
+    model, config = _load_model(model_name, snapshot_path, _WEIGHTS_KEY)
     model = model.to(device)
 
     if context is not None:
@@ -260,11 +260,6 @@ def _sample_snapshot(model_dir: Path,
     # The evaluation suite requires physical Jy/beam, so always invert a recorded transform here (unlike
     # sample_snapshot_grid, where leaving samples in model space is a valid viewing choice).
     recorded = getattr(config, "flux_transform", None)
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model_dir = paths.MODEL_PARENT / model_name
-
-    available = _available_snapshots(model_dir)
-    chosen = sorted(set(snapshots))
     if recorded is not None:
         imgs = np.asarray(ft.load(recorded).inverse(imgs))
     return imgs
@@ -290,7 +285,7 @@ def sweep_snapshots(model_name: str,
     Parameters
     ----------
     model_name : str
-        Model directory name under `paths.MODEL_PARENT`.
+        The model name; its folder is `paths.model_dir(model_name)`.
     snapshots : list[int]
         Snapshot iterations to evaluate, chosen explicitly. Under EMA the right snapshots to compare are a deliberate
         choice (e.g. 50k/70k/85k/100k), not an evenly-spaced formula.
@@ -313,9 +308,9 @@ def sweep_snapshots(model_name: str,
         Mapping of snapshot iteration -> the full_report dict for that snapshot.
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model_dir = paths.MODEL_PARENT / model_name
+    model_dir = paths.model_dir(model_name)
 
-    available = _available_snapshots(model_dir)
+    available = _available_snapshots(model_name)
     chosen = sorted(set(snapshots))
     missing = [it for it in chosen if it not in available]
     if missing:
@@ -329,13 +324,13 @@ def sweep_snapshots(model_name: str,
             "Prefer wider spacing for a convergence check."
         )
 
-    train_idx, val_idx, recorded_dataset = load_split(model_dir / f"split_{model_name}.npz")
+    train_idx, val_idx, recorded_dataset = load_split(paths.model_split_file(model_name))
     dataset_path = Path(recorded_dataset)
     real, peak, las, _ = _load_reference_cutouts(dataset_path, val_idx, n, seed)
 
     # The context columns are a property of the model, not the snapshot, so build the shared prompts (fitting the
     # standardisation transforms on the full dataset) once, then reuse the same prompts and latents for every snapshot.
-    config = ModelConfig.from_preset(model_dir)
+    config = ModelConfig.from_preset(paths.model_config_file(model_name))
     context = _build_context(config, dataset_path, peak, las)
     prompted_peak = peak if context is not None else None  # calibration needs the physical peak we conditioned on
     if context is None:
@@ -348,7 +343,7 @@ def sweep_snapshots(model_name: str,
     reports, sampled = {}, {}
     for snapshot_iter in chosen:
         logger.info(f"Sampling {n_sample} images from iteration {snapshot_iter}...")
-        imgs = _sample_snapshot(model_dir, snapshot_iter, context, n_sample, device, seed, sample_batch=sample_batch)
+        imgs = _sample_snapshot(model_name, snapshot_iter, context, n_sample, device, seed, sample_batch=sample_batch)
         sampled[snapshot_iter] = imgs
 
         logger.info(f"Running evaluation for iteration {snapshot_iter}...")

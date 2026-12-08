@@ -49,6 +49,6 @@ if __name__ == "__main__":
     train_data_path = specific_config['train_data_path']
 
     logger.info("Starting to write maxvals for training data")
-    write_maxvals_of_h5_to_file(paths.NP_ARRAY_PARENT / specific_config['generated_subdir'] / paths.MAXVALS,
+    write_maxvals_of_h5_to_file(paths.cache_dir(specific_config['generated_subdir'], create=True) / paths.MAXVALS,
                                 train_data_path)
     logger.info("Finished writing maxvals for training data")

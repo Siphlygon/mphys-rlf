@@ -29,7 +29,7 @@ class TestGetPathFromIndex:
         """Test that the bin naming in the path matches the expected range of indices for a given bin size."""
         full_path, postfix = gff.get_path_from_index(5, "mysubdir", bin_size=10)
         assert postfix == PurePath("0-9", "image5.fits")
-        assert full_path == paths.FITS_PARENT / "mysubdir" / "0-9" / "image5.fits"
+        assert full_path == paths.images_dir("mysubdir") / "0-9" / "image5.fits"
 
     def test_bin_boundaries(self):
         """Test that the bin boundaries are calculated correctly for various indices and bin sizes."""
@@ -129,18 +129,17 @@ def _clear_fake_instances():
 
 
 @pytest.fixture
-def patched_sample_deps(monkeypatch, tmp_path, np_array_parent):
+def patched_sample_deps(monkeypatch, tmp_path, workspace):
     """
-    Monkeypatch out the heavy dependencies of sample() with fakes, and set up a valid maxvals file for
-    PeakFluxPowerTransformer.
+    Monkeypatch out the heavy dependencies of sample() with fakes, point every paths.py location at a temporary
+    workspace (see the workspace fixture), and set up a valid maxvals file for PeakFluxPowerTransformer.
     """
     monkeypatch.setattr(gff, "ImageAnalyzer", _FakeImageAnalyzer)
     monkeypatch.setattr(gff.sampler, "Sampler", _FakeSampler)
     monkeypatch.setattr(gff.model_utils, "load_model", _FakeModel.load)
-    monkeypatch.setattr(paths, "FITS_PARENT", tmp_path / "fits")
     # a valid, strictly-positive maxvals file so PeakFluxPowerTransformer's box-cox fit succeeds
-    (np_array_parent / "generated").mkdir(parents=True, exist_ok=True)
-    np.save(np_array_parent / "generated" / paths.MAXVALS, np.abs(np.random.default_rng(0).normal(10, 2, 50)) + 1.0)
+    np.save(paths.cache_dir("generated", create=True) / paths.MAXVALS,
+            np.abs(np.random.default_rng(0).normal(10, 2, 50)) + 1.0)
     return tmp_path
 
 
@@ -234,7 +233,7 @@ class TestSample:
         gff.sample(_base_args(distribution="dataset"))
         calls = _FakeSampler.instances[0].get_fpeak_calls
         assert len(calls) == 1
-        assert calls[0][1] == paths.NP_ARRAY_PARENT / "generated" / paths.MAXVALS
+        assert calls[0][1] == paths.cache_dir("generated") / paths.MAXVALS
 
     def test_generates_and_saves_expected_number_of_samples(self, patched_sample_deps):
         """Test that sample() generates and saves the expected number of samples, respecting batch_size."""
@@ -288,20 +287,18 @@ class TestSample:
         with pytest.raises(AssertionError, match="train_data_path"):
             gff.sample(_base_args(n_samples=1, batch_size=1, las_conditioning_enabled=True, train_data_path=None))
 
-    def test_flux_transform_from_model_config_reaches_sampler(self, patched_sample_deps, monkeypatch, tmp_path):
+    def test_flux_transform_from_model_config_reaches_sampler(self, patched_sample_deps):
         """
         Test that a flux transform recorded in the trained model's saved config is passed to the Sampler, so samples are
         inverted back to physical Jy/beam.
         """
         transform_dict = {"name": "GlobalAsinhScale", "beta": 3.36e-4, "k": 0.658}
-        model_dir = tmp_path / "model_results" / "LOFAR_model"
-        model_dir.mkdir(parents=True)
+        model_dir = paths.model_dir("LOFAR_model", create=True)
         (model_dir / "config_LOFAR_model.json").write_text(
             '{"model_name": "LOFAR_model", "flux_transform": '
             '{"name": "GlobalAsinhScale", "beta": 3.36e-4, "k": 0.658}}',
             encoding="utf-8",
         )
-        monkeypatch.setattr(paths, "MODEL_PARENT", tmp_path / "model_results")
 
         gff.sample(_base_args(n_samples=1, batch_size=1))
         assert _FakeSampler.instances[0].flux_transform == transform_dict

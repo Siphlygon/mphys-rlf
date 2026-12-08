@@ -177,10 +177,11 @@ class ImageDataArrays:
         """
         The directory a subdir's cached arrays are saved to and loaded from.
 
-        Arrays read from an HDF5 dataset are cached per HDF5 file, under `nparrays/<dataset_subdir>/<h5 file stem>/`.
-        Configs share a dataset subdir but not a training set, so caching on the subdir alone handed every config the
-        arrays of whichever h5 file happened to be cached first. Everything else is cached under `nparrays/<subdir>/`.
-        This keys on the file name only: two different files saved under the same name still share a cache.
+        Arrays read from an HDF5 dataset are cached per HDF5 file, in a folder named after the file's stem inside the
+        dataset subdir's cache folder (`paths.cache_dir`). Configs share a dataset subdir but not a training set, so
+        caching on the subdir alone handed every config the arrays of whichever h5 file happened to be cached first.
+        Everything else is cached in the subdir's cache folder. This keys on the file name only: two different files
+        saved under the same name still share a cache.
 
         Parameters
         ----------
@@ -192,7 +193,7 @@ class ImageDataArrays:
         Path
             The cache directory for the subdir.
         """
-        cache_dir = paths.NP_ARRAY_PARENT / subdir
+        cache_dir = paths.cache_dir(subdir)
         if self._uses_dataset_h5(subdir):
             cache_dir = cache_dir / Path(self.config['train_data_path']).stem
         return cache_dir
@@ -347,8 +348,9 @@ class ImageDataArrays:
         two data sources encode peak flux differently: HDF5 dataset images are already in physical units, so the
         peak flux is just the image max; images from individual FITS files store peak flux as a power-transformed,
         normalised value that must be inverted via PeakFluxPowerTransformer. That inversion needs the training set's
-        `nparrays/<subdir>/maxvals.npy` (see `diffracc.dataset_prep.save_dataset_maxvals`); without it this raises
-        rather than fitting the transform to these images' own maxima, which would silently mis-scale every peak flux.
+        maxvals file in the subdir's cache folder (see `diffracc.dataset_prep.save_dataset_maxvals`); without it this
+        raises rather than fitting the transform to these images' own maxima, which would silently mis-scale every peak
+        flux.
 
         Parameters
         ----------
@@ -446,7 +448,7 @@ class ImageDataArrays:
             The named log analyzer arrays and the indexes they correspond to.
         """
         la_pattern = r'.*?\D*(\d+)\.fits\.pybdsf\.log$'
-        rfa = RecursiveFileAnalyzer(paths.PYBDSF_LOG_PARENT / subdir)
+        rfa = RecursiveFileAnalyzer(paths.pybdsf_dir(subdir, 'logs'))
         norm_model_fluxes, log_ana_inds = rfa.run_pipeline(function=get_model_flux,
                                                            pattern=la_pattern,
                                                            return_nums=True)
@@ -482,7 +484,7 @@ class ImageDataArrays:
         NamedArrays
             The named residual arrays and the indexes they correspond to.
         """
-        rfa = RecursiveFileAnalyzer(paths.PYBDSF_EXPORT_IMAGE_PARENT / subdir / 'gaus_resid')
+        rfa = RecursiveFileAnalyzer(paths.pybdsf_dir(subdir, 'gaus_resid'))
         residual_images, residual_indexes = rfa.run_pipeline(function=get_fits_primaryhdu_data,
                                                              pattern=r'.*?\D+(\d+)\.fits$',
                                                              return_nums=True,
@@ -506,7 +508,7 @@ class ImageDataArrays:
         NamedArrays
             The named model arrays and the indexes they correspond to.
         """
-        rfa = RecursiveFileAnalyzer(paths.PYBDSF_EXPORT_IMAGE_PARENT / subdir / 'gaus_model')
+        rfa = RecursiveFileAnalyzer(paths.pybdsf_dir(subdir, 'gaus_model'))
         model_images, model_indexes = rfa.run_pipeline(function=get_fits_primaryhdu_data,
                                                        pattern=r'.*?\D+(\d+)\.fits$',
                                                        return_nums=True,
@@ -552,7 +554,7 @@ class ImageDataArrays:
             The named dataset arrays and the indexes they correspond to.
         """
         self.logger.debug(f'Not using dataset h5 for {subdir}')
-        rfa = RecursiveFileAnalyzer(paths.FITS_PARENT / subdir)
+        rfa = RecursiveFileAnalyzer(paths.images_dir(subdir))
         images, data_inds = rfa.run_pipeline(function=get_fits_primaryhdu_data,
                                              pattern=r'.*?\D+(\d+)\.fits$',
                                              return_nums=True)
@@ -582,10 +584,10 @@ class ImageDataArrays:
             The named catalog arrays and the indexes they correspond to.
         """
         asf = AngularSizeEstimator()
-        output_file = paths.NP_ARRAY_PARENT / subdir / 'las_values.csv'
+        output_file = paths.cache_dir(subdir, create=True) / 'las_values.csv'
         # estimate_angular_sizes returns (indices, sizes), in that order
         catalog_indexes, las_values = asf.estimate_angular_sizes(output_file=output_file,
-                                                                 fits_dir=paths.PYBDSF_CATALOG_PARENT / subdir,
+                                                                 fits_dir=paths.pybdsf_dir(subdir, 'catalogs'),
                                                                  pattern=r'.*?\D+(\d+)\.fits$')
         return NamedArrays({'las_values': las_values}, catalog_indexes, 'pybdsf_catalogs')
 

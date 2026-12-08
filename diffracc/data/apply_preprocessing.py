@@ -536,33 +536,25 @@ class CutoutPreprocessor:
     # ---------- MAIN FUNCTION ----------
     def apply_preprocessing(self,
                             vectorised: bool = False,
-                            save_hdf5: bool = True,
                             catalogue_path: Path = paths.STRIPPED_CATALOGUE_PATH,
                             output_file_path: Path | str | None = None,
                             save_context: bool = True):
         """
         Applies the pre-processing steps to the Hardcastle dataset, filtering out images that do not meet the specified
-        criteria and saving the cleaned dataset to a specified file format.
+        criteria and saving the cleaned dataset to an HDF5 file.
 
         Parameters
         ----------
         vectorised : bool, optional
             Whether to use the vectorised approach for computing flags, by default False,
-        save_hdf5 : bool, optional
-            Whether to save the cleaned dataset as an HDF5 file (True) or a FITS file (False), by default True,
         catalogue_path : Path, optional
             The path to the catalogue file, by default `paths.STRIPPED_CATALOGUE_PATH`.
         output_file_path : Path | str | None, optional
-            The path to save the cleaned dataset file, by default None, which will save to the default
-            `paths.DATASET_PATH_H5` or `paths.DATASET_PATH_FITS` based on the `save_hdf5` flag. If set to "default", it
-            will save to a file named based on the filtering criteria in the `paths.DATASET_PARENT` directory.
+            The path to save the cleaned dataset file, with its cuts summary saved beside it as a .txt file. By default
+            None, which saves to `paths.DATASET_PATH_H5`. If set to "default", the dataset is named after the filtering
+            criteria (e.g. "snr5_peak500_inclusive") and saved to `paths.dataset_h5(name)`, with its cuts summary at
+            `paths.dataset_cuts(name)`.
         """
-        if output_file_path is None:
-            if save_hdf5:
-                output_file_path = paths.DATASET_PATH_H5
-            else:
-                output_file_path = paths.DATASET_PATH_FITS
-
         if output_file_path == "default":
             # The selection tag has to distinguish all three modes, or two runs differing only in selection would
             # silently overwrite each other's dataset.
@@ -570,14 +562,20 @@ class CutoutPreprocessor:
                 selection_tag = 'noncontaminant'
             else:
                 selection_tag = 'exclusive' if self.exclusive else 'inclusive'
-            suffix = 'h5' if save_hdf5 else 'fits'
-            file_name = (
+            dataset_name = (
                 f"snr{int(self.snr_threshold)}" +
                 f"_peak{int(self.peak_flux_threshold)}" +
-                f"_{selection_tag}" +
-                f".{suffix}"
+                f"_{selection_tag}"
             )
-            output_file_path = paths.DATASET_PARENT / file_name
+            output_file_path = paths.dataset_h5(dataset_name, create=True)
+            context_file_path = paths.dataset_cuts(dataset_name, create=True)
+        else:
+            # A given file, or the default dataset, keeps its cuts summary beside it
+            if output_file_path is None:
+                output_file_path = paths.DATASET_PATH_H5
+            output_file_path = Path(output_file_path)
+            output_file_path.parent.mkdir(parents=True, exist_ok=True)
+            context_file_path = output_file_path.with_suffix('.txt')
 
         # Load the initial dataset with pixel values
         dataset, cat_info, cat_columns = self._load_initial_dataset(catalogue_path)
@@ -637,7 +635,6 @@ class CutoutPreprocessor:
 
         if save_context:
             # Save the number of sources removed at each step to a text file for reference
-            context_file_path = Path(output_file_path).with_suffix('.txt')
             with open(context_file_path, 'w', encoding='utf-8') as f:
                 f.write(f"Number of sources removed as broken/missing: {num_broken}\n")
                 f.write(f"Number of sources removed as incomplete: {num_incomplete}\n")
@@ -655,21 +652,14 @@ class CutoutPreprocessor:
         clean_cat_info: fits.FITS_rec = cat_info[indices]
         clean_pixel_values = np.stack(clean_dataset["pixel_values"].to_numpy()).astype(np.float32)
 
-        # Save the cleaned dataset to a chosen file format
+        # Save the cleaned dataset as HDF5
         # todo: need columns / header
-        if save_hdf5:
-            du.save_to_hdf5(cat_info=clean_cat_info,
-                            cat_columns=cat_columns,
-                            pixel_values=clean_pixel_values,
-                            indices=np.array(indices),
-                            logger=self.logger,
-                            save_path=output_file_path)
-        else:
-            du.save_to_fits(cat_info=clean_cat_info,
-                            pixel_values=clean_pixel_values,
-                            indices=np.array(indices),
-                            logger=self.logger,
-                            save_path=output_file_path)
+        du.save_to_hdf5(cat_info=clean_cat_info,
+                        cat_columns=cat_columns,
+                        pixel_values=clean_pixel_values,
+                        indices=np.array(indices),
+                        logger=self.logger,
+                        save_path=output_file_path)
 
 
 def _build_argument_parser() -> argparse.ArgumentParser:
@@ -688,11 +678,6 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         action='store_true'
     )
     parser.add_argument(
-        "--save_fits",
-        help="Whether to save the cleaned dataset as a FITS file, instead of the standard HDF5 format. Default False.",
-        action='store_true'
-    )
-    parser.add_argument(
         "--catalogue-path",
         help=f"The path to the catalogue file, as a .h5 or .fits file. Default {paths.STRIPPED_CATALOGUE_PATH}",
         type=Path,
@@ -700,7 +685,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--output-file-path",
-        help=f"The path to save the cleaned dataset file, as a .h5 or .fits file. Default {paths.DATASET_PATH_H5}",
+        help="The path to save the cleaned dataset file, as a .h5 file. Default: a dataset named after the filtering "
+        "criteria (e.g. snr5_peak500_inclusive), saved to paths.dataset_h5.",
         type=Path,
         default=None
     )
@@ -758,7 +744,6 @@ if __name__ == "__main__":
                                       drop_foreign_contaminated=not args.keep_foreign_contaminated,
                                       drop_cropped=not args.keep_cropped)
     preprocessor.apply_preprocessing(vectorised=args.vectorised,
-                                     save_hdf5=not args.save_fits,
                                      catalogue_path=args.catalogue_path,
                                      output_file_path="default" if args.output_file_path is None else args.output_file_path)
     preprocessor.logger.info('done')

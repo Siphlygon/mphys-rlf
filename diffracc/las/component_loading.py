@@ -25,15 +25,15 @@ class ComponentLoader:
     Load per-source radio components from PyBDSF catalogue FITS files, the DR2 component catalogue, or a pickle cache.
     """
     def __init__(self,
-                 root_dir: Path = paths.PYBDSF_CATALOG_PARENT / "dr2_cutouts_download",
+                 root_dir: Path = paths.pybdsf_dir(paths.DR2, "catalogs"),
                  flux_threshold: float = 0.95,
                  num_processes: int = 1):
         """
         Parameters
         ----------
         root_dir : Path, optional
-            The default root directory of PyBDSF catalogue FITS files, by default
-            `paths.PYBDSF_CATALOG_PARENT / "dr2_cutouts_download"`.
+            The default root directory of PyBDSF catalogue FITS files, by default DR2's,
+            `paths.pybdsf_dir(paths.DR2, "catalogs")`.
         flux_threshold : float, optional
             The fraction of total flux to keep when filtering components, by default 0.95. PyBDSF can fit islands to
             noise, so components are sorted by flux and the dimmest are dropped while the cumulative flux of those kept
@@ -146,7 +146,7 @@ class ComponentLoader:
             pattern=pattern,
             return_nums=True,
             mode="process" if parallel else "file",
-            num_workers=self.num_processes if parallel else None,
+            num_workers=self.num_processes if parallel else 1,
             progress_bar_desc="Extracting and filtering component data from FITS files",
         )
 

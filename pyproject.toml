@@ -5,6 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "diffracc"
 version = "1.0.0"
+requires-python = ">=3.10"
 dependencies = [
     "numpy",
     "matplotlib",
@@ -25,7 +26,9 @@ dependencies = [
     "nvidia-ml-py3",
     "indexed",
     "tenacity",
-    "tomli"
+    "tomli",
+    "tomli-w",
+    "typing-extensions"
 ]
 authors = [
   {name = "Ashley Parr", email = "ashley.parr@protonmail.com"},
@@ -37,7 +40,7 @@ license = "MIT"
 license-files = ["LICEN[CS]E.*"]
 
 [project.urls]
-Repository = "https://github.com/solalunara/MPhys-RLF"
+Repository = "https://github.com/Siphlygon/MPhys-RLF"
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -52,7 +55,11 @@ diffracc = ["*.toml", "*.dat"]
 test = [
   "pytest",
   "pytest-cov",
+  "pytest-testmon"
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: takes about 0.5 s or more (sampling, model forward passes, full figures); deselect with -m \"not slow\"",
+]

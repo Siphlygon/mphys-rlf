@@ -21,6 +21,8 @@ pytest.importorskip("bdsf", reason="bdsf (PyBDSF) is not installable on Windows;
 from diffracc.analysis import image_analyzer as ia
 from diffracc.utils import paths
 
+RUN = "myrun"
+
 
 class TestProcessArgs:
     """
@@ -54,23 +56,18 @@ class TestProcessArgs:
 
 
 @pytest.fixture
-def make_analyzer(tmp_path):
+def make_analyzer(workspace):
     """
-    A factory fixture that creates an ImageAnalyzer instance with default paths set to tmp_path and allows overriding
-    any kwargs. The subdir is fixed to "mysubdir" for testing purposes.
+    A factory fixture that creates an ImageAnalyzer, by default for the run RUN, with every paths.py location pointed
+    at a temporary workspace (see the workspace fixture), and allows overriding any kwargs.
 
     Returns
     -------
     _make : Callable[..., ia.ImageAnalyzer]
-        A factory function that creates an ImageAnalyzer instance with default paths set to tmp_path and allows
-        overriding any kwargs. The subdir is fixed to "mysubdir" for testing purposes
+        A factory function that creates an ImageAnalyzer for a run (RUN unless given), passing on any other kwargs.
     """
-    def _make(**kwargs) -> ia.ImageAnalyzer:
-        kwargs.setdefault("fits_input_dir", tmp_path / "fits")
-        kwargs.setdefault("log_dir", tmp_path / "logs")
-        kwargs.setdefault("catalog_dir", tmp_path / "catalogs")
-        kwargs.setdefault("img_dir", tmp_path / "images")
-        return ia.ImageAnalyzer(subdir="mysubdir", **kwargs)
+    def _make(run: str = RUN, **kwargs) -> ia.ImageAnalyzer:
+        return ia.ImageAnalyzer(run, **kwargs)
     return _make
 
 
@@ -128,20 +125,44 @@ class TestImageAnalyzerInitKwargRouting:
         make_analyzer(totally_unrelated_kwarg=1)
 
 
+class TestInputFolder:
+    """Tests for the folder of FITS images an ImageAnalyzer reads from."""
+
+    def test_defaults_to_the_runs_images_folder(self, make_analyzer):
+        """Test that with no input_dir, the input folder is the run's images folder."""
+        assert make_analyzer().input_dir == paths.images_dir(RUN)
+
+    def test_given_input_dir_is_used(self, make_analyzer, tmp_path):
+        """Test that a given input_dir, as a str or a Path, is the input folder."""
+        assert make_analyzer(input_dir=str(tmp_path / "elsewhere")).input_dir == tmp_path / "elsewhere"
+        assert make_analyzer(input_dir=tmp_path / "elsewhere").input_dir == tmp_path / "elsewhere"
+
+
 class TestGetPostfix:
     """
-    Tests for the get_postfix() method of ImageAnalyzer, which returns the path parts after the subdir in a given path.
+    Tests for the get_postfix() method of ImageAnalyzer, which returns the path of an image within the input folder.
     """
 
-    def test_returns_path_parts_after_subdir(self, make_analyzer, tmp_path):
-        """Test that get_postfix() correctly returns the path parts after the subdir in a given path."""
-        analyzer = make_analyzer(fits_input_dir=tmp_path / "fits")
-        path = tmp_path / "fits" / "mysubdir" / "bin1" / "image5.fits"
+    def test_returns_path_within_the_input_folder(self, make_analyzer):
+        """Test that get_postfix() returns the path of an image relative to the input folder."""
+        analyzer = make_analyzer()
+        path = paths.images_dir(RUN) / "bin1" / "image5.fits"
         assert analyzer.get_postfix(path) == PurePath("bin1", "image5.fits")
 
-    def test_raises_when_subdir_not_in_path(self, make_analyzer, tmp_path):
-        """Test that get_postfix() raises a ValueError when the subdir is not present in the given path."""
-        analyzer = make_analyzer(fits_input_dir=tmp_path / "fits")
+    def test_returns_path_within_a_given_input_folder(self, make_analyzer, tmp_path):
+        """Test that get_postfix() is relative to a given input folder, whatever that folder is named."""
+        analyzer = make_analyzer(input_dir=tmp_path / "elsewhere")
+        assert analyzer.get_postfix(tmp_path / "elsewhere" / "bin1" / "image5.fits") == PurePath("bin1", "image5.fits")
+
+    def test_works_for_dr2(self, make_analyzer):
+        """Test that get_postfix() works for DR2, whose images folder is not named after paths.DR2."""
+        analyzer = make_analyzer(run=paths.DR2)
+        path = paths.images_dir(paths.DR2) / "0-99" / "cutout5.fits"
+        assert analyzer.get_postfix(path) == PurePath("0-99", "cutout5.fits")
+
+    def test_raises_for_a_path_outside_the_input_folder(self, make_analyzer, tmp_path):
+        """Test that get_postfix() raises a ValueError for a path that is not inside the input folder."""
+        analyzer = make_analyzer()
         with pytest.raises(ValueError):
             analyzer.get_postfix(tmp_path / "somewhere" / "else.fits")
 
@@ -159,7 +180,7 @@ class TestSaveImageToFits:
 
         analyzer.save_image_to_fits(image, "example.fits", FXSCLD=0.42)
 
-        out_path = tmp_path / "fits" / "mysubdir" / "example.fits"
+        out_path = paths.images_dir(RUN) / "example.fits"
         assert out_path.exists()
         with fits.open(out_path) as hdul:
             np.testing.assert_allclose(hdul[0].data, image)
@@ -174,7 +195,7 @@ class TestSaveImageToFits:
 
         analyzer.save_image_to_fits(image, "bin1/example.fits")
 
-        assert (tmp_path / "fits" / "mysubdir" / "bin1" / "example.fits").exists()
+        assert (paths.images_dir(RUN) / "bin1" / "example.fits").exists()
 
 
 class _FakeBdsfImage:
@@ -233,17 +254,17 @@ class TestAnalyzeFitsAtPath:
         exist, and does not call bdsf.process_image.
         """
         analyzer = make_analyzer(export_images=["gaus_model"])
-        fits_path = tmp_path / "fits" / "mysubdir" / "image0.fits"
+        fits_path = paths.images_dir(RUN) / "image0.fits"
         self._make_fits_file(fits_path)
 
         # Pre-create everything analyze_fits_at_path checks for: the log file, the image export flag, and (since
         # write_catalog defaults True) the catalog flag.
-        (tmp_path / "logs" / "mysubdir" / "image0.fits.pybdsf.log").parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / "logs" / "mysubdir" / "image0.fits.pybdsf.log").touch()
-        (tmp_path / "images" / "mysubdir" / "gaus_model" / "image0.fits.flag").parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / "images" / "mysubdir" / "gaus_model" / "image0.fits.flag").touch()
-        (tmp_path / "catalogs" / "mysubdir" / "image0.fits.flag").parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / "catalogs" / "mysubdir" / "image0.fits.flag").touch()
+        (paths.pybdsf_dir(RUN, "logs") / "image0.fits.pybdsf.log").parent.mkdir(parents=True, exist_ok=True)
+        (paths.pybdsf_dir(RUN, "logs") / "image0.fits.pybdsf.log").touch()
+        (paths.pybdsf_dir(RUN, "gaus_model") / "image0.fits.flag").parent.mkdir(parents=True, exist_ok=True)
+        (paths.pybdsf_dir(RUN, "gaus_model") / "image0.fits.flag").touch()
+        (paths.pybdsf_dir(RUN, "catalogs") / "image0.fits.flag").parent.mkdir(parents=True, exist_ok=True)
+        (paths.pybdsf_dir(RUN, "catalogs") / "image0.fits.flag").touch()
 
         def _unexpected_process_image(*args, **kwargs):
             raise AssertionError("bdsf.process_image should not be called when there's no work to do")
@@ -256,7 +277,7 @@ class TestAnalyzeFitsAtPath:
         Test that analyze_fits_at_path() calls bdsf.process_image and writes the expected outputs when work is needed.
         """
         analyzer = make_analyzer(export_images=["gaus_model"])
-        fits_path = tmp_path / "fits" / "mysubdir" / "image0.fits"
+        fits_path = paths.images_dir(RUN) / "bin1" / "image0.fits"
         self._make_fits_file(fits_path)
 
         fake_image = _FakeBdsfImage()
@@ -266,11 +287,30 @@ class TestAnalyzeFitsAtPath:
 
         analyzer.analyze_fits_at_path(fits_path)
 
+        # Each output lands in the run's PyBDSF folder for its kind, at the image's path within the input folder
         assert len(process_calls) == 1
-        assert len(fake_image.export_image_calls) == 1
-        assert len(fake_image.write_catalog_calls) == 1
-        assert (tmp_path / "images" / "mysubdir" / "gaus_model" / "image0.fits.flag").exists()
-        assert (tmp_path / "catalogs" / "mysubdir" / "image0.fits.flag").exists()
+        assert process_calls[0][1]["outdir"] == paths.pybdsf_dir(RUN, "logs") / "bin1"
+        assert [call[0] for call in fake_image.export_image_calls] == [
+            str(paths.pybdsf_dir(RUN, "gaus_model") / "bin1" / "image0.fits")]
+        assert [call[0] for call in fake_image.write_catalog_calls] == [
+            str(paths.pybdsf_dir(RUN, "catalogs") / "bin1" / "image0.fits")]
+        assert (paths.pybdsf_dir(RUN, "gaus_model") / "bin1" / "image0.fits.flag").exists()
+        assert (paths.pybdsf_dir(RUN, "catalogs") / "bin1" / "image0.fits.flag").exists()
+
+    def test_outputs_from_a_given_input_dir_go_to_the_runs_folders(self, make_analyzer, tmp_path, monkeypatch):
+        """
+        Test that images read from a given input_dir still have their outputs written to the run's PyBDSF folders, at
+        their path within that input_dir.
+        """
+        analyzer = make_analyzer(input_dir=tmp_path / "elsewhere", export_images=["gaus_model"])
+        fits_path = tmp_path / "elsewhere" / "bin1" / "image0.fits"
+        self._make_fits_file(fits_path)
+        monkeypatch.setattr(ia.bdsf, "process_image", lambda path, **kwargs: _FakeBdsfImage())
+
+        analyzer.analyze_fits_at_path(fits_path)
+
+        assert (paths.pybdsf_dir(RUN, "gaus_model") / "bin1" / "image0.fits.flag").exists()
+        assert (paths.pybdsf_dir(RUN, "catalogs") / "bin1" / "image0.fits.flag").exists()
 
     def test_still_writes_flag_files_when_processing_fails(self, make_analyzer, tmp_path, monkeypatch):
         """Test that analyze_fits_at_path() still writes flag files when bdsf.process_image raises an exception."""
@@ -278,7 +318,7 @@ class TestAnalyzeFitsAtPath:
         # permanently-unprocessable image isn't retried forever, but the (nonexistent) image/catalog aren't
         # written.
         analyzer = make_analyzer(export_images=["gaus_model"])
-        fits_path = tmp_path / "fits" / "mysubdir" / "image0.fits"
+        fits_path = paths.images_dir(RUN) / "image0.fits"
         self._make_fits_file(fits_path)
 
         def _fail(*args, **kwargs):
@@ -287,16 +327,16 @@ class TestAnalyzeFitsAtPath:
 
         analyzer.analyze_fits_at_path(fits_path)  # must not raise
 
-        assert (tmp_path / "images" / "mysubdir" / "gaus_model" / "image0.fits.flag").exists()
-        assert (tmp_path / "catalogs" / "mysubdir" / "image0.fits.flag").exists()
-        assert not (tmp_path / "images" / "mysubdir" / "gaus_model" / "image0.fits").exists()
+        assert (paths.pybdsf_dir(RUN, "gaus_model") / "image0.fits.flag").exists()
+        assert (paths.pybdsf_dir(RUN, "catalogs") / "image0.fits.flag").exists()
+        assert not (paths.pybdsf_dir(RUN, "gaus_model") / "image0.fits").exists()
 
     def test_runtime_error_from_unphysical_rms_is_caught(self, make_analyzer, tmp_path, monkeypatch):
         """
         Test that analyze_fits_at_path() catches a RuntimeError from bdsf.process_image when the RMS is unphysical.
         """
         analyzer = make_analyzer(export_images=["gaus_model"])
-        fits_path = tmp_path / "fits" / "mysubdir" / "image0.fits"
+        fits_path = paths.images_dir(RUN) / "image0.fits"
         self._make_fits_file(fits_path)
 
         def _fail(*args, **kwargs):
@@ -305,12 +345,12 @@ class TestAnalyzeFitsAtPath:
 
         analyzer.analyze_fits_at_path(fits_path)  # must not raise
 
-        assert (tmp_path / "images" / "mysubdir" / "gaus_model" / "image0.fits.flag").exists()
+        assert (paths.pybdsf_dir(RUN, "gaus_model") / "image0.fits.flag").exists()
 
     def test_accepts_a_string_path(self, make_analyzer, tmp_path, monkeypatch):
         """Test that analyze_fits_at_path() accepts a string path as well as a Path object."""
         analyzer = make_analyzer()
-        fits_path = tmp_path / "fits" / "mysubdir" / "image0.fits"
+        fits_path = paths.images_dir(RUN) / "image0.fits"
         self._make_fits_file(fits_path)
         monkeypatch.setattr(ia.bdsf, "process_image", lambda path, **kwargs: _FakeBdsfImage())
 
@@ -331,7 +371,7 @@ class TestAnalyzeImage:
 
         analyzer.analyze_image(image, fscaled=0.7, postfix="example.fits")
 
-        saved_path = tmp_path / "fits" / "mysubdir" / "example.fits"
+        saved_path = paths.images_dir(RUN) / "example.fits"
         assert saved_path.exists()
         with fits.open(saved_path) as hdul:
             assert hdul[0].header["FXSCLD"] == pytest.approx(0.7)

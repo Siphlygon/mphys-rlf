@@ -7,8 +7,8 @@ specified function (default is sigmoid) and the fitted parameters can be saved f
 import argparse
 import configparser
 import inspect
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable
 
 import astropy.stats
 import matplotlib.pyplot as plt
@@ -69,8 +69,9 @@ class CompletenessEstimator:
         if not override_data:
             # Extract all the relevant arrays from the specified dataset
             self.logger.info("Extracting data arrays for dataset")
-            config_data_arrays = ImageDataArrays(config_str)
-            self.data = config_data_arrays.__getattribute__(self.which_dataset + "_data")
+            # Build only the side this estimator uses, so the other side's inputs needn't exist
+            config_data_arrays = ImageDataArrays(config_str, only=self.which_dataset)
+            self.data = getattr(config_data_arrays, self.which_dataset + "_data")
         else:
             self.data = SubdirData()
 

@@ -136,6 +136,33 @@ def np_array_parent(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def workspace(tmp_path, monkeypatch):
+    """
+    Point every location that the location functions in diffracc/utils/paths.py read at a fresh temporary folder, laid
+    out the way paths.py lays out the real one (the storage root is the repo folder), and return that folder. Code that
+    reaches files through those functions then never touches real files.
+    """
+    root = tmp_path / "workspace"
+    locations = {
+        "BASE_PARENT": root,
+        "CONFIGS_PARENT": root / "diffracc" / "configs",
+        "STORAGE_PARENT": root,
+        "MODEL_PARENT": root / "model_results",
+        "FITS_PARENT": root / "fits_images",
+        "PYBDSF_PARENT": root / "pybdsf",
+        "PYBDSF_LOG_PARENT": root / "pybdsf" / "logs",
+        "PYBDSF_CATALOG_PARENT": root / "pybdsf" / "catalogs",
+        "PYBDSF_EXPORT_IMAGE_PARENT": root / "pybdsf" / "images",
+        "NP_ARRAY_PARENT": root / "nparrays",
+        "DATASET_PARENT": root / "datasets",
+        "PREPROCESSING_PARENT": root / "datasets" / "preprocessing",
+    }
+    for name, location in locations.items():
+        monkeypatch.setattr(paths, name, location)
+    return root
+
+
+@pytest.fixture
 def completeness_config_path(tmp_path):
     """
     Write a minimal config.ini [DEFAULT] section containing only the keys CompletenessEstimator.__init__ reads

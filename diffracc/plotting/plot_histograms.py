@@ -10,7 +10,10 @@ from matplotlib.figure import Figure
 from ..analysis.log_analyzer import get_model_flux
 from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
-from ..utils.recursive_file_analyzer import RecursiveFileAnalyzer, get_fits_primaryhdu_data
+from ..utils.recursive_file_analyzer import (
+    RecursiveFileAnalyzer,
+    get_fits_primaryhdu_data,
+)
 
 
 class HistogramErrorDrawer:
@@ -175,18 +178,18 @@ class HistogramPlotter:
         for subdir, c in zip( [ self.generated_subdir, self.dataset_subdir ], [ 'g', 'b' ] ):
 
             # -- Get model fluxes; will need to get them from PyBDSF if non-existing --
-            fluxes_path = paths.NP_ARRAY_PARENT / subdir / 'integrated_fluxes_normalized.npy'
+            fluxes_path = paths.cache_dir(subdir, create=True) / 'integrated_fluxes_normalized.npy'
             if fluxes_path.exists():
                 normalized_model_fluxes = np.load( fluxes_path )
             else:
-                rfa = RecursiveFileAnalyzer( paths.PYBDSF_LOG_PARENT / subdir )
+                rfa = RecursiveFileAnalyzer( paths.pybdsf_dir(subdir, 'logs') )
                 normalized_model_fluxes = rfa.run_pipeline(function=get_model_flux,
                                                            pattern=r'.*?\D*(\d+)\.fits\.pybdsf\.log$',
                                                            progress_bar_desc=f'{subdir} fluxes...' ).results
                 np.save( fluxes_path, normalized_model_fluxes )
 
             # -- Get the other histogram data --
-            data_path = paths.NP_ARRAY_PARENT / subdir / 'histogram_data.npy'
+            data_path = paths.cache_dir(subdir, create=True) / 'histogram_data.npy'
             if data_path.exists():
                 data = np.load( data_path )
             else:
@@ -195,7 +198,7 @@ class HistogramPlotter:
                         data = h5file['images'][:]
                         #don't save to numpy, no need to duplicate
                 else:
-                    rf = RecursiveFileAnalyzer( paths.FITS_PARENT / subdir )
+                    rf = RecursiveFileAnalyzer( paths.images_dir(subdir) )
                     # todo: add progress_bar_desc to run_pipeline
                     # progress_bar_desc=f'{subdir} data...' )
                     data = rf.run_pipeline( function = get_fits_primaryhdu_data ).results

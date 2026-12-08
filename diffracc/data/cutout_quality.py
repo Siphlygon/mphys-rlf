@@ -439,7 +439,7 @@ def _lookup_id_name(query_names: np.ndarray, sorted_names: np.ndarray, sorted_id
 
 def add_optical_missplit_flag(flags: pd.DataFrame,
                               target_source_name,
-                              optical_catalogue_path=paths.RAW_CATALOGUE_PATH) -> pd.DataFrame:
+                              optical_catalogue_path=paths.STRIPPED_CATALOGUE_PATH) -> pd.DataFrame:
     """
     Add a light record of whether a flagged foreign contaminant might actually be the target's own emission split off
     under a different `Parent_Source` (a catalogue mis-association).
@@ -570,7 +570,7 @@ if __name__ == "__main__":
     parser.add_argument("--cutout-arcsec", type=float, default=CUTOUT_SIZE_ARCSEC,
                         help=f"Square cutout side length in arcsec (default {CUTOUT_SIZE_ARCSEC:g}).")
     parser.add_argument("--output", type=str,
-                        default=str(paths.PREPROCESSING_PARENT / "cutout_quality_flags.csv"),
+                        default=str(paths.CUTOUT_QUALITY_FLAGS_PATH),
                         help="Where to write the per-source flag CSV.")
     parser.add_argument("--no-optical", action="store_true",
                         help="Skip the soft optical mis-split cross-check (foreign_shares_optical_id).")
@@ -580,5 +580,6 @@ if __name__ == "__main__":
                                      sigma_threshold=args.sigma,
                                      boundary_sigma=args.boundary_sigma,
                                      record_optical=not args.no_optical)
+    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     result.to_csv(args.output, index=False)
     logger.info(f"Saved contamination + cropping flags to {args.output}")

@@ -10,13 +10,12 @@ from diffracc.utils import paths
 
 
 @pytest.fixture
-def fits_subdir(tmp_path, monkeypatch):
-    """Monkeypatch paths.FITS_PARENT to a temp root and return the (empty) subdir to fill with FITS files."""
-    fits_root = tmp_path / "fits_root"
-    monkeypatch.setattr(paths, "FITS_PARENT", fits_root)
-    subdir = fits_root / "generated"
-    subdir.mkdir(parents=True)
-    return subdir
+def fits_subdir(workspace):
+    """
+    Point every paths.py location at a temporary workspace (see the workspace fixture) and return the run 'generated's
+    (empty) images folder, to fill with FITS files.
+    """
+    return paths.images_dir("generated", create=True)
 
 
 def _write_fits_file(subdir, name, data, lasize):

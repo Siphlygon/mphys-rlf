@@ -73,15 +73,15 @@ def _rename_file(old_file: Path, new_file: Path, dry_run: bool) -> None:
 
 def rename_model(old_name: str,
                  new_name: str,
-                 parent_dir: Path = paths.MODEL_PARENT,
                  dry_run: bool = False) -> Path:
     """
     Rename a model's results directory and every internal file/field that embeds its name.
 
     Safe to call whether the directory move has already happened (e.g. via a manual `mv` on the cluster) or not:
 
-    - If parent_dir/old_name exists and parent_dir/new_name does not, the directory itself is renamed first.
-    - If parent_dir/new_name already exists (the move already happened), the directory is left alone and only the
+    - If the old model folder (`paths.model_dir(old_name)`) exists and the new one does not, the folder itself is
+      renamed first.
+    - If the new model folder already exists (the move already happened), the folder is left alone and only the
       internal files/JSON field are fixed.
 
     Parameters
@@ -90,31 +90,29 @@ def rename_model(old_name: str,
         The model name currently embedded in the internal filenames and the config JSON's "model_name" field.
     new_name : str
         The model name to rename everything to.
-    parent_dir : Path, optional
-        Parent directory holding model result folders, by default paths.MODEL_PARENT.
     dry_run : bool, optional
         If True, report every action that would be taken without touching the filesystem, by default False.
 
     Returns
     -------
     Path
-        The model directory, at parent_dir/new_name, with every internal name now consistent with new_name.
+        The model folder, `paths.model_dir(new_name)`, with every internal name now consistent with new_name.
 
     Raises
     ------
     ValueError
         If old_name equals new_name (nothing to rename).
     FileNotFoundError
-        If neither parent_dir/old_name nor parent_dir/new_name exists.
+        If neither the old nor the new model folder exists.
     FileExistsError
-        If both parent_dir/old_name and parent_dir/new_name already exist (ambiguous which is the real one), or if
+        If both the old and the new model folders already exist (ambiguous which is the real one), or if
         renaming an internal file would overwrite an existing one of the same target name.
     """
     if old_name == new_name:
         raise ValueError(f"old_name and new_name are both {old_name!r} - nothing to rename.")
 
-    old_dir = parent_dir / old_name
-    new_dir = parent_dir / new_name
+    old_dir = paths.model_dir(old_name)
+    new_dir = paths.model_dir(new_name)
 
     if old_dir.exists() and new_dir.exists():
         raise FileExistsError(
@@ -133,7 +131,7 @@ def rename_model(old_name: str,
     for prefix, suffix in _TEMPLATED_FILES:
         _rename_file(new_dir / f"{prefix}{old_name}{suffix}", new_dir / f"{prefix}{new_name}{suffix}", dry_run)
 
-    config_file = new_dir / f"config_{new_name}.json"
+    config_file = paths.model_config_file(new_name)
     if config_file.exists():
         with open(config_file, "r", encoding="utf-8") as f:
             param_dict = json.load(f)
@@ -157,10 +155,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--old-name", required=True, help="The model name currently embedded in filenames/JSON.")
     parser.add_argument("--new-name", required=True, help="The model name to rename everything to.")
-    parser.add_argument("--parent-dir", type=Path, default=None,
-                        help="Parent directory holding model folders (default: the configured MODEL_PARENT).")
     parser.add_argument("--dry-run", action="store_true", help="Preview actions without touching any files.")
     args = parser.parse_args()
 
-    rename_model(args.old_name, args.new_name,
-                parent_dir=args.parent_dir or paths.MODEL_PARENT, dry_run=args.dry_run)
+    rename_model(args.old_name, args.new_name, dry_run=args.dry_run)

@@ -9,8 +9,8 @@ import torch
 from inputimeout import TimeoutOccurred, inputimeout
 from torch import nn
 
+from ..utils import paths
 from ..utils.logger import get_logger
-from ..utils.paths import MODEL_PARENT
 
 
 class OutputManager:
@@ -25,12 +25,10 @@ class OutputManager:
         Flag indicating whether to override existing files (default is False).
     pickup : bool, optional
         Flag indicating whether to pick up training from a previous checkpoint (default is False).
-    parent_dir : str, optional
-        The parent directory where the output files will be stored (default is MODEL_PARENT).
 
     Methods
     -------
-    __init__(self, model_name, override=False, pickup=False, parent_dir=MODEL_PARENT)
+    __init__(self, model_name, override=False, pickup=False)
         Initializes the OutputManager object.
     _check_rename_model(self)
         Checks if the model name already exists and renames it if necessary.
@@ -75,8 +73,7 @@ class OutputManager:
         model_name: str,
         write_output: bool = True,
         override: bool = False,
-        pickup: bool = False,
-        parent_dir: str | Path = MODEL_PARENT
+        pickup: bool = False
     ):
         """
         Initialize the OutputManager object.
@@ -93,15 +90,14 @@ class OutputManager:
         pickup : bool, optional
             If True, continue training from a previously saved model. If False, start training from scratch. Defaults to
             False.
-        parent_dir : str | Path, optional
-            The parent directory where the model and results folder will be created. Defaults to MODEL_PARENT.
+
+        The model and results folder is the model's folder in paths.py, `paths.model_dir(model_name)`.
         """
         # Set some attributes from input
         self.write_output = write_output
         self.pickup = pickup
         self.override = override
         self.model_name = model_name
-        self.parent_dir = parent_dir
 
         # Set up logger
         self.logger = get_logger(self.__class__.__name__)
@@ -127,15 +123,14 @@ class OutputManager:
             self._check_rename_model()
 
         # Set up output folder
-        self.results_folder = self.parent_dir.joinpath(self.model_name)
-        self.results_folder.mkdir(parents=True, exist_ok=True)
+        self.results_folder = paths.model_dir(self.model_name, create=True)
 
         # Set all output files
         self.log_file = self.results_folder.joinpath(f"training_log_{self.model_name}.log")
         self.train_loss_file = self.results_folder.joinpath(f"losses_train_{self.model_name}.csv")
         self.val_loss_file = self.results_folder.joinpath(f"losses_val_{self.model_name}.csv")
-        self.parameters_file = self.results_folder.joinpath(f"parameters_{self.model_name}.pt")
-        self.config_file = self.results_folder.joinpath(f"config_{self.model_name}.json")
+        self.parameters_file = paths.model_parameters_file(self.model_name)
+        self.config_file = paths.model_config_file(self.model_name)
         self.power_ema_file = self.results_folder.joinpath(f"power_ema_{self.model_name}.pt")
         self.out_files = [
             self.train_loss_file,
@@ -172,15 +167,15 @@ class OutputManager:
         Check if the model name already exists and rename it if necessary.
         """
         base_name = self.model_name
-        results_folder = self.parent_dir.joinpath(base_name)
+        results_folder = paths.model_dir(base_name)
         if results_folder.exists():
             i = 1
             model_name = f"{base_name}_{i}"
-            results_folder = self.parent_dir.joinpath(model_name)
+            results_folder = paths.model_dir(model_name)
             while results_folder.exists():
                 i += 1
                 model_name = f"{base_name}_{i}"
-                results_folder = self.parent_dir.joinpath(model_name)
+                results_folder = paths.model_dir(model_name)
             self.logger.warning(
                 f"Model name {self.model_name} already exists."
                 f" Renaming to {model_name}."
@@ -443,8 +438,7 @@ class OutputManager:
         assert self.write_output, (
             "OutputManager is not initialized for writing output. Set write_output to True to initialize output " + \
                 " files and loggers.")
-        snap_dir = self.results_folder.joinpath("snapshots")
-        snap_dir.mkdir(parents=True, exist_ok=True)
+        snap_dir = paths.model_snapshots_dir(self.model_name, create=True)
 
         self.save_params(
             model,
@@ -506,7 +500,7 @@ class OutputManager:
 
     def expected_config_file(self) -> Path:
         """
-        The path this model's config JSON would be saved at, computed purely from model_name/parent_dir.
+        The path this model's config JSON would be saved at, computed purely from model_name.
 
         Unlike ``self.config_file`` (only set once ``_setup_files()`` has run, which requires ``write_output=True``
         - restricted to the primary rank under DDP, see ``DiffusionTrainer.__init__``), this is available on every
@@ -518,11 +512,11 @@ class OutputManager:
         Path
             The expected config_<model_name>.json path.
         """
-        return self.parent_dir.joinpath(self.model_name, f"config_{self.model_name}.json")
+        return paths.model_config_file(self.model_name)
 
     def expected_parameters_file(self) -> Path:
         """
-        The path this model's main checkpoint would be saved at, computed purely from model_name/parent_dir. See
+        The path this model's main checkpoint would be saved at, computed purely from model_name. See
         :meth:`expected_config_file` for why this differs from ``self.parameters_file``.
 
         Returns
@@ -530,7 +524,7 @@ class OutputManager:
         Path
             The expected parameters_<model_name>.pt path.
         """
-        return self.parent_dir.joinpath(self.model_name, f"parameters_{self.model_name}.pt")
+        return paths.model_parameters_file(self.model_name)
 
     def read_iter_count(self):
         """

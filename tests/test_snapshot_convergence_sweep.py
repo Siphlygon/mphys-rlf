@@ -15,6 +15,7 @@ import pytest
 
 from diffracc.data.datasets import ImagePathDataset
 from diffracc.scripts import snapshot_convergence_sweep as scs
+from diffracc.utils import paths
 
 
 def _make_dataset(path, n=200, h=8, w=8, seed=0):
@@ -30,34 +31,36 @@ def _make_dataset(path, n=200, h=8, w=8, seed=0):
     return path, train_idx, val_idx
 
 
-def _make_snapshots(tmp_path, iterations, name="mymodel"):
-    """Helper to create a model directory containing snapshot files at the given iterations."""
-    snap_dir = tmp_path / name / "snapshots"
-    snap_dir.mkdir(parents=True)
+def _make_snapshots(iterations, name="mymodel"):
+    """Helper to create a model's snapshots folder (paths.model_snapshots_dir) holding snapshot files at the given
+    iterations."""
+    snap_dir = paths.model_snapshots_dir(name, create=True)
     for it in iterations:
         (snap_dir / f"snapshot_iter_{it:08d}.pt").write_text("dummy", encoding="utf-8")
-    return tmp_path / name
 
 
 class TestAvailableSnapshots:
-    """Tests for _available_snapshots()'s discovery of snapshot iterations."""
+    """
+    Tests for _available_snapshots()'s discovery of snapshot iterations. Every paths.py location points at a temporary
+    workspace (the workspace fixture).
+    """
 
-    def test_lists_iterations_sorted(self, tmp_path):
+    def test_lists_iterations_sorted(self, workspace):
         """Testing snapshot iterations are parsed out of the filenames and returned ascending."""
-        model_dir = _make_snapshots(tmp_path, [100000, 2000, 40000])
-        assert scs._available_snapshots(model_dir) == [2000, 40000, 100000]
+        _make_snapshots([100000, 2000, 40000])
+        assert scs._available_snapshots("mymodel") == [2000, 40000, 100000]
 
-    def test_missing_snapshots_dir_raises(self, tmp_path):
+    def test_missing_snapshots_dir_raises(self, workspace):
         """Testing a model with no snapshots directory raises rather than silently sweeping nothing."""
-        (tmp_path / "bare").mkdir()
+        paths.model_dir("bare", create=True)
         with pytest.raises(FileNotFoundError):
-            scs._available_snapshots(tmp_path / "bare")
+            scs._available_snapshots("bare")
 
-    def test_empty_snapshots_dir_raises(self, tmp_path):
+    def test_empty_snapshots_dir_raises(self, workspace):
         """Testing an existing but empty snapshots directory raises."""
-        model_dir = _make_snapshots(tmp_path, [])
+        _make_snapshots([])
         with pytest.raises(FileNotFoundError):
-            scs._available_snapshots(model_dir)
+            scs._available_snapshots("mymodel")
 
 
 class TestExtractTable:

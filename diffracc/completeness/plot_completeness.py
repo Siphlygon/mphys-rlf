@@ -116,9 +116,9 @@ def plot_completeness(config_str: str,
 
         else:
             if which_dataset == 'GENERATED_SUBDIR':
-                path_to_subdir = paths.NP_ARRAY_PARENT / estimator.config["GENERATED_SUBDIR"]
+                path_to_subdir = paths.cache_dir(estimator.config["GENERATED_SUBDIR"])
             else:
-                path_to_subdir = paths.NP_ARRAY_PARENT / estimator.config["DATASET_SUBDIR"]
+                path_to_subdir = paths.cache_dir(estimator.config["DATASET_SUBDIR"])
 
             folder_name = "snr15_loguniform_nolas"
             paths_to_use=[root / (folder_name + "_fits_images"),

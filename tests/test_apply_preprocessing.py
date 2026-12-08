@@ -11,6 +11,8 @@ import pytest
 
 from diffracc.data import cutout_quality
 from diffracc.rlf.agn_selection import select_non_contaminants, select_rlagn
+from diffracc.utils import data_utils as du
+from diffracc.utils import paths
 
 
 class TestCalculateSNR:
@@ -294,3 +296,67 @@ class TestContaminationFlagIntegration:
         dataset = pd.DataFrame({"index": [0, 1, 2]})  # 3 rows
         with pytest.raises(AssertionError):
             cp._compute_contamination_flags(dataset)
+
+
+class TestOutputLocations:
+    """
+    Tests where CutoutPreprocessor.apply_preprocessing saves the cleaned dataset and its cuts summary. Loading the
+    cutouts, computing the flags and writing the HDF5 file are monkeypatched out, so these tests check only the
+    locations written to.
+    """
+
+    @staticmethod
+    def _run(cp, monkeypatch, output_file_path):
+        """Run apply_preprocessing on one source that passes every cut; return the path the dataset was saved to."""
+        dataset = pd.DataFrame([{'index': 0, 'pixel_values': np.ones((2, 2)), 'broken': False, 'incomplete': False,
+                                 'size': 10.0, 'S/N': 100.0, 'peak_flux': 1.0, 'rlagn': True}])
+        monkeypatch.setattr(cp, "_load_initial_dataset", lambda catalogue_path: (dataset, np.zeros(1), None))
+        monkeypatch.setattr(cp, "_compute_iterative_flags", lambda dataset, cat_info: None)
+        saved_paths = []
+        monkeypatch.setattr(du, "save_to_hdf5", lambda **kwargs: saved_paths.append(kwargs["save_path"]))
+
+        cp.apply_preprocessing(output_file_path=output_file_path)
+
+        assert len(saved_paths) == 1
+        return saved_paths[0]
+
+    @pytest.mark.parametrize("selection, dataset_name", [
+        ({}, "snr5_peak500_inclusive"),
+        ({"exclusive": True}, "snr5_peak500_exclusive"),
+        ({"drop_contaminants_only": True}, "snr5_peak500_noncontaminant"),
+    ])
+    def test_default_saves_a_dataset_named_after_its_cuts(self, cutout_preprocessor_factory, monkeypatch, workspace,
+                                                          selection, dataset_name):
+        """
+        Test that "default" names the dataset after its cuts and saves it, with its cuts summary, at the dataset
+        locations in paths.py, making the datasets folder if needed.
+        """
+        cp = cutout_preprocessor_factory(drop_foreign_contaminated=False, drop_cropped=False, **selection)
+
+        saved_path = self._run(cp, monkeypatch, "default")
+
+        assert saved_path == paths.dataset_h5(dataset_name)
+        assert paths.dataset_cuts(dataset_name).exists()
+
+    @pytest.mark.parametrize("as_argument", [lambda path: path, str], ids=["Path", "str"])
+    def test_given_path_keeps_its_cuts_summary_beside_it(self, cutout_preprocessor_factory, monkeypatch, tmp_path,
+                                                         as_argument):
+        """Test that a given path is saved to as is, with its cuts summary beside it, making its folder if needed."""
+        cp = cutout_preprocessor_factory(drop_foreign_contaminated=False, drop_cropped=False)
+        output_path = tmp_path / "new_folder" / "my_dataset.h5"
+
+        saved_path = self._run(cp, monkeypatch, as_argument(output_path))
+
+        assert saved_path == output_path
+        assert (tmp_path / "new_folder" / "my_dataset.txt").exists()
+
+    def test_no_path_saves_to_the_default_dataset(self, cutout_preprocessor_factory, monkeypatch, tmp_path):
+        """Test that no output path means the default dataset, paths.DATASET_PATH_H5, with its cuts summary beside it."""
+        default_path = tmp_path / "datasets" / "default_dataset.h5"
+        monkeypatch.setattr(paths, "DATASET_PATH_H5", default_path)
+        cp = cutout_preprocessor_factory(drop_foreign_contaminated=False, drop_cropped=False)
+
+        saved_path = self._run(cp, monkeypatch, None)
+
+        assert saved_path == default_path
+        assert default_path.with_suffix(".txt").exists()

@@ -3,7 +3,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
+from diffracc.plotting import plot_histograms
 from diffracc.plotting.plot_histograms import HistogramErrorDrawer, HistogramPlotter
+from diffracc.utils import paths
 
 
 @pytest.fixture
@@ -100,16 +102,17 @@ class TestHistogramPlotterSetUpFigure:
         assert plotter.bin_count == 10
 
 
+@pytest.mark.slow
 class TestHistogramPlotterPlotHistograms:
     """Tests for the plot_histograms method of the HistogramPlotter class."""
 
-    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path, np_array_parent):
+    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path, workspace):
         """Test that the plot_histograms method runs without error and saves a figure to the current directory."""
         rng = np.random.default_rng(0)
         for subdir in ("generated", "dataset"):
-            (np_array_parent / subdir).mkdir(parents=True, exist_ok=True)
-            np.save(np_array_parent / subdir / "integrated_fluxes_normalized.npy", rng.uniform(1, 10, 20))
-            np.save(np_array_parent / subdir / "histogram_data.npy", rng.normal(0, 0.05, size=(20, 4, 4)))
+            cache = paths.cache_dir(subdir, create=True)
+            np.save(cache / "integrated_fluxes_normalized.npy", rng.uniform(1, 10, 20))
+            np.save(cache / "histogram_data.npy", rng.normal(0, 0.05, size=(20, 4, 4)))
 
         monkeypatch.chdir(tmp_path)
 
@@ -118,13 +121,13 @@ class TestHistogramPlotterPlotHistograms:
 
         assert (tmp_path / "hist_cfg.png").exists()
 
-    def test_uses_plain_hist_filename_when_no_config_name(self, monkeypatch, tmp_path, np_array_parent):
+    def test_uses_plain_hist_filename_when_no_config_name(self, monkeypatch, tmp_path, workspace):
         """Test that the plot_histograms method uses 'hist.png' as the filename when no config_name is provided."""
         rng = np.random.default_rng(0)
         for subdir in ("generated", "dataset"):
-            (np_array_parent / subdir).mkdir(parents=True, exist_ok=True)
-            np.save(np_array_parent / subdir / "integrated_fluxes_normalized.npy", rng.uniform(1, 10, 20))
-            np.save(np_array_parent / subdir / "histogram_data.npy", rng.normal(0, 0.05, size=(20, 4, 4)))
+            cache = paths.cache_dir(subdir, create=True)
+            np.save(cache / "integrated_fluxes_normalized.npy", rng.uniform(1, 10, 20))
+            np.save(cache / "histogram_data.npy", rng.normal(0, 0.05, size=(20, 4, 4)))
 
         monkeypatch.chdir(tmp_path)
 
@@ -132,3 +135,37 @@ class TestHistogramPlotterPlotHistograms:
         plotter.plot_histograms()
 
         assert (tmp_path / "hist.png").exists()
+
+    def test_computes_missing_arrays_and_caches_them_in_new_cache_folders(self, monkeypatch, tmp_path, workspace):
+        """
+        Test that with nothing cached yet, the fluxes are read from each subdir's PyBDSF logs and the images from its
+        images folder, and both are cached in the subdir's cache folder, which is made if it does not exist yet.
+        """
+        rng = np.random.default_rng(0)
+        read_from = []
+
+        class FakeResults:
+            def __init__(self, results):
+                self.results = results
+
+        class FakeRecursiveFileAnalyzer:
+            """Stands in for RecursiveFileAnalyzer: returns fluxes for a PyBDSF log folder, else images."""
+            def __init__(self, path):
+                self.path = path
+                read_from.append(path)
+
+            def run_pipeline(self, **kwargs):
+                if self.path in {paths.pybdsf_dir(subdir, "logs") for subdir in ("generated", "dataset")}:
+                    return FakeResults(rng.uniform(1, 10, 20))
+                return FakeResults(rng.normal(0, 0.05, size=(20, 4, 4)))
+
+        monkeypatch.setattr(plot_histograms, "RecursiveFileAnalyzer", FakeRecursiveFileAnalyzer)
+        monkeypatch.chdir(tmp_path)
+
+        HistogramPlotter(generated_subdir="generated", dataset_subdir="dataset").plot_histograms()
+
+        for subdir in ("generated", "dataset"):
+            assert paths.pybdsf_dir(subdir, "logs") in read_from
+            assert paths.images_dir(subdir) in read_from
+            assert (paths.cache_dir(subdir) / "integrated_fluxes_normalized.npy").exists()
+            assert (paths.cache_dir(subdir) / "histogram_data.npy").exists()

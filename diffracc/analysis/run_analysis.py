@@ -1,6 +1,6 @@
 """
 This module provides a command-line interface for analyzing FITS files using the ImageAnalyzer class. It allows users to
-specify subdirectories and an optional input directory for FITS files. The analysis results, including Gaussian model
+specify runs and an optional folder holding their FITS files. The analysis results, including Gaussian model
 and residual images, are exported in the specified catalog format. The module also includes logging for tracking the
 analysis process.
 """
@@ -14,31 +14,29 @@ from ..utils.logger import get_logger
 logger = get_logger(__name__)
 
 
-def analyze(subdirs: list[str],
-            fits_input_dir: str | Path | None = None,
+def analyze(runs: list[str],
+            input_dir: str | Path | None = None,
             n_cpus: int | None = None,
             max_tasks_per_child: int | None = 50):
     """
-    A function to analyze fits files in the given subdirectories.
+    A function to analyze the fits files of the given runs.
 
     Parameters
     ----------
-    subdirs : list[str]
-        A list of subdirectories to analyze
-    fits_input_dir : str | Path | None, optional
-        The directory containing the FITS files to analyze, by default None
+    runs : list[str]
+        The runs to analyze, by name (or `paths.DR2`).
+    input_dir : str | Path | None, optional
+        A folder holding each run's FITS files in a folder named after the run. By default None, which analyzes each
+        run's images folder, `paths.images_dir(run)`.
     n_cpus : int | None, optional
         Number of worker processes. None resolves to the N_CPUS environment variable if set, else os.cpu_count().
     max_tasks_per_child : int | None, optional
         Recycle each worker after this many files to bound PyBDSF's per-image memory growth. None disables recycling
         (useful on 'spawn' platforms where each recycle re-imports bdsf). By default 50.
     """
-    if fits_input_dir is None:
-        fits_input_dir = paths.FITS_PARENT
-
-    for subdir in subdirs:
-        analyzer = ImageAnalyzer(subdir=subdir,
-                                 fits_input_dir=fits_input_dir,
+    for run in runs:
+        analyzer = ImageAnalyzer(run,
+                                 input_dir=None if input_dir is None else Path(input_dir) / run,
                                  export_images=['gaus_model', 'gaus_resid'],
                                  catalog_format='fits')
         analyzer.analyze_all_fits_in_input(n_cpus=n_cpus, max_tasks_per_child=max_tasks_per_child)
@@ -48,14 +46,15 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(prog='python run_analysis.py',
                                      description='A program to analyze fits files with PyBDSF')
     parser.add_argument("--input-dir",
-                        help="FITS input directory, default utils.paths.FITS_PARENT", type=str, default=None)
+                        help="Folder holding each run's FITS files in a folder named after the run. Default: each "
+                             "run's images folder, utils.paths.images_dir(run).", type=str, default=None)
     parser.add_argument("-j", "--n-cpus", type=int, default=None,
                         help="Number of worker processes. Default: $N_CPUS if set, else os.cpu_count().")
     parser.add_argument("--max-tasks-per-child", type=int, default=50,
                         help="Recycle each worker after N files to bound PyBDSF memory growth. Pass 0 to disable "
                              "recycling (useful on 'spawn' platforms where each recycle re-imports bdsf). Default: 50.")
     parser.add_argument("SUBDIRS",
-                        help="Any number of subdirectories, or 0 to use utils.paths.SUBDIRS", nargs='*')
+                        help="Any number of run names, or 0 to use utils.paths.SUBDIRS", nargs='*')
     args = parser.parse_args()
 
     # argparse can't express "0 means None"; translate here so --max-tasks-per-child 0 disables recycling.

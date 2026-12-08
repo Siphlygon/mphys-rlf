@@ -1,11 +1,14 @@
 """
 Unit tests for diffracc/las/angular_size_estimator.py.
 """
+import inspect
+
 import numpy as np
 import pytest
 from astropy.io import fits
 
 from diffracc.las.angular_size_estimator import AngularSizeEstimator
+from diffracc.utils import paths
 
 
 class TestEstimateAngularSizesCache:
@@ -117,3 +120,12 @@ class TestSelectAngularSize:
                                                          [1.0, 1.0, 1.0], [False, False, False], [False, False, False])
         np.testing.assert_array_equal(las, [55, 20, 40])
         np.testing.assert_array_equal(src, ["Flood-fill", "Catalogue", "Catalogue"])
+
+
+class TestDefaultRoot:
+    """Tests that AngularSizeEstimator reads DR2's PyBDSF catalogues by default."""
+
+    def test_root_dir_defaults_to_dr2_pybdsf_catalogues(self):
+        """Test that root_dir defaults to DR2's PyBDSF catalogue folder in paths.py."""
+        default = inspect.signature(AngularSizeEstimator).parameters["root_dir"].default
+        assert default == paths.pybdsf_dir(paths.DR2, "catalogs")

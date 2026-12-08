@@ -4,8 +4,8 @@ training and sampling.
 
 Example
 -------
-Fit the recommended asinh transform (sigma_data = 0.5) to the cleaned Hardcastle set and save ``flux_transform.json``
-next to it::
+Fit the recommended asinh transform (sigma_data = 0.5) to the cleaned Hardcastle set and save it as that dataset's flux
+transform, ``paths.dataset_flux_transform("clean_hardcastle_catalogue")``::
 
     python -m diffracc.dataset_prep.fit_flux_transform \
         --dataset datasets/clean_hardcastle_catalogue.h5 --kind asinh --sigma_data 0.5
@@ -20,6 +20,7 @@ import h5py
 import numpy as np
 
 from ..data import flux_transforms as ft
+from ..utils import paths
 from ..utils.logger import get_logger
 
 logger = get_logger("fit_flux_transform")
@@ -87,8 +88,8 @@ def fit_and_report(
     sample_images : int
         Number of images to subsample for fitting. If 0, use all images. Default is 4000.
     output : Path | None
-        Path to save the fitted flux transform JSON file. If ``None``, it will be saved next to the dataset. Default is
-        ``None``.
+        Path to save the fitted flux transform JSON file. If ``None``, it is saved as the dataset's flux transform,
+        ``paths.dataset_flux_transform(dataset_path.stem)``. Default is ``None``.
     seed : int
         Random seed for reproducibility. Default is 0.
     
@@ -156,7 +157,7 @@ def fit_and_report(
     if roundtrip_err > 1e-3 * (np.abs(finite).max() + 1e-30): 
         logger.warning("Round-trip error is larger than expected; check the transform / dtype.")
 
-    out_path = output if output is not None else dataset_path.parent / f"{dataset_path.stem}_flux_transform.json"
+    out_path = output if output is not None else paths.dataset_flux_transform(dataset_path.stem, create=True)
     saved = transform.save(out_path)
     logger.info(f"Saved transform to: {saved}")
     return transform
@@ -185,7 +186,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sample_images", type=int, default=4000,
                         help="Number of images to subsample for fitting. Default 4000. Use 0 for all.")
     parser.add_argument("--output", type=Path, default=None,
-                        help="Where to save flux_transform.json (file or directory). Default: next to the dataset.")
+                        help="Where to save flux_transform.json (file or directory). Default: the dataset's flux "
+                             "transform, paths.dataset_flux_transform(<dataset file name, without .h5>).")
     parser.add_argument("--seed", type=int, default=0, help="Random seed. Default 0.")
     return parser
 

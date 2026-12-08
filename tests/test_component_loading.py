@@ -1,11 +1,14 @@
 """
 Unit tests for diffracc/las/component_loading.py.
 """
+import inspect
+
 import numpy as np
 import pytest
 from astropy.io import fits
 
 from diffracc.las.component_loading import ComponentLoader
+from diffracc.utils import paths
 
 
 class TestFilterComponents:
@@ -71,3 +74,12 @@ class TestReadAndFilter:
         # matches TestFilterComponents' threshold arithmetic: top 3 of 4 components reach 0.95 of total flux.
         assert len(components) == 3
         assert components[0][0] == pytest.approx(10.0, rel=1e-5)
+
+
+class TestDefaultRoot:
+    """Tests that ComponentLoader reads DR2's PyBDSF catalogues by default."""
+
+    def test_root_dir_defaults_to_dr2_pybdsf_catalogues(self):
+        """Test that root_dir defaults to DR2's PyBDSF catalogue folder in paths.py."""
+        default = inspect.signature(ComponentLoader).parameters["root_dir"].default
+        assert default == paths.pybdsf_dir(paths.DR2, "catalogs")

@@ -181,11 +181,8 @@ class ImageAnalyzer:
     A class to analyze images of radio galaxies using PyBDSF, with LOFAR defaults
     """
     def __init__(self,
-                 subdir: str | PurePath,
-                 fits_input_dir: str | Path = paths.FITS_PARENT,
-                 log_dir: str | Path = paths.PYBDSF_LOG_PARENT,
-                 catalog_dir: str | Path = paths.PYBDSF_CATALOG_PARENT,
-                 img_dir: str | Path = paths.PYBDSF_EXPORT_IMAGE_PARENT,
+                 run: str,
+                 input_dir: str | Path | None = None,
                  write_catalog: bool = True,
                  export_images: list[str] | None = None,
                  log_level: int = LoggingLevels.INFO.value,
@@ -195,21 +192,14 @@ class ImageAnalyzer:
 
         Parameters
         ----------
-        subdir : str
-            The subdirectory appended to all root directories, to separate different use cases,
-            i.e. files are read from "[fits_input_dir]/[subdir]/\*\*.fits",
-            catalogs are written to "[catalog_dir]/[subdir]/\*\*.fits",
-            and images are written to "[img_dir]/[subdir]/[img_type]/\*\*.fits",
-            where "\*\*" implies the files are recursively searched for, allowing the data to be segmented into folder
-            bins
-        fits_input_dir : str | Path = utils.paths.FITS_PARENT
-            Root directory of all fits input files. Images are taken from "[fits_input_dir]/[subdir]/\*\*.fits",
-            where the postfix after subdir is used as the postfix for img_dir and catalog_dir
-        catalog_dir : str | Path = utils.paths.PYBDSF_ANALYSIS_PARENT
-            Root directory of all catalogs. Catalogs are written to "[catalog_dir]/[subdir]/\*\*.fits"
-        img_dir : str | Path = utils.paths.EXPORT_IMAGE_PARENT
-            Root directory of all images exported by PyBDSF. Images are written to
-            "[img_dir]/[subdir]/[img_type]/\*\*.fits"
+        run : str
+            The run whose images are analysed, or `paths.DR2`. PyBDSF's logs are written to
+            `paths.pybdsf_dir(run, "logs")`, its catalogs to `paths.pybdsf_dir(run, "catalogs")`, and each exported
+            image type to `paths.pybdsf_dir(run, img_type)`. Every output for an image is written at the path the image
+            has within the input folder (its 'postfix'), so images segmented into folder bins keep those bins.
+        input_dir : str | Path | None, optional
+            The folder of FITS images to analyse, searched recursively. By default None, which uses the run's images
+            folder, `paths.images_dir(run)`.
         write_catalog : bool = True
             Whether or not to write a catalog. If true, arguments can be passed to bdsf.write_catalog
             by prefixing them with 'catalog_' in kwargs. For example, the default args are "catalog_type='srl', 
@@ -217,14 +207,14 @@ class ImageAnalyzer:
             bdsf.write_catalog. Of note, the pybdsf argument 'catalog_type' is shortened here to simply 'type' 
             for the avoidance of writing the argument 'catalog_catalog_type'. If 'catalog_catalog_type' is passed 
             as an argument it will be ignored. If false, catalog_ args are ignored. Outfile cannot be specified - see
-            catalog_dir or subdir for output directory structure.
+            run for where catalogs are written.
         export_images : list[str]
             Types of pybdsf images to export. See pybdsf documentation for the types of images that can be exported.
             Arguments can be passed to bdsf.export_image by prefixing them with the image type in export_images followed
             by an underscore. For example, to write pybdsf's 'gaus_model' image, pass 'gaus_model' to export_images as
             a free string parameter, then to overwrite if the file exists with pybdsf's 'clobber' parameter, pass
-            "gaus_model_clobber=True" in to kwargs. Outfile cannot be specified - see subdir for output directory
-            structure
+            "gaus_model_clobber=True" in to kwargs. Outfile cannot be specified - see run for where images are
+            written.
         **kwargs : dict
             All arguments to pass to bdsf.export_catalog, bdsf.export_image, and bdsf.process_image. The method for
             formatting arguments to export_catalog and export_image are explained above in write_catalog and
@@ -236,20 +226,18 @@ class ImageAnalyzer:
         """
         self.logger = get_logger("ImageAnalyzer", log_level)
 
-        #Ensure all types are paths
-        self.log_dir = cast_to_path(log_dir)
-        self.catalog_dir = cast_to_path(catalog_dir)
-        self.img_dir = cast_to_path(img_dir)
-        self.fits_input_dir = cast_to_path(fits_input_dir)
-
-        # Ensure subdir is a PurePath, so it can join paths without worrying about OS-specific path separators
-        self.subdir = subdir if isinstance(subdir, PurePath) else PurePath(subdir)
+        # The folder of images to analyse, and the run's folder for each kind of PyBDSF output
+        self.run = run
+        self.input_dir = paths.images_dir(run) if input_dir is None else cast_to_path(input_dir)
+        self.log_dir = paths.pybdsf_dir(run, "logs")
+        self.catalog_dir = paths.pybdsf_dir(run, "catalogs")
 
         self.write_catalog = write_catalog
         export_images = export_images if export_images is not None else []
         self.export_images = export_images
+        self.export_img_dirs = {img_type: paths.pybdsf_dir(run, img_type) for img_type in export_images}
 
-        self.rfa = RecursiveFileAnalyzer(self.fits_input_dir / self.subdir, log_level)
+        self.rfa = RecursiveFileAnalyzer(self.input_dir, log_level)
 
         self.process_args = {}
         self.catalog_args = {}
@@ -310,34 +298,30 @@ class ImageAnalyzer:
 
     def get_postfix(self, path: Path) -> PurePath:
         """
-        Simple function to get the 'postfix' of a path relative to subdir.
-        
-        This function looks for the last occurrence of the last element of subdir.parts in path.parts, and returns all
-        of path.parts after its index, giving the relative path to the path from subdir, referred to here as the
-        'postfix'.
+        The path of a FITS image within the input folder, referred to here as its 'postfix'. Each output for the image
+        is written at this same path within its output folder.
 
         Parameters
         ----------
         path : Path
-            The path to get the postfix of.
+            The path of the FITS image, inside the input folder.
 
         Returns
         -------
         PurePath
-            The parts for the postfix as a `PurePath`.
+            The path of the image relative to the input folder.
 
         Raises
         ------
         ValueError
-            If `self.subdir.parts[-1]` is not present in `path.parts`.
+            If `path` is not inside the input folder.
         """
-        last_index_of_subdir = len(path.parts) - 1 - path.parts[::-1].index(self.subdir.parts[-1])
-        return PurePath(*path.parts[(last_index_of_subdir + 1):])
+        return PurePath(Path(path).relative_to(self.input_dir))
 
 
     def analyze_all_fits_in_input(self, n_cpus: int | None = None, max_tasks_per_child: int | None = 50):
         """
-        Recursively analyze all of "[fits_input_dir]/[subdir]/**.fits" with PyBDSF.
+        Recursively analyze every FITS file in the input folder with PyBDSF.
 
         Spawns `n_cpus` worker processes. If `n_cpus` is None it falls back to the N_CPUS environment variable and if
         that is unset to `os.cpu_count()` so a bare local run uses the whole machine. When distributed across an array
@@ -361,11 +345,10 @@ class ImageAnalyzer:
             env_n_cpus = os.environ.get("N_CPUS")
             n_cpus = int(env_n_cpus) if env_n_cpus else (os.cpu_count() or 1)
         self.logger.info("Using %i cpu" + ("s" if n_cpus != 1 else ""), n_cpus)
-        input_subdir = self.fits_input_dir / self.subdir
 
         # Sort first so every task partitions an identical, stable order (scandir order is not guaranteed consistent
         # across tasks), then interleave: each file's owning task is a fixed function of its rank
-        files = sorted(self.rfa.get_unwrapped_list(path=input_subdir, pattern=r'.*?\.fits$').paths)
+        files = sorted(self.rfa.get_unwrapped_list(path=self.input_dir, pattern=r'.*?\.fits$').paths)
         files = files[du.get_task_id() :: du.get_task_count()]
 
         # One process per CPU, each running PyBDSF single-threaded (ProcessArgs.ncores), so the pool is the sole source
@@ -405,17 +388,17 @@ class ImageAnalyzer:
         postfix = self.get_postfix(path)
         flag_postfix = PurePath(*(postfix.parts[:-1] + (postfix.parts[-1] + '.flag',)))
 
-        log_file = self.log_dir / self.subdir / f"{postfix}.pybdsf.log"
+        log_file = self.log_dir / f"{postfix}.pybdsf.log"
 
         write_catalog = self.write_catalog
         if write_catalog:
-            catalog_outfile_flag = self.catalog_dir / self.subdir / flag_postfix
+            catalog_outfile_flag = self.catalog_dir / flag_postfix
             if catalog_outfile_flag.exists():
                 write_catalog = False # Don't write catalog if it already exists
 
         export_images: list[str] = []
         for img_type in self.export_images:
-            image_outfile_flag = self.img_dir / self.subdir / img_type / flag_postfix
+            image_outfile_flag = self.export_img_dirs[img_type] / flag_postfix
             if not image_outfile_flag.exists():
                 export_images.append(img_type)
 
@@ -428,7 +411,7 @@ class ImageAnalyzer:
         failed_to_process = False
         # Pre-create the PyBDSF output (log) directory ourselves. PyBDSF's set_up_output_paths does a racy check with no
         # exist_ok. Creating it here with exist_ok=True is a solution, and once it exists PyBDSF skips its own makedirs.
-        outdir = self.log_dir / self.subdir / postfix.parent
+        outdir = self.log_dir / postfix.parent
         outdir.mkdir(parents=True, exist_ok=True)
         try:
             img: bdsf.image.Image = bdsf.process_image(
@@ -445,8 +428,8 @@ class ImageAnalyzer:
 
         # Write the output files
         for img_type in export_images:
-            image_outfile = self.img_dir / self.subdir / img_type / postfix
-            image_outfile_flag = self.img_dir / self.subdir / img_type / flag_postfix
+            image_outfile = self.export_img_dirs[img_type] / postfix
+            image_outfile_flag = self.export_img_dirs[img_type] / flag_postfix
             image_outfile.parent.mkdir(parents=True, exist_ok=True)
             if not failed_to_process:
                 img.export_image(outfile=str(image_outfile), **self.export_img_args[img_type])
@@ -454,8 +437,8 @@ class ImageAnalyzer:
 
         # Write the catalog if requested
         if write_catalog:
-            catalog_outfile = self.catalog_dir / self.subdir / postfix
-            catalog_outfile_flag = self.catalog_dir / self.subdir / flag_postfix
+            catalog_outfile = self.catalog_dir / postfix
+            catalog_outfile_flag = self.catalog_dir / flag_postfix
             catalog_outfile.parent.mkdir(parents=True, exist_ok=True)
             if not failed_to_process:
                 img.write_catalog(outfile=str(catalog_outfile), **self.catalog_args)
@@ -468,7 +451,7 @@ class ImageAnalyzer:
                            overwrite: bool = True,
                            **kwargs):
         """
-        Save a numpy 2d array to a fits file under "[fits_input_dir]/[subdir]/"
+        Save a numpy 2d array to a fits file in the input folder
 
         Parameters
         ----------
@@ -477,7 +460,7 @@ class ImageAnalyzer:
 
         postfix : str
             postfix for the fits file. Can either be the name of the fits file (e.g. "example.fits") or the name
-            and location under "[fits_input_dir]/[subdir]/" to store it in (e.g. "example_bin/example.fits")
+            and location within the input folder to store it in (e.g. "example_bin/example.fits")
 
         overwrite : bool = True
             Whether or not to overwrite the file if it already exists
@@ -500,16 +483,15 @@ class ImageAnalyzer:
         for key, value in kwargs.items():
             hdu.header[key] = value
         hdul = fits.HDUList([hdu])
-        outfile = self.fits_input_dir / self.subdir / postfix
+        outfile = self.input_dir / postfix
         outfile.parent.mkdir(parents=True, exist_ok=True)
         hdul.writeto(str(outfile), overwrite=overwrite)
 
 
     def analyze_image(self, image: np.ndarray, fscaled: float, postfix: str):
         """
-        Save a numpy 2d array to a fits file under "[fits_input_dir]/[subdir]/" and analyze it, storing
-        the output in "[catalog_dir]/[subdir]/[postfix]" or "[img_dir]/[subdir]/[img_type]/[postfix]" depending
-        on ImageAnalyzer parameters
+        Save a numpy 2d array to a fits file in the input folder and analyze it, writing each output at the same
+        postfix in the run's PyBDSF output folders (see the ImageAnalyzer parameters)
 
         Parameters
         ----------
@@ -521,7 +503,7 @@ class ImageAnalyzer:
 
         postfix : str
             postfix for the fits file. Can either be the name of the fits file (e.g. "example.fits") or the name
-            and location under "[fits_input_dir]/[subdir]/" to store it in (e.g. "example_bin/example.fits")
+            and location within the input folder to store it in (e.g. "example_bin/example.fits")
         """
         self.save_image_to_fits(image, postfix, FXSCLD=fscaled)
-        self.analyze_fits_at_path(self.fits_input_dir / self.subdir / postfix)
+        self.analyze_fits_at_path(self.input_dir / postfix)

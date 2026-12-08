@@ -11,25 +11,25 @@ from diffracc.utils.power_transform import PeakFluxPowerTransformer
 
 
 @pytest.fixture
-def fits_subdir(tmp_path, monkeypatch):
-    """Monkeypatch paths.FITS_PARENT to a temp root and return the (empty) subdir to fill with FITS files."""
-    fits_root = tmp_path / "fits_root"
-    monkeypatch.setattr(paths, "FITS_PARENT", fits_root)
-    subdir = fits_root / "generated"
-    subdir.mkdir(parents=True)
-    return subdir
+def fits_subdir(workspace):
+    """
+    Point every paths.py location at a temporary workspace (see the workspace fixture) and return the run 'generated's
+    (empty) images folder, to fill with FITS files.
+    """
+    return paths.images_dir("generated", create=True)
 
 
 @pytest.fixture
-def fitted_transformer(np_array_parent):
+def fitted_transformer(workspace):
     """
-    Fit a real PeakFluxPowerTransformer for 'generated' against known maxvals, so main()'s own (no-maxvals-
-    argument) construction of PeakFluxPowerTransformer('generated') finds a valid cached maxvals.npy on disk.
+    Write known maxvals to 'generated's maxvals.npy and fit a real PeakFluxPowerTransformer from that file, the same way
+    main()'s own (no-maxvals-argument) construction of PeakFluxPowerTransformer('generated') will. The transformer never
+    writes the file itself.
     """
-    (np_array_parent / "generated").mkdir(parents=True, exist_ok=True)
     rng = np.random.default_rng(0)
     maxvals = np.abs(rng.normal(5, 1, 30)) + 1.0
-    return PeakFluxPowerTransformer("generated", maxvals=maxvals)
+    np.save(paths.cache_dir("generated", create=True) / paths.MAXVALS, maxvals)
+    return PeakFluxPowerTransformer("generated")
 
 
 def _write_fits_file(subdir, name, pixel_max, fxscld):

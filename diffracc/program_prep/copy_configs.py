@@ -12,7 +12,7 @@ def copy_configs():
     for name in paths.MODEL_NAMES:
         sampling_config_path = paths.MODEL_PARENT / f"{name}" / f"config_{name}.json"
         if not sampling_config_path.exists():
-            shutil.copy(paths.CONFIG_PARENT / f"{name}.json", sampling_config_path)
+            shutil.copy(paths.MODEL_CONFIG_PARENT / f"{name}.json", sampling_config_path)
 
 
 if __name__ == '__main__':

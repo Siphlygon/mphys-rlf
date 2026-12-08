@@ -11,7 +11,7 @@ class TestCopyConfigs:
         config_parent.mkdir()
         model_parent = tmp_path / "model_results"
         model_parent.mkdir()
-        monkeypatch.setattr(cc.paths, "CONFIG_PARENT", config_parent)
+        monkeypatch.setattr(cc.paths, "MODEL_CONFIG_PARENT", config_parent)
         monkeypatch.setattr(cc.paths, "MODEL_PARENT", model_parent)
         monkeypatch.setattr(cc.paths, "MODEL_NAMES", model_names)
         return config_parent, model_parent
