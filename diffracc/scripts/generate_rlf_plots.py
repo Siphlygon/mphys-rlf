@@ -5,16 +5,14 @@ This script reads the Hardcastle catalogue, applies a flux cut, and generates RL
 2000 method and the 1/Vmax method. The resulting plots are saved as 'rlfs.png' and displayed to the user.
 """
 import argparse
-import configparser
 
-import astropy.cosmology
-import astropy.units as u
 import matplotlib.pyplot as plt
 import numpy as np
 
 from ..rlf.agn_selection import get_catalogue_info
 from ..rlf.rlf import RLF
 from ..rlf.rlf_constants import colors
+from ..settings.cosmology import CosmologySettings
 from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
 
@@ -31,22 +29,14 @@ def main(args):
     logger = get_logger("Generate RLF Plots", LoggingLevels.INFO.value)
     plt.rcParams['font.size'] = 18
 
-    # Read parameters from the config.ini file
-    config = configparser.ConfigParser()
-    config.read(paths.PROGRAM_CONFIG)
-    default_config = config['DEFAULT']
+    # The top-level cosmology, read without freezing, since this script keeps no record of its settings
+    cosmology = CosmologySettings.from_toml(paths.CONFIGS_PARENT / CosmologySettings.FILENAME)
 
-    # Cosmological Parameters
-    h = float(default_config['h']) # hubble constant = h * 100 km/s/Mpc
-    Tcmb0 = float(default_config['Tcmb0']) # temp of the CMB at z=0 in K
-    Om0 = float(default_config['Om0']) # matter density parameter at z=0
-    cosmo = astropy.cosmology.FlatLambdaCDM(h * 100 * u.km / u.s / u.Mpc, Tcmb0=Tcmb0 * u.K, Om0=Om0)
-
-    redshifts, fluxes, luminosities, resolved = get_catalogue_info(cosmo,
+    redshifts, fluxes, luminosities, resolved = get_catalogue_info(cosmology.to_astropy(),
                                                                    args.plot_rlagn_selection_contour)
 
-    rlf0 = RLF(fluxes, redshifts, luminosities, resolved, cosmo, bias=0)
-    rlf1 = RLF(fluxes, redshifts, luminosities, resolved, cosmo, bias=0, vmax_method=True)
+    rlf0 = RLF(fluxes, redshifts, luminosities, resolved, cosmology, bias=0)
+    rlf1 = RLF(fluxes, redshifts, luminosities, resolved, cosmology, bias=0, vmax_method=True)
     rlfs = [rlf0, rlf1]
 
     fig, axes = plt.subplots(ncols=2, figsize=(20, 10))

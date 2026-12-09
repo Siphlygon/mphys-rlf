@@ -3,5 +3,6 @@ Each pipeline stage's settings, read from its TOML file in paths.CONFIGS_PARENT 
 the rules every stage follows.
 """
 from .base import StageSettings
+from .cosmology import CosmologySettings
 
-__all__ = ["StageSettings"]
+__all__ = ["CosmologySettings", "StageSettings"]

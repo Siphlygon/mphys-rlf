@@ -1,16 +1,15 @@
 import argparse
-import configparser
 import time
 from pathlib import Path
 
-import astropy.units as u
+import astropy.cosmology
 import numpy as np
 import pandas as pd
-from astropy.cosmology import FlatLambdaCDM
 from astropy.io import fits
 from tqdm import tqdm
 
 from ..rlf.agn_selection import select_non_contaminants, select_rlagn
+from ..settings.cosmology import CosmologySettings
 from ..utils import data_utils as du
 from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
@@ -74,16 +73,6 @@ class CutoutPreprocessor:
         self.foreign_sigma_threshold = foreign_sigma_threshold
         self.drop_foreign_contaminated = drop_foreign_contaminated
         self.drop_cropped = drop_cropped
-
-        config = configparser.ConfigParser()
-        config.read(paths.PROGRAM_CONFIG)
-        config = config['DEFAULT']
-
-        # Cosmological Parameters
-        self.h = float(config['h']) # hubble constant = h * 100 km/s/Mpc
-        self.Tcmb0 = float(config['Tcmb0']) # temp of the CMB at z=0 in K
-        self.Om0 = float(config['Om0']) # matter density parameter at z=0
-        self.cosmo = FlatLambdaCDM(self.h * 100 * u.km / u.s / u.Mpc, Tcmb0=self.Tcmb0 * u.K, Om0=self.Om0)
 
     # --------- DATA LOADING ----------
     def _load_catalogue_from_fits(self,
@@ -348,7 +337,8 @@ class CutoutPreprocessor:
                         wise3_magerr: np.ndarray | float,
                         luminosities: np.ndarray | float,
                         redshifts: np.ndarray | float,
-                        tot_fluxes: np.ndarray | float) -> np.ndarray:
+                        tot_fluxes: np.ndarray | float,
+                        cosmo: astropy.cosmology.Cosmology) -> np.ndarray:
         """
         Apply the configured source selection, returning the boolean keep-mask written to the dataset's 'rlagn' column.
 
@@ -367,6 +357,8 @@ class CutoutPreprocessor:
             The redshifts of the sources.
         tot_fluxes : np.ndarray or float
             The total fluxes of the sources, in Jy.
+        cosmo : astropy.cosmology.Cosmology
+            The cosmology for the absolute-magnitude conversion.
 
         Returns
         -------
@@ -375,22 +367,23 @@ class CutoutPreprocessor:
         """
         if self.drop_contaminants_only:
             return select_non_contaminants(wise1_mag, wise2_mag, wise3_mag, wise3_magerr,
-                                           luminosities, redshifts, tot_fluxes, cosmo=self.cosmo)
+                                           luminosities, redshifts, tot_fluxes, cosmo=cosmo)
 
         # select_rlagn handles missing WISE/luminosity/redshift data itself, respecting self.exclusive
         return select_rlagn(wise1_mag, wise2_mag, wise3_mag, wise3_magerr,
                             luminosities, redshifts, tot_fluxes,
-                            cosmo=self.cosmo, exclusive=self.exclusive)[0]
+                            cosmo=cosmo, exclusive=self.exclusive)[0]
 
 
     # ---------- MAIN PROCESSING ----------
     def _compute_vectorised_flags(self,
                                   dataset: pd.DataFrame,
-                                  cat_info: fits.FITS_rec):
+                                  cat_info: fits.FITS_rec,
+                                  cosmo: astropy.cosmology.Cosmology):
         """
         Compute the flags for each image in the dataset and overwrite the dataset with the new flags. This will be used
         to filter the dataset in the next step.
-        
+
         This is similar processing to `compute_iterative_flags`, except it's vectorised, which is expected to be better
         performing on high-memory nodes. It may crash on low-memory nodes due to the large size of the dataset.
 
@@ -400,6 +393,8 @@ class CutoutPreprocessor:
             The dataset containing the pixel values and other information for each source.
         cat_info : fits.FITS_rec
             The catalogue information for each source.
+        cosmo : astropy.cosmology.Cosmology
+            The cosmology for the RLAGN selection.
         """
         assert dataset.shape[0] == len(cat_info), (
             "Dataset and catalogue information must have the same number of entries.")
@@ -447,7 +442,8 @@ class CutoutPreprocessor:
                                           wise_3_magerr,
                                           luminosities,
                                           redshifts,
-                                          total_fluxes)  # wants Jy
+                                          total_fluxes,  # wants Jy
+                                          cosmo)
         self.logger.info(f"RLAGN selection flags created in {time.time() - start_time} seconds")
 
         # write back results
@@ -458,11 +454,12 @@ class CutoutPreprocessor:
 
     def _compute_iterative_flags(self,
                                  dataset: pd.DataFrame,
-                                 cat_info: fits.FITS_rec):
+                                 cat_info: fits.FITS_rec,
+                                 cosmo: astropy.cosmology.Cosmology):
         """
         Computes the flags for each image in the dataset and overwrites the dataset with the new flags. This will be
         used to filter the dataset in the next step.
-        
+
         This is similar processing to compute_vectorised_flags, but is expected to be faster on low-memory nodes.
 
         Parameters
@@ -471,6 +468,8 @@ class CutoutPreprocessor:
             The dataset containing the pixel values and other information for each source.
         cat_info : fits.FITS_rec
             The catalogue information for each source.
+        cosmo : astropy.cosmology.Cosmology
+            The cosmology for the RLAGN selection.
         """
         size_list = []
         snr_list = []
@@ -497,7 +496,8 @@ class CutoutPreprocessor:
                                                    source['magerr_w3'],
                                                    source['L_144'],
                                                    source['z_best'],
-                                                   total_flux)[0])  # wants Jy
+                                                   total_flux,  # wants Jy
+                                                   cosmo)[0])
 
         # Put the flags into the dataset
         dataset.loc[valid_indices, 'size'] = size_list
@@ -554,6 +554,9 @@ class CutoutPreprocessor:
             None, which saves to `paths.DATASET_PATH_H5`. If set to "default", the dataset is named after the filtering
             criteria (e.g. "snr5_peak500_inclusive") and saved to `paths.dataset_h5(name)`, with its cuts summary at
             `paths.dataset_cuts(name)`.
+
+        The RLAGN selection's cosmology is frozen into the dataset file's folder on first use, so rebuilding a dataset
+        uses the cosmology it was built with (see `CosmologySettings`).
         """
         if output_file_path == "default":
             # The selection tag has to distinguish all three modes, or two runs differing only in selection would
@@ -577,16 +580,18 @@ class CutoutPreprocessor:
             output_file_path.parent.mkdir(parents=True, exist_ok=True)
             context_file_path = output_file_path.with_suffix('.txt')
 
+        cosmo = CosmologySettings.load(output_file_path.parent).to_astropy()
+
         # Load the initial dataset with pixel values
         dataset, cat_info, cat_columns = self._load_initial_dataset(catalogue_path)
 
         # Compute the flags for each image in the dataset
         if vectorised:
             self.logger.info("Using vectorised flag computation...")
-            self._compute_vectorised_flags(dataset, cat_info)
+            self._compute_vectorised_flags(dataset, cat_info, cosmo)
         else:
             self.logger.info("Using iterative flag computation...")
-            self._compute_iterative_flags(dataset, cat_info)
+            self._compute_iterative_flags(dataset, cat_info, cosmo)
 
         # Catalogue-based foreign-contamination and cropping flags (independent of the pixel flags above).
         self._compute_contamination_flags(dataset)

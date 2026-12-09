@@ -9,7 +9,6 @@ import configparser
 from pathlib import Path
 from typing import Callable
 
-import astropy.cosmology
 import astropy.stats
 import astropy.units as u
 import matplotlib.pyplot as plt
@@ -17,6 +16,7 @@ import numpy as np
 from scipy.optimize import curve_fit
 
 from ..completeness.completeness_io import read_completeness_fit
+from ..settings.cosmology import CosmologySettings
 from ..utils import functions as func
 from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
@@ -38,7 +38,7 @@ class RLF:
                  redshifts: np.ndarray,
                  luminosities: np.ndarray,
                  resolved: np.ndarray,
-                 cosmo : astropy.cosmology.FlatLambdaCDM,
+                 cosmology: CosmologySettings,
                  bias: float = 0,
                  vmax_method: bool = False,
                  use_shimwell: bool = True,
@@ -58,8 +58,8 @@ class RLF:
             The array of luminosities of the AGN
         resolved : np.ndarray
             The array indicating whether each AGN is resolved
-        cosmo : astropy.cosmology.FlatLambdaCDM
-            The cosmology object for distance calculations
+        cosmology : CosmologySettings
+            The cosmology for distance and volume calculations, and the spectral index for the k-correction
         bias : float, optional
             The bias factor for the RLF calculation, by default 0
         vmax_method : bool, optional
@@ -114,8 +114,6 @@ class RLF:
         self.n_mc_pts_pc = int(default_config['N_MC_PTS_PC'])
         # number of points to use in the monte-carlo integral for each source in the 1/Vmax calculation
         self.n_mc_pts_vmax = int(default_config['N_MC_PTS_VMAX'])
-        # spectral index alpha for the k-correction, with S ∝ ν^(-alpha); typically 0.7 for AGN
-        self.spectral_index = float(default_config['SPECTRAL_INDEX'])
         # maximum Z (redshift) to consider in RLF calculation
         self.z_max = float(default_config['Z_MAX'])
         # minimum Z (redshift) to consider in RLF calculation
@@ -126,7 +124,9 @@ class RLF:
         self.l_min = float(default_config['L_MIN'])
 
         # initialize cosmology so we can define interpolation grids
-        self.cosmo = cosmo
+        self.cosmo = cosmology.to_astropy()
+        # spectral index for the k-correction, with S ∝ ν^(-alpha)
+        self.spectral_index = cosmology.alpha
         self.v_min, self.v_max = self.cosmo.comoving_volume([self.z_min, self.z_max]).to(u.Mpc**3).value
         self.logger.debug(f"volume range: {self.v_min}-{self.v_max}")
         self.redshift_grid = np.geomspace(self.z_min, self.z_max, self.n_interp_pts)
