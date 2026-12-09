@@ -114,7 +114,7 @@ class RLF:
         self.n_mc_pts_pc = int(default_config['N_MC_PTS_PC'])
         # number of points to use in the monte-carlo integral for each source in the 1/Vmax calculation
         self.n_mc_pts_vmax = int(default_config['N_MC_PTS_VMAX'])
-        # spectral index to use for the k-correction, typically -0.7 for AGN
+        # spectral index alpha for the k-correction, with S ∝ ν^(-alpha); typically 0.7 for AGN
         self.spectral_index = float(default_config['SPECTRAL_INDEX'])
         # maximum Z (redshift) to consider in RLF calculation
         self.z_max = float(default_config['Z_MAX'])
