@@ -2,14 +2,13 @@
 Unit tests for diffracc/scripts/generate_rlf_plots.py.
 
 main()'s heavy dependencies (get_catalogue_info, RLF) are monkeypatched out with fakes below - this tests main()'s
-own orchestration logic (config reading, argument wiring, RLF construction, calculate_rlf/plot_rlf calls, figure
+own orchestration logic (cosmology reading, argument wiring, RLF construction, calculate_rlf/plot_rlf calls, figure
 saving), not RLF's actual Monte Carlo numerics, which are already covered by tests/test_rlf.py.
 """
 import numpy as np
 import pytest
 
 from diffracc.scripts import generate_rlf_plots as gp
-from diffracc.utils import paths
 
 
 class TestBuildArgParser:
@@ -33,13 +32,13 @@ class _FakeRLF:
     """A fake RLF class to simulate the behavior of the real RLF class for testing purposes."""
     instances = []
 
-    def __init__(self, fluxes, redshifts, luminosities, resolved, cosmo,
+    def __init__(self, fluxes, redshifts, luminosities, resolved, cosmology,
                 bias=0, vmax_method=False):
         self.fluxes = fluxes
         self.redshifts = redshifts
         self.luminosities = luminosities
         self.resolved = resolved
-        self.cosmo = cosmo
+        self.cosmology = cosmology
         self.bias = bias
         self.vmax_method = vmax_method
         self.calculate_rlf_calls = []
@@ -64,15 +63,7 @@ def _clear_fake_rlf_instances():
 
 
 @pytest.fixture
-def cosmology_config_path(tmp_path):
-    """Fixture to create a temporary config.ini file with cosmological parameters for testing."""
-    config_path = tmp_path / "config.ini"
-    config_path.write_text("[DEFAULT]\nh = 0.70\nTcmb0 = 2.725\nOm0 = 0.3\n", encoding="utf-8")
-    return config_path
-
-
-@pytest.fixture
-def patched_main_deps(monkeypatch, tmp_path, cosmology_config_path):
+def patched_main_deps(monkeypatch, tmp_path, cosmology_toml):
     """Fixture to patch dependencies of main() for testing."""
     n = 5
     rng = np.random.default_rng(0)
@@ -85,7 +76,6 @@ def patched_main_deps(monkeypatch, tmp_path, cosmology_config_path):
     monkeypatch.setattr(gp, "get_catalogue_info",
                         lambda cosmo, plot_rlagn_selection_contour=False: catalogue_info)
     monkeypatch.setattr(gp, "RLF", _FakeRLF)
-    monkeypatch.setattr(paths, "PROGRAM_CONFIG", cosmology_config_path)
     monkeypatch.chdir(tmp_path)
     return catalogue_info
 
@@ -107,6 +97,20 @@ class TestMain:
                             (calls.append(plot_rlagn_selection_contour) or patched_main_deps))
         gp.main(self._args(plot_rlagn_selection_contour=True))
         assert calls == [True]
+
+    def test_rlfs_and_selection_use_the_top_level_cosmology(self, patched_main_deps, monkeypatch, cosmology_settings,
+                                                             flat_lcdm_cosmo):
+        """
+        Test that main() gives both RLF instances the top-level cosmology settings, and get_catalogue_info their
+        astropy cosmology.
+        """
+        selection_cosmologies = []
+        monkeypatch.setattr(gp, "get_catalogue_info",
+                            lambda cosmo, plot_rlagn_selection_contour=False:
+                            (selection_cosmologies.append(cosmo) or patched_main_deps))
+        gp.main(self._args())
+        assert selection_cosmologies == [flat_lcdm_cosmo]
+        assert [rlf.cosmology for rlf in _FakeRLF.instances] == [cosmology_settings, cosmology_settings]
 
     def test_constructs_two_rlf_instances_with_zero_bias(self, patched_main_deps):
         """Test that main() constructs two RLF instances, both with bias=0."""

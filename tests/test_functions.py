@@ -109,12 +109,13 @@ class TestWiseFluxConversion:
 class TestKCorrFactor:
     """
     Tests for the k_corr_factor function, which computes the k-correction factor for a given redshift and spectral
-    index. Requires a flat LambdaCDM cosmology, which is provided by the flat_lcdm_cosmo fixture.
+    index alpha, with S ∝ ν^(-alpha).
     """
 
-    def test_zero_redshift_is_no_correction(self):
+    @pytest.mark.parametrize("alpha", [0.0, 0.7, 1.5])
+    def test_zero_redshift_is_no_correction(self, alpha):
         """Test that a source at z=0 has a k-correction factor of 1.0, regardless of spectral index."""
-        assert func.k_corr_factor(np.array([0.0]))[0] == pytest.approx(1.0)
+        assert func.k_corr_factor(np.array([0.0]), spectral_index=alpha)[0] == pytest.approx(1.0)
 
     def test_luminosity_space_matches_formula(self):
         """
@@ -122,9 +123,17 @@ class TestKCorrFactor:
         values.
         """
         z = np.array([0.0, 0.5, 1.0])
-        alpha = -0.7
+        alpha = 0.7
         expected = (1 + z) ** (1 - alpha)
         np.testing.assert_allclose(func.k_corr_factor(z, spectral_index=alpha), expected)
+
+    def test_synchrotron_spectrum_follows_the_lofar_convention(self):
+        """
+        Test that a synchrotron spectrum, alpha = 0.7, gives L = 4 pi d_L^2 S (1 + z)^(-0.3), the k-correction behind
+        the LoTSS DR2 catalogue's L_144. A spectral index of the opposite sign would give (1 + z)^(-1.7).
+        """
+        z = np.array([0.1, 1.0, 1.2])
+        np.testing.assert_allclose(1 / func.k_corr_factor(z, spectral_index=0.7), (1 + z) ** -0.3)
 
     def test_mag_space_matches_minus_2_5_log10_of_luminosity_space(self):
         """
@@ -132,8 +141,8 @@ class TestKCorrFactor:
         values.
         """
         z = np.array([0.1, 0.5, 2.0])
-        lum_space = func.k_corr_factor(z, mag_space=False)
-        mag_space = func.k_corr_factor(z, mag_space=True)
+        lum_space = func.k_corr_factor(z, spectral_index=0.7, mag_space=False)
+        mag_space = func.k_corr_factor(z, spectral_index=0.7, mag_space=True)
         np.testing.assert_allclose(mag_space, -2.5 * np.log10(lum_space))
 
 

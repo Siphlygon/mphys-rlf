@@ -13,6 +13,7 @@ from astropy import units as u
 
 from diffracc.rlf.rlf import RLF
 from diffracc.rlf.rlf_constants import shimwell_data
+from diffracc.settings.cosmology import CosmologySettings
 from diffracc.utils import functions as func
 from diffracc.utils import paths
 
@@ -124,6 +125,25 @@ class TestInterpolation:
             expected_dl = rlf.cosmo.luminosity_distance(z).to(u.m).value
             interpolated_dl = np.interp(z, rlf.redshift_grid, rlf.lum_dist_grid)
             assert interpolated_dl == pytest.approx(expected_dl)
+
+
+class TestPreprocessSources:
+    """Tests the luminosities the RLF derives from its sources' fluxes and redshifts."""
+
+    def test_synchrotron_luminosities_follow_the_lofar_k_correction(self, rlf_factory):
+        """
+        Test that, with the synchrotron spectral index alpha = 0.7 (S ∝ ν^(-alpha)), the luminosities are
+        L = 4 pi d_L^2 S (1 + z)^(-0.3), the k-correction behind the LoTSS DR2 catalogue's L_144.
+        """
+        cosmology = CosmologySettings(h=0.70, Tcmb0=0.0, Om0=0.3, alpha=0.7)
+        fluxes = np.array([1e-3, 1e-2, 1e-1])  # Jy
+        redshifts = np.array([0.1, 0.5, 1.0])
+        rlf = rlf_factory(fluxes, redshifts, np.zeros_like(fluxes), np.ones(3, dtype=bool), cosmology=cosmology)
+
+        _, luminosities, _ = rlf._preprocess_sources()
+
+        d_l = cosmology.to_astropy().luminosity_distance(redshifts).to(u.m).value
+        np.testing.assert_allclose(luminosities, 4 * np.pi * d_l**2 * fluxes * 1e-26 * (1 + redshifts) ** -0.3)
 
 
 class TestCalculateRlfBinning:

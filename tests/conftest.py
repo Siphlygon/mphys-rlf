@@ -6,11 +6,13 @@ the real program config, paths.PROGRAM_CONFIG (which is tuned for full-scale run
 make unit tests slow), these fixtures write small temp files and monkeypatch diffracc.utils.paths so the code under test
 believes it's reading the real thing.
 """
+import dataclasses
+
 import astropy.cosmology
-import astropy.units as u
 import matplotlib
 import numpy as np
 import pytest
+import tomli_w
 
 # Force a non-interactive backend before any test creates a figure. matplotlib's default backend resolution picks
 # TkAgg whenever tkinter is importable, without verifying its Tcl/Tk data files actually work - on a broken Tcl/Tk
@@ -18,6 +20,7 @@ import pytest
 # moment a figure is actually created, rather than falling back gracefully.
 matplotlib.use("Agg")
 
+from diffracc.settings.cosmology import CosmologySettings
 from diffracc.utils import paths
 
 
@@ -51,9 +54,27 @@ def _reset_numpy_error_state():
 
 
 @pytest.fixture
-def flat_lcdm_cosmo() -> astropy.cosmology.FlatLambdaCDM:
-    """A small, fixed FlatLambdaCDM cosmology (matches the program config's h/Tcmb0/Om0) for reuse across tests."""
-    return astropy.cosmology.FlatLambdaCDM(H0=70 * u.km / u.s / u.Mpc, Tcmb0=2.725 * u.K, Om0=0.3)
+def cosmology_settings() -> CosmologySettings:
+    """
+    A fixed cosmology for reuse across tests. Its non-zero Tcmb0 adds a radiation term, so astropy takes its numerically
+    integrated distance path (see test_agn_selection).
+    """
+    return CosmologySettings(h=0.70, Tcmb0=2.725, Om0=0.3, alpha=0.7)
+
+
+@pytest.fixture
+def flat_lcdm_cosmo(cosmology_settings) -> astropy.cosmology.FlatLambdaCDM:
+    """The test cosmology as an astropy object."""
+    return cosmology_settings.to_astropy()
+
+
+@pytest.fixture
+def cosmology_toml(workspace, cosmology_settings):
+    """Write the test cosmology as the temporary repo's top-level cosmology.toml, and return its path."""
+    path = paths.CONFIGS_PARENT / CosmologySettings.FILENAME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(dataclasses.asdict(cosmology_settings)), encoding="utf-8")
+    return path
 
 
 @pytest.fixture
@@ -70,7 +91,6 @@ def rlf_config_path(tmp_path):
         "N_INTERP_PTS = 1000\n"
         "N_MC_PTS_PC = 20000\n"
         "N_MC_PTS_VMAX = 2000\n"
-        "SPECTRAL_INDEX = -0.7\n"
         "Z_MIN = 0.01\n"
         "Z_MAX = 1.0\n"
         "L_MIN = 21\n"
@@ -106,7 +126,7 @@ def completeness_args_path(tmp_path):
 
 
 @pytest.fixture
-def rlf_factory(monkeypatch, rlf_config_path, completeness_args_path, flat_lcdm_cosmo):
+def rlf_factory(monkeypatch, rlf_config_path, completeness_args_path, cosmology_settings):
     """
     Returns a factory function that builds an RLF instance against the temp config/completeness fixtures, so tests
     only need to supply the source arrays (and any RLF.__init__ kwarg overrides) that matter for what they're
@@ -122,7 +142,7 @@ def rlf_factory(monkeypatch, rlf_config_path, completeness_args_path, flat_lcdm_
                  resolved: np.ndarray,
                  **kwargs) -> RLF:
         kwargs.setdefault("completeness_path", completeness_args_path)
-        kwargs.setdefault("cosmo", flat_lcdm_cosmo)
+        kwargs.setdefault("cosmology", cosmology_settings)
         return RLF(fluxes, redshifts, luminosities, resolved, **kwargs)
 
     return _make_rlf
@@ -213,25 +233,9 @@ def completeness_estimator_factory(monkeypatch, completeness_config_path, fake_r
 
 
 @pytest.fixture
-def cutout_preprocessor_config_path(tmp_path):
-    """Write a minimal config.ini [DEFAULT] section with only the cosmology keys CutoutPreprocessor.__init__ reads."""
-    config_path = tmp_path / "cutout_preprocessor_config.ini"
-    config_path.write_text(
-        "[DEFAULT]\n"
-        "h = 0.70\n"
-        "Tcmb0 = 2.275\n"
-        "Om0 = 0.3\n",
-        encoding="utf-8",
-    )
-    return config_path
-
-
-@pytest.fixture
-def cutout_preprocessor_factory(monkeypatch, cutout_preprocessor_config_path):
-    """Returns a factory function that builds a CutoutPreprocessor against the temp cosmology-only config."""
+def cutout_preprocessor_factory():
+    """Returns a factory function that builds a CutoutPreprocessor with the given cuts."""
     from diffracc.data.apply_preprocessing import CutoutPreprocessor
-
-    monkeypatch.setattr(paths, "PROGRAM_CONFIG", cutout_preprocessor_config_path)
 
     def _make(**kwargs) -> CutoutPreprocessor:
         return CutoutPreprocessor(**kwargs)
