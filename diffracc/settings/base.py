@@ -1,18 +1,20 @@
 """
-The base class for a pipeline stage's settings, read from the stage's TOML file in ``paths.CONFIGS_PARENT``.
+The base classes for a pipeline stage's settings, read from the stage's TOML file in ``paths.CONFIGS_PARENT``.
 
-Each stage (e.g. cosmology, sampling, completeness) has one TOML file of settings and one frozen dataclass that holds
-them, subclassing ``StageSettings``. All reading, checking and freezing goes through this module, so every stage handles
-its settings the same way.
+Each stage (e.g. cosmology, pybdsf, completeness) has one TOML file and one frozen dataclass that holds its settings. All
+reading and freezing goes through this module, so every stage handles its files the same way.
 
-The rules the base class enforces:
-* Every field must be specified in the TOML; there are no defaults.
-* Unknown keys raise errors. ``[sections]`` may group keys for the reader, but keys are read as if the file were flat:
-  which section a key sits in does not matter, and each key may appear only once.
-* Values are checked against each field's type: float, int, bool, str, a tuple of these, or a ``Literal`` of allowed
-  values. TOML arrays become tuples, and integers are accepted for float fields.
+``FrozenSettings`` handles the files, whatever a stage's settings are:
+* ``[sections]`` may group keys for the reader, but keys are read as if the file were flat: which section a key sits in
+  does not matter, and each key may appear only once.
 * Settings are frozen on first use into a separate, "local" file in the stage's folder. Reading from there is the
   priority; otherwise, the top-level file is read and frozen into the local file.
+
+``StageSettings`` adds the rules for a stage whose settings are a fixed set of fields:
+* Every field must be specified in the TOML; there are no defaults.
+* Unknown keys raise errors.
+* Values are checked against each field's type: float, int, bool, str, a tuple of these, or a ``Literal`` of allowed
+  values. TOML arrays become tuples, and integers are accepted for float fields.
 
 A subclass adds its own checks by overriding ``validate``. That runs after the type checks every time a settings object
 is made, so an invalid settings object can never exist.
@@ -38,6 +40,9 @@ from ..utils import paths
 from ..utils.logger import get_logger
 
 logger = get_logger("diffracc.settings.base")
+
+# The table of a frozen copy that records what its settings were frozen with (see FrozenSettings._record)
+_RECORD_TABLE = "frozen_with"
 
 
 def _check(name: str, value: Any, annotation: Any) -> Any:
@@ -176,7 +181,7 @@ def _write_toml(path: Path, raw: Mapping[str, Any], header: str) -> None:
     The file is written to a temporary file first and then renamed into place, so another process reading it (e.g.
     another job of the same SLURM array) never sees a half-written file.
     """
-    text = "".join(f"# {line}\n" for line in header.splitlines()) + "\n" + tomli_w.dumps(dict(raw))
+    text = "".join(f"# {line}".rstrip() + "\n" for line in header.splitlines()) + "\n" + tomli_w.dumps(dict(raw))
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
@@ -186,6 +191,26 @@ def _write_toml(path: Path, raw: Mapping[str, Any], header: str) -> None:
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
+
+
+def _warn_on_record(stored: Mapping[str, Any], current: Mapping[str, Any], frozen: Path) -> None:
+    """
+    Log a warning naming what a frozen copy was frozen with that differs from what is in use now, if anything does.
+
+    Parameters
+    ----------
+    stored : Mapping[str, Any]
+        The frozen copy's record, from its [frozen_with] table.
+    current : Mapping[str, Any]
+        The record a copy frozen now would carry.
+    frozen : Path
+        The frozen copy's path.
+    """
+    changed = sorted(key for key in stored.keys() | current.keys() if stored.get(key) != current.get(key))
+    if changed:
+        listed = "; ".join(f"{key} {stored.get(key, 'not recorded')} then, {current.get(key, 'none')} now"
+                           for key in changed)
+        logger.warning(f"{frozen} was frozen with different software: {listed}")
 
 
 def _log_drift(frozen_flat: Mapping[str, Any], frozen: Path, top_level: Path) -> None:
@@ -217,13 +242,140 @@ def _log_drift(frozen_flat: Mapping[str, Any], frozen: Path, top_level: Path) ->
         logger.info(f"Using frozen {frozen}; it differs from {top_level} in: {', '.join(changed)}")
 
 
-class StageSettings:
+class FrozenSettings:
     """
-    Base class for a stage's settings. Subclass it as a ``@dataclass(frozen=True)``, set ``FILENAME``, and declare one
-    field per TOML key.
+    Base class for a stage's settings, handling its files: reading them, and freezing the top-level file into the
+    stage's folder. Subclass it as a ``@dataclass(frozen=True)``, set ``FILENAME``, and define ``_from_raw``, which
+    decides what a valid file is. ``StageSettings`` defines it for a stage whose settings are a fixed set of fields.
     """
     # The TOML file name, both in paths.CONFIGS_PARENT and in the stage folder it is frozen into
     FILENAME: ClassVar[str]
+
+    @classmethod
+    def _from_raw(cls, raw: Mapping[str, Any], source: Path) -> Self:
+        """
+        Check a TOML file's contents and build the settings from them.
+
+        Parameters
+        ----------
+        raw : Mapping[str, Any]
+            The TOML contents.
+        source : Path
+            Where the contents came from, named in error messages.
+
+        Returns
+        -------
+        Self
+            The checked settings.
+        """
+        raise NotImplementedError(f"{cls.__name__} must define _from_raw")
+
+    @classmethod
+    def _record(cls) -> dict[str, Any]:
+        """
+        What the settings are frozen with beyond the file itself, such as the version of a library that fills in what
+        the file leaves out. It is written into the frozen copy's [frozen_with] table, and a frozen copy whose record
+        differs from this one is still used, with a warning. The base records nothing.
+        """
+        return {}
+
+    @classmethod
+    def _header(cls) -> str:
+        """Text added to the frozen copy's header, after the lines every frozen copy has. The base adds none."""
+        return ""
+
+    @classmethod
+    def from_toml(cls, path: str | Path) -> Self:
+        """
+        Read and check settings from a TOML file. A frozen copy's [frozen_with] table is checked against what is in
+        use now, and is not part of the settings.
+
+        Parameters
+        ----------
+        path : str | Path
+            The TOML file.
+
+        Returns
+        -------
+        Self
+            The checked settings.
+        """
+        path = Path(path)
+        raw = _read_toml(path)
+        record = raw.pop(_RECORD_TABLE, None)
+        if record is not None:
+            _warn_on_record(record, cls._record(), path)
+        return cls._from_raw(raw, path)
+
+    @classmethod
+    def load(cls, stage_dir: str | Path, overrides: Mapping[str, Any] | None = None) -> Self:
+        """
+        The settings a stage should use, frozen into its folder on first use.
+
+        If ``stage_dir/<FILENAME>`` exists, it is used as it is. Otherwise the top-level file is read, any overrides are
+        applied, and the result is checked and written to ``stage_dir/<FILENAME>`` before being returned. To apply a
+        changed top-level file to a stage that is already frozen, delete its frozen copy.
+
+        Parameters
+        ----------
+        stage_dir : str | Path
+            The folder the stage writes its outputs to, which holds the frozen copy. Made if needed.
+        overrides : Mapping[str, Any] | None, optional
+            Values replacing the top-level file's, recorded in the frozen copy, by default None. Only allowed when
+            freezing, so the frozen copy always records exactly what was used.
+
+        Returns
+        -------
+        Self
+            The settings to use.
+
+        Raises
+        ------
+        ValueError
+            If overrides are given for a stage that is already frozen, or the top-level file has a [frozen_with] table.
+        FileNotFoundError
+            If there is neither a frozen copy nor a top-level file.
+        """
+        frozen = Path(stage_dir) / cls.FILENAME
+        top_level = paths.CONFIGS_PARENT / cls.FILENAME
+
+        if frozen.exists():
+            if overrides:
+                raise ValueError(f"{frozen} is already frozen, so overrides would not be recorded in it. Delete it to "
+                                 f"freeze again with these overrides: {', '.join(sorted(overrides))}.")
+            raw = _read_toml(frozen)
+            _warn_on_record(raw.pop(_RECORD_TABLE, {}), cls._record(), frozen)
+            settings = cls._from_raw(raw, frozen)
+            _log_drift(_flatten(raw, frozen), frozen, top_level)
+            return settings
+
+        raw = _read_toml(top_level)
+        if _RECORD_TABLE in raw:
+            raise ValueError(f"{top_level}: [{_RECORD_TABLE}] is written into a frozen copy when it is frozen, and is "
+                             "not a setting")
+        raw = _apply_overrides(raw, overrides or {})
+        settings = cls._from_raw(raw, top_level)
+
+        # Name a top-level file in the repo by its repo path, so records copied between machines carry no machine paths
+        in_repo = top_level.is_relative_to(paths.BASE_PARENT)
+        shown = top_level.relative_to(paths.BASE_PARENT).as_posix() if in_repo else str(top_level)
+        header = (f"Frozen copy of {cls.FILENAME}: what this stage used, and what it uses if run again.\n"
+                  f"Edit {shown} to change future work; delete this file to apply it here.")
+        if overrides:
+            header += f"\nOverridden when frozen: {', '.join(sorted(overrides))}"
+        if cls._header():
+            header += f"\n\n{cls._header()}"
+        record = cls._record()
+        _write_toml(frozen, {**raw, _RECORD_TABLE: record} if record else raw, header)
+        logger.info(f"Froze {cls.FILENAME} into {frozen.parent}")
+        return settings
+
+
+class StageSettings(FrozenSettings):
+    """
+    Base class for a stage whose settings are a fixed set of fields. Subclass it as a ``@dataclass(frozen=True)``, set
+    ``FILENAME``, and declare one field per TOML key.
+    """
 
     def __post_init__(self) -> None:
         hints = get_type_hints(type(self))
@@ -275,76 +427,3 @@ class StageSettings:
             return cls(**flat)
         except (ValueError, TypeError) as exc:
             raise type(exc)(f"{source}: {exc}") from exc
-
-    @classmethod
-    def from_toml(cls, path: str | Path) -> Self:
-        """
-        Read and check settings from a TOML file.
-
-        Parameters
-        ----------
-        path : str | Path
-            The TOML file.
-
-        Returns
-        -------
-        Self
-            The checked settings.
-        """
-        path = Path(path)
-        return cls._from_raw(_read_toml(path), path)
-
-    @classmethod
-    def load(cls, stage_dir: str | Path, overrides: Mapping[str, Any] | None = None) -> Self:
-        """
-        The settings a stage should use, frozen into its folder on first use.
-
-        If ``stage_dir/<FILENAME>`` exists, it is used as it is. Otherwise the top-level file is read, any overrides are
-        applied, and the result is checked and written to ``stage_dir/<FILENAME>`` before being returned. To apply a
-        changed top-level file to a stage that is already frozen, delete its frozen copy.
-
-        Parameters
-        ----------
-        stage_dir : str | Path
-            The folder the stage writes its outputs to, which holds the frozen copy. Made if needed.
-        overrides : Mapping[str, Any] | None, optional
-            Values replacing the top-level file's, recorded in the frozen copy, by default None. Only allowed when
-            freezing, so the frozen copy always records exactly what was used.
-
-        Returns
-        -------
-        Self
-            The settings to use.
-
-        Raises
-        ------
-        ValueError
-            If overrides are given for a stage that is already frozen.
-        FileNotFoundError
-            If there is neither a frozen copy nor a top-level file.
-        """
-        frozen = Path(stage_dir) / cls.FILENAME
-        top_level = paths.CONFIGS_PARENT / cls.FILENAME
-
-        if frozen.exists():
-            if overrides:
-                raise ValueError(f"{frozen} is already frozen, so overrides would not be recorded in it. Delete it to "
-                                 f"freeze again with these overrides: {', '.join(sorted(overrides))}.")
-            raw = _read_toml(frozen)
-            settings = cls._from_raw(raw, frozen)
-            _log_drift(_flatten(raw, frozen), frozen, top_level)
-            return settings
-
-        raw = _apply_overrides(_read_toml(top_level), overrides or {})
-        settings = cls._from_raw(raw, top_level)
-
-        # Name a top-level file in the repo by its repo path, so records copied between machines carry no machine paths
-        in_repo = top_level.is_relative_to(paths.BASE_PARENT)
-        shown = top_level.relative_to(paths.BASE_PARENT).as_posix() if in_repo else str(top_level)
-        header = (f"Frozen copy of {cls.FILENAME}: what this stage used, and what it uses if run again.\n"
-                  f"Edit {shown} to change future work; delete this file to apply it here.")
-        if overrides:
-            header += f"\nOverridden when frozen: {', '.join(sorted(overrides))}"
-        _write_toml(frozen, raw, header)
-        logger.info(f"Froze {cls.FILENAME} into {frozen.parent}")
-        return settings
