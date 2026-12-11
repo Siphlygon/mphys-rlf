@@ -245,11 +245,11 @@ def _log_drift(frozen_flat: Mapping[str, Any], frozen: Path, top_level: Path) ->
 class FrozenSettings:
     """
     Base class for a stage's settings, handling its files: reading them, and freezing the top-level file into the
-    stage's folder. Subclass it as a ``@dataclass(frozen=True)``, set ``FILENAME``, and define ``_from_raw``, which
+    stage's folder. Subclass it as a ``@dataclass(frozen=True)``, set ``TOP_LEVEL``, and define ``_from_raw``, which
     decides what a valid file is. ``StageSettings`` defines it for a stage whose settings are a fixed set of fields.
     """
-    # The TOML file name, both in paths.CONFIGS_PARENT and in the stage folder it is frozen into
-    FILENAME: ClassVar[str]
+    # The top-level settings file, as paths.py names it. Its frozen copy in a stage folder has the same file name.
+    TOP_LEVEL: ClassVar[Path]
 
     @classmethod
     def _from_raw(cls, raw: Mapping[str, Any], source: Path) -> Self:
@@ -312,9 +312,10 @@ class FrozenSettings:
         """
         The settings a stage should use, frozen into its folder on first use.
 
-        If ``stage_dir/<FILENAME>`` exists, it is used as it is. Otherwise the top-level file is read, any overrides are
-        applied, and the result is checked and written to ``stage_dir/<FILENAME>`` before being returned. To apply a
-        changed top-level file to a stage that is already frozen, delete its frozen copy.
+        If the frozen copy, ``stage_dir`` / the top-level file's name, exists, it is used as it is. Otherwise the
+        top-level file is read, any overrides are applied, and the result is checked and written to the frozen copy
+        before being returned. To apply a changed top-level file to a stage that is already frozen, delete its frozen
+        copy.
 
         Parameters
         ----------
@@ -336,8 +337,8 @@ class FrozenSettings:
         FileNotFoundError
             If there is neither a frozen copy nor a top-level file.
         """
-        frozen = Path(stage_dir) / cls.FILENAME
-        top_level = paths.CONFIGS_PARENT / cls.FILENAME
+        top_level = cls.TOP_LEVEL
+        frozen = Path(stage_dir) / top_level.name
 
         if frozen.exists():
             if overrides:
@@ -359,7 +360,7 @@ class FrozenSettings:
         # Name a top-level file in the repo by its repo path, so records copied between machines carry no machine paths
         in_repo = top_level.is_relative_to(paths.BASE_PARENT)
         shown = top_level.relative_to(paths.BASE_PARENT).as_posix() if in_repo else str(top_level)
-        header = (f"Frozen copy of {cls.FILENAME}: what this stage used, and what it uses if run again.\n"
+        header = (f"Frozen copy of {top_level.name}: what this stage used, and what it uses if run again.\n"
                   f"Edit {shown} to change future work; delete this file to apply it here.")
         if overrides:
             header += f"\nOverridden when frozen: {', '.join(sorted(overrides))}"
@@ -367,14 +368,14 @@ class FrozenSettings:
             header += f"\n\n{cls._header()}"
         record = cls._record()
         _write_toml(frozen, {**raw, _RECORD_TABLE: record} if record else raw, header)
-        logger.info(f"Froze {cls.FILENAME} into {frozen.parent}")
+        logger.info(f"Froze {top_level.name} into {frozen.parent}")
         return settings
 
 
 class StageSettings(FrozenSettings):
     """
     Base class for a stage whose settings are a fixed set of fields. Subclass it as a ``@dataclass(frozen=True)``, set
-    ``FILENAME``, and declare one field per TOML key.
+    ``TOP_LEVEL``, and declare one field per TOML key.
     """
 
     def __post_init__(self) -> None:

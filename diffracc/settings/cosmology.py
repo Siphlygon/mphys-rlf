@@ -9,11 +9,13 @@ match those behind the catalogue's L_144 (see cosmology.toml), or the selection 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import ClassVar
 
 import astropy.units as u
 from astropy.cosmology import FlatLambdaCDM
 
+from ..utils import paths
 from .base import StageSettings
 
 
@@ -33,7 +35,7 @@ class CosmologySettings(StageSettings):
     alpha : float
         The radio spectral index, with S ∝ ν^(-alpha).
     """
-    FILENAME: ClassVar[str] = "cosmology.toml"
+    TOP_LEVEL: ClassVar[Path] = paths.COSMOLOGY_CONFIG
     h: float
     Tcmb0: float
     Om0: float

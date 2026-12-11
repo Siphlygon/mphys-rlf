@@ -23,8 +23,8 @@ ANALYSIS_PARENT = STORAGE_PARENT / "analysis_results"
 DR2 = "dr2"
 DR2_PARENT = SURVEY_PARENT / DR2
 
-# The folder of every editable config file: the program config, the PyBDSF options, the model presets, and each
-# pipeline stage's top-level settings TOML (read by diffracc/settings/)
+# The folder of every editable config file: the program config, the model presets, and each pipeline stage's top-level
+# settings TOML (read by diffracc/settings/)
 CONFIGS_PARENT = BASE_PARENT / "diffracc/configs"
 
 # Model configuration presets
@@ -36,7 +36,9 @@ PROGRAM_CONFIG = CONFIGS_PARENT / "config.ini"
 config = configparser.ConfigParser()
 config.read( PROGRAM_CONFIG )
 
-# PYBDSF config
+# Each pipeline stage's top-level settings, read by diffracc/settings/. Each is frozen under the same file name into the
+# folder of the work that uses it, which reads its frozen copy from then on.
+COSMOLOGY_CONFIG = CONFIGS_PARENT / "cosmology.toml"
 PYBDSF_CONFIG = CONFIGS_PARENT / "pybdsf.toml"
 
 # Model Names of models to download and copy

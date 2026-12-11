@@ -30,7 +30,7 @@ def main(args):
     plt.rcParams['font.size'] = 18
 
     # The top-level cosmology, read without freezing, since this script keeps no record of its settings
-    cosmology = CosmologySettings.from_toml(paths.CONFIGS_PARENT / CosmologySettings.FILENAME)
+    cosmology = CosmologySettings.from_toml(paths.COSMOLOGY_CONFIG)
 
     redshifts, fluxes, luminosities, resolved = get_catalogue_info(cosmology.to_astropy(),
                                                                    args.plot_rlagn_selection_contour)
