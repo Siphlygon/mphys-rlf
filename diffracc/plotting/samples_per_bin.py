@@ -4,13 +4,10 @@ import astropy.stats
 import matplotlib.pyplot as plt
 import numpy as np
 
-from ..analysis.image_analyzer import ProcessArgs
 from ..utils import paths
 from ..utils.img_data_arrays import ImageDataArrays
 
 RMS_LOFAR = 71e-6 * 1e3
-BEAM_WIDTH_LOFAR = ProcessArgs().beam[:-1]
-BEAM_AREA_LOFAR = BEAM_WIDTH_LOFAR[0] * BEAM_WIDTH_LOFAR[1]
 
 
 def get_noise(data : np.ndarray) -> float:

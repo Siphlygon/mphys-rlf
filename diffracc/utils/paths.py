@@ -269,6 +269,25 @@ def images_dir(run: str, create: bool = False) -> Path:
     return _dir(folder, create)
 
 
+def pybdsf_root(run: str, create: bool = False) -> Path:
+    """
+    The folder of a run's PyBDSF files, or DR2's: the PyBDSF settings frozen for it, and a folder per kind of output.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The PyBDSF folder: ``RUN_PARENT/<run>/pybdsf``, or for DR2 ``DR2_PARENT/pybdsf``.
+    """
+    return _dir(_run_or_dr2_dir(run) / "pybdsf", create)
+
+
 def pybdsf_dir(run: str, kind: str, create: bool = False) -> Path:
     """
     The folder of one kind of PyBDSF output for a run, or for DR2.
@@ -288,7 +307,7 @@ def pybdsf_dir(run: str, kind: str, create: bool = False) -> Path:
         The PyBDSF output folder: ``RUN_PARENT/<run>/pybdsf/<kind>``, or for DR2 ``DR2_PARENT/pybdsf/<kind>``.
     """
     _check_name(kind, "PyBDSF output kind")
-    return _dir(_run_or_dr2_dir(run) / "pybdsf" / kind, create)
+    return _dir(pybdsf_root(run) / kind, create)
 
 
 def cache_dir(run: str, create: bool = False) -> Path:

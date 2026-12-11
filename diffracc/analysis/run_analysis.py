@@ -17,7 +17,8 @@ logger = get_logger(__name__)
 def analyze(runs: list[str],
             input_dir: str | Path | None = None,
             n_cpus: int | None = None,
-            max_tasks_per_child: int | None = 50):
+            max_tasks_per_child: int | None = 50,
+            pybdsf_ncores: int = 1):
     """
     A function to analyze the fits files of the given runs.
 
@@ -33,11 +34,15 @@ def analyze(runs: list[str],
     max_tasks_per_child : int | None, optional
         Recycle each worker after this many files to bound PyBDSF's per-image memory growth. None disables recycling
         (useful on 'spawn' platforms where each recycle re-imports bdsf). By default 50.
+    pybdsf_ncores : int, optional
+        How many cores PyBDSF uses within a single image, by default 1, since the worker processes already run one
+        image each per CPU.
     """
     for run in runs:
         analyzer = ImageAnalyzer(run,
                                  input_dir=None if input_dir is None else Path(input_dir) / run,
                                  export_images=['gaus_model', 'gaus_resid'],
+                                 pybdsf_ncores=pybdsf_ncores,
                                  catalog_format='fits')
         analyzer.analyze_all_fits_in_input(n_cpus=n_cpus, max_tasks_per_child=max_tasks_per_child)
 
@@ -53,6 +58,9 @@ if __name__ == '__main__':
     parser.add_argument("--max-tasks-per-child", type=int, default=50,
                         help="Recycle each worker after N files to bound PyBDSF memory growth. Pass 0 to disable "
                              "recycling (useful on 'spawn' platforms where each recycle re-imports bdsf). Default: 50.")
+    parser.add_argument("--pybdsf-ncores", type=int, default=1,
+                        help="Cores PyBDSF uses within a single image. Default: 1, since each worker process already "
+                             "takes one CPU.")
     parser.add_argument("SUBDIRS",
                         help="Any number of run names, or 0 to use utils.paths.SUBDIRS", nargs='*')
     args = parser.parse_args()
@@ -65,7 +73,9 @@ if __name__ == '__main__':
         for subdir in args.SUBDIRS:
             logger.info(f"    {subdir}")
         logger.info(f"fits input directory {args.input_dir}")
-        analyze(args.SUBDIRS, args.input_dir, n_cpus=args.n_cpus, max_tasks_per_child=max_tasks_per_child)
+        analyze(args.SUBDIRS, args.input_dir, n_cpus=args.n_cpus, max_tasks_per_child=max_tasks_per_child,
+                pybdsf_ncores=args.pybdsf_ncores)
     else:
         logger.info("Analyzing default subdirectories from utils.paths.SUBDIRS")
-        analyze(paths.SUBDIRS, n_cpus=args.n_cpus, max_tasks_per_child=max_tasks_per_child)
+        analyze(paths.SUBDIRS, n_cpus=args.n_cpus, max_tasks_per_child=max_tasks_per_child,
+                pybdsf_ncores=args.pybdsf_ncores)
