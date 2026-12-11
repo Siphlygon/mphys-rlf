@@ -381,7 +381,7 @@ class TestOutputLocations:
 
         _, flag_cosmology = self._run(cp, monkeypatch, "default")
 
-        frozen = paths.dataset_dir("snr5_peak500_inclusive") / CosmologySettings.FILENAME
+        frozen = paths.dataset_dir("snr5_peak500_inclusive") / paths.COSMOLOGY_CONFIG.name
         assert CosmologySettings.from_toml(frozen) == cosmology_settings
         assert flag_cosmology == flat_lcdm_cosmo
 
@@ -392,7 +392,7 @@ class TestOutputLocations:
         one.
         """
         frozen_settings = CosmologySettings(h=0.5, Tcmb0=0.0, Om0=0.25, alpha=0.8)
-        frozen = paths.dataset_dir("snr5_peak500_inclusive", create=True) / CosmologySettings.FILENAME
+        frozen = paths.dataset_dir("snr5_peak500_inclusive", create=True) / paths.COSMOLOGY_CONFIG.name
         frozen.write_text(tomli_w.dumps(dataclasses.asdict(frozen_settings)), encoding="utf-8")
         cp = cutout_preprocessor_factory(drop_foreign_contaminated=False, drop_cropped=False)
 

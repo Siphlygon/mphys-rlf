@@ -13,8 +13,9 @@ VALID = dict(h=0.70, Tcmb0=0.0, Om0=0.3, alpha=0.7)
 
 
 def test_top_level_cosmology_toml_is_valid():
-    """Test that the cosmology.toml in the repo passes every check, so the pipeline can freeze it."""
-    CosmologySettings.from_toml(paths.CONFIGS_PARENT / CosmologySettings.FILENAME)
+    """Test that the top-level file is the cosmology.toml paths.py names, and passes every check, so it can be frozen."""
+    assert CosmologySettings.TOP_LEVEL == paths.COSMOLOGY_CONFIG
+    CosmologySettings.from_toml(paths.COSMOLOGY_CONFIG)
 
 
 @pytest.mark.parametrize("field, value", [

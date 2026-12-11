@@ -21,6 +21,7 @@ import tomli_w
 matplotlib.use("Agg")
 
 from diffracc.settings.cosmology import CosmologySettings
+from diffracc.settings.pybdsf import PyBDSFSettings
 from diffracc.utils import paths
 
 
@@ -69,11 +70,36 @@ def flat_lcdm_cosmo(cosmology_settings) -> astropy.cosmology.FlatLambdaCDM:
 
 
 @pytest.fixture
-def cosmology_toml(workspace, cosmology_settings):
-    """Write the test cosmology as the temporary repo's top-level cosmology.toml, and return its path."""
-    path = paths.CONFIGS_PARENT / CosmologySettings.FILENAME
+def cosmology_toml(workspace, cosmology_settings, monkeypatch):
+    """
+    Write the test cosmology as the temporary repo's top-level cosmology.toml, point paths.COSMOLOGY_CONFIG and
+    CosmologySettings (which keeps the path it was defined with) at it, and return its path.
+    """
+    path = paths.CONFIGS_PARENT / paths.COSMOLOGY_CONFIG.name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(tomli_w.dumps(dataclasses.asdict(cosmology_settings)), encoding="utf-8")
+    monkeypatch.setattr(paths, "COSMOLOGY_CONFIG", path)
+    monkeypatch.setattr(CosmologySettings, "TOP_LEVEL", path)
+    return path
+
+
+@pytest.fixture
+def pybdsf_options() -> dict:
+    """A small set of valid PyBDSF options, including a switched group (atrous_do) with an option in it."""
+    return {"thresh_isl": 4.0, "thresh_pix": 5.0, "atrous_do": True, "atrous_jmax": 4}
+
+
+@pytest.fixture
+def pybdsf_toml(workspace, pybdsf_options, monkeypatch):
+    """
+    Write the test PyBDSF options as the temporary repo's top-level pybdsf.toml, point paths.PYBDSF_CONFIG and
+    PyBDSFSettings (which keeps the path it was defined with) at it, and return its path.
+    """
+    path = paths.CONFIGS_PARENT / paths.PYBDSF_CONFIG.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(pybdsf_options), encoding="utf-8")
+    monkeypatch.setattr(paths, "PYBDSF_CONFIG", path)
+    monkeypatch.setattr(PyBDSFSettings, "TOP_LEVEL", path)
     return path
 
 

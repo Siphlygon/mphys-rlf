@@ -91,24 +91,26 @@ class TestRenameFiles:
 
 
 class TestRuns:
-    """Tests for the run functions: run_dir, images_dir, pybdsf_dir, cache_dir and maxvals_file."""
+    """Tests for the run functions: run_dir, images_dir, pybdsf_root, pybdsf_dir, cache_dir and maxvals_file."""
 
     def test_run_locations(self, workspace):
-        """Test that a run's images, PyBDSF outputs (one folder per kind), cache and maxvals all sit in its folder under
-        runs/."""
+        """Test that a run's images, PyBDSF folder (its settings, and a folder per kind of output), cache and maxvals all
+        sit in its folder under runs/."""
         run = "snr5_inclusive_las_tran_clean_loguniform"
         folder = workspace / "runs" / run
         assert paths.run_dir(run) == folder
         assert paths.images_dir(run) == folder / "images"
+        assert paths.pybdsf_root(run) == folder / "pybdsf"
         for kind in ("logs", "catalogs", "gaus_model", "gaus_resid"):
             assert paths.pybdsf_dir(run, kind) == folder / "pybdsf" / kind
         assert paths.cache_dir(run) == folder / "cache"
         assert paths.maxvals_file(run) == folder / "maxvals.npy"
 
     def test_dr2_locations(self, workspace):
-        """Test that DR2, standing in for a run, reaches its cutouts, PyBDSF outputs and cache under surveys/dr2/."""
+        """Test that DR2, standing in for a run, reaches its cutouts, PyBDSF folder and cache under surveys/dr2/."""
         folder = workspace / "surveys" / "dr2"
         assert paths.images_dir(paths.DR2) == folder / "cutouts"
+        assert paths.pybdsf_root(paths.DR2) == folder / "pybdsf"
         for kind in ("logs", "catalogs", "gaus_model", "gaus_resid"):
             assert paths.pybdsf_dir(paths.DR2, kind) == folder / "pybdsf" / kind
         assert paths.cache_dir(paths.DR2) == folder / "cache"
@@ -149,14 +151,19 @@ class TestConfigs:
         assert paths.CONFIGS_PARENT == paths.BASE_PARENT / "diffracc" / "configs"
 
     def test_every_config_file_is_in_the_configs_folder(self):
-        """Test that the program config, the PyBDSF options and the model presets all sit in the config folder."""
+        """
+        Test that the program config, each stage's top-level settings and the model presets all sit in the config
+        folder.
+        """
         assert paths.PROGRAM_CONFIG == paths.CONFIGS_PARENT / "config.ini"
+        assert paths.COSMOLOGY_CONFIG == paths.CONFIGS_PARENT / "cosmology.toml"
         assert paths.PYBDSF_CONFIG == paths.CONFIGS_PARENT / "pybdsf.toml"
         assert paths.MODEL_CONFIG_PARENT == paths.CONFIGS_PARENT / "models"
 
     def test_the_config_files_exist(self):
         """Test that the config files are where paths.py says, and that the model presets are found there."""
         assert paths.PROGRAM_CONFIG.is_file()
+        assert paths.COSMOLOGY_CONFIG.is_file()
         assert paths.PYBDSF_CONFIG.is_file()
         assert len(paths.MODEL_CONFIGS) > 0
         assert all(f.parent == paths.MODEL_CONFIG_PARENT for f in paths.MODEL_CONFIGS.values())

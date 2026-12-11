@@ -72,8 +72,7 @@ class ImageAnalyzer:
                  write_catalog: bool = True,
                  export_images: list[str] | None = None,
                  log_level: int = LoggingLevels.INFO.value,
-                 pybdsf_ncores: int = 1,
-                 **kwargs: dict):
+                 pybdsf_ncores: int = 1):
         """
         Initialises an ImageAnalyzer object, which can be used to analyze images of radio galaxies using PyBDSF.
 
@@ -88,20 +87,10 @@ class ImageAnalyzer:
             The folder of FITS images to analyse, searched recursively. By default None, which uses the run's images
             folder, `paths.images_dir(run)`.
         write_catalog : bool = True
-            Whether or not to write a catalog. If true, arguments can be passed to bdsf.write_catalog
-            by prefixing them with 'catalog_' in kwargs. For example, the default args are "catalog_type='srl', 
-            catalog_clobber=True" which is the equivalent of passing "catalog_type='srl', clobber=True" to 
-            bdsf.write_catalog. Of note, the pybdsf argument 'catalog_type' is shortened here to simply 'type' 
-            for the avoidance of writing the argument 'catalog_catalog_type'. If 'catalog_catalog_type' is passed 
-            as an argument it will be ignored. If false, catalog_ args are ignored. Outfile cannot be specified - see
-            run for where catalogs are written.
-        export_images : list[str]
-            Types of pybdsf images to export. See pybdsf documentation for the types of images that can be exported.
-            Arguments can be passed to bdsf.export_image by prefixing them with the image type in export_images followed
-            by an underscore. For example, to write pybdsf's 'gaus_model' image, pass 'gaus_model' to export_images as
-            a free string parameter, then to overwrite if the file exists with pybdsf's 'clobber' parameter, pass
-            "gaus_model_clobber=True" in to kwargs. Outfile cannot be specified - see run for where images are
-            written.
+            Whether to write each image's catalog: its list of fitted Gaussians, as a FITS table.
+        export_images : list[str] | None, optional
+            The types of PyBDSF image to export as FITS files, e.g. 'gaus_model' and 'gaus_resid' (see bdsf's
+            export_image for every type). By default None, which exports none.
         log_level : int, optional
             The analyzer's logging level, by default INFO. PyBDSF prints its own progress to the console only at DEBUG;
             it writes its log file either way.
@@ -109,9 +98,6 @@ class ImageAnalyzer:
             How many cores PyBDSF uses within a single image (a-trous, fitting), by default 1. Images are analysed in
             parallel by a process pool (see analyze_all_fits_in_input), so each one runs single-threaded to avoid
             nesting cores within workers; this does not change results.
-        **kwargs : dict
-            All arguments to pass to bdsf.write_catalog and bdsf.export_image, formatted as explained above in
-            write_catalog and export_images.
         """
         self.logger = get_logger("ImageAnalyzer", log_level)
 
@@ -132,51 +118,6 @@ class ImageAnalyzer:
         self.pybdsf_ncores = pybdsf_ncores
         self.quiet = log_level > LoggingLevels.DEBUG.value
         self._process_image_args: dict[str, Any] | None = None
-
-        self.catalog_args = {}
-        self.export_img_args = {} #elements will be (str, img args dict)
-        for img_type in export_images:
-            self.export_img_args[img_type] = {"img_type": img_type}
-
-        # Loop through kwargs and sort arguments into catalog or export_img
-        # Catalog args are prefixed with 'catalog_' and export_img args are prefixed with '[img_type]_'
-        for key, val in kwargs.items():
-            arg_used = False
-
-            #  Handle catalog args first
-            if key.find('catalog_') > -1:
-                if write_catalog:
-                    new_key = key[len('catalog_'):]
-
-                    #expand type to catalog_type and skip if new_key is already catalog_type
-                    if new_key == 'type':
-                        new_key = 'catalog_type'
-                    elif new_key == 'catalog_type':
-                        self.logger.info('Skipping argument catalog_catalog_type: please refer to write_catalog in'
-                                         ' ImageAnalyzer docstring')
-                        continue
-
-                    self.catalog_args[new_key] = val
-                else:
-                    self.logger.warning('WARNING - argument %s passed with catalog prefix but write_catalog is false',
-                                        key)
-                arg_used = True
-
-            # Handle export_img args next
-            for img_type in export_images:
-                if key.find(f'{img_type}_') > -1:
-                    self.export_img_args[img_type][key[len(f'{img_type}_'):]] = val
-                    arg_used = True
-
-            if not arg_used:
-                self.logger.warning('WARNING - argument %s passed but not used (are you passing all neccesary strings'
-                                    ' for export_images?)', key)
-
-        #Clobber by default if nothing passed
-        if write_catalog:
-            self.catalog_args['clobber'] = self.catalog_args.get('clobber', True)
-        for img_type in export_images:
-            self.export_img_args[img_type]['clobber'] = self.export_img_args[img_type].get('clobber', True)
 
 
     def process_image_args(self) -> dict[str, Any]:
@@ -331,13 +272,13 @@ class ImageAnalyzer:
             self.logger.error(f'Image {str(path)} had unphysical RMS, couldn\'t process')
             failed_to_process = True
 
-        # Write the output files
+        # Write the output files, overwriting any left without their flag file by an interrupted run
         for img_type in export_images:
             image_outfile = self.export_img_dirs[img_type] / postfix
             image_outfile_flag = self.export_img_dirs[img_type] / flag_postfix
             image_outfile.parent.mkdir(parents=True, exist_ok=True)
             if not failed_to_process:
-                img.export_image(outfile=str(image_outfile), **self.export_img_args[img_type])
+                img.export_image(outfile=str(image_outfile), img_type=img_type, clobber=True)
             image_outfile_flag.touch()
 
         # Write the catalog if requested
@@ -346,7 +287,9 @@ class ImageAnalyzer:
             catalog_outfile_flag = self.catalog_dir / flag_postfix
             catalog_outfile.parent.mkdir(parents=True, exist_ok=True)
             if not failed_to_process:
-                img.write_catalog(outfile=str(catalog_outfile), **self.catalog_args)
+                # A FITS table of the fitted Gaussians, which is what the catalog readers (e.g. las.component_loading)
+                # expect
+                img.write_catalog(outfile=str(catalog_outfile), format='fits', catalog_type='gaul', clobber=True)
             catalog_outfile_flag.touch()
 
     # todo: make this static or extract it into a different program

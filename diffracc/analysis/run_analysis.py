@@ -1,8 +1,8 @@
 """
 This module provides a command-line interface for analyzing FITS files using the ImageAnalyzer class. It allows users to
-specify runs and an optional folder holding their FITS files. The analysis results, including Gaussian model
-and residual images, are exported in the specified catalog format. The module also includes logging for tracking the
-analysis process.
+specify runs and an optional folder holding their FITS files. The analysis results, a catalog of fitted Gaussians and
+the Gaussian model and residual images for each image, are written to each run's PyBDSF folder. The module also includes
+logging for tracking the analysis process.
 """
 import argparse
 from pathlib import Path
@@ -42,8 +42,7 @@ def analyze(runs: list[str],
         analyzer = ImageAnalyzer(run,
                                  input_dir=None if input_dir is None else Path(input_dir) / run,
                                  export_images=['gaus_model', 'gaus_resid'],
-                                 pybdsf_ncores=pybdsf_ncores,
-                                 catalog_format='fits')
+                                 pybdsf_ncores=pybdsf_ncores)
         analyzer.analyze_all_fits_in_input(n_cpus=n_cpus, max_tasks_per_child=max_tasks_per_child)
 
 

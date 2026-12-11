@@ -1,13 +1,8 @@
 """
 Unit tests for diffracc/plotting/samples_per_bin.py.
-
-This module imports ImageAnalyzer's ProcessArgs (which needs the real `bdsf` package - not installable on Windows).
-See tests/test_image_analyzer.py's docstring for how to run this file under WSL/conda.
 """
 import numpy as np
 import pytest
-
-pytest.importorskip("bdsf", reason="bdsf (PyBDSF) is not installable on Windows; run this file under WSL/conda.")
 
 from diffracc.plotting import samples_per_bin as spb
 from diffracc.utils import paths
