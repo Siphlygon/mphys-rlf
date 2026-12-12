@@ -6,5 +6,6 @@ from .base import FrozenSettings, StageSettings
 from .completeness import CompletenessSettings
 from .cosmology import CosmologySettings
 from .pybdsf import PyBDSFSettings
+from .rlf import RLFSettings
 
-__all__ = ["CompletenessSettings", "CosmologySettings", "FrozenSettings", "PyBDSFSettings", "StageSettings"]
+__all__ = ["CompletenessSettings", "CosmologySettings", "FrozenSettings", "PyBDSFSettings", "RLFSettings", "StageSettings"]

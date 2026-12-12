@@ -171,6 +171,38 @@ class TestCompleteness:
         assert plot.parent.is_dir() and not plot.exists()
 
 
+class TestRLF:
+    """
+    Tests for the RLF locations: a folder per kind of completeness the RLF is corrected by, for a run or DR2, and its
+    plot.
+    """
+
+    def test_run_and_dr2_rlf_folders(self, workspace):
+        """Test that the RLF corrected by each kind of completeness has its own folder, in a run's folder or DR2's."""
+        assert paths.rlf_dir("run", "flux") == workspace / "runs" / "run" / "rlf" / "flux"
+        assert paths.rlf_dir(paths.DR2, "size") == workspace / "surveys" / "dr2" / "rlf" / "size"
+
+    @pytest.mark.parametrize("kind", paths.COMPLETENESS_KINDS)
+    def test_rlf_folder_sits_beside_the_completeness_it_uses(self, workspace, kind):
+        """Test that an RLF's folder is in the same run as the completeness of the same kind that corrects it."""
+        assert paths.rlf_dir("run", kind).parent.parent == paths.completeness_dir("run", kind).parent.parent
+
+    def test_plot_sits_in_the_rlf_folder(self, workspace):
+        """Test that the plot of the RLF sits in its plots folder."""
+        assert paths.rlf_plot_file("run", "flux") == paths.rlf_dir("run", "flux") / "plots" / "rlfs.png"
+
+    @pytest.mark.parametrize("kind", ["peak", "", "flux/size", "Flux"])
+    def test_unknown_kinds_are_refused(self, workspace, kind):
+        """Test that an RLF corrected by a kind of completeness other than flux or size is refused."""
+        with pytest.raises(ValueError, match="completeness kind"):
+            paths.rlf_dir("run", kind)
+
+    def test_create_for_the_plot_makes_the_plots_folder(self, workspace):
+        """Test that create for the plot makes its plots folder, but not the plot."""
+        plot = paths.rlf_plot_file("run", "flux", create=True)
+        assert plot.parent.is_dir() and not plot.exists()
+
+
 class TestConfigs:
     """Tests for the config folder and the config files kept in it."""
 
@@ -187,6 +219,7 @@ class TestConfigs:
         assert paths.COSMOLOGY_CONFIG == paths.CONFIGS_PARENT / "cosmology.toml"
         assert paths.PYBDSF_CONFIG == paths.CONFIGS_PARENT / "pybdsf.toml"
         assert paths.COMPLETENESS_CONFIG == paths.CONFIGS_PARENT / "completeness.toml"
+        assert paths.RLF_CONFIG == paths.CONFIGS_PARENT / "rlf.toml"
         assert paths.MODEL_CONFIG_PARENT == paths.CONFIGS_PARENT / "models"
 
     def test_the_config_files_exist(self):
@@ -195,6 +228,7 @@ class TestConfigs:
         assert paths.COSMOLOGY_CONFIG.is_file()
         assert paths.PYBDSF_CONFIG.is_file()
         assert paths.COMPLETENESS_CONFIG.is_file()
+        assert paths.RLF_CONFIG.is_file()
         assert len(paths.MODEL_CONFIGS) > 0
         assert all(f.parent == paths.MODEL_CONFIG_PARENT for f in paths.MODEL_CONFIGS.values())
 
@@ -233,7 +267,6 @@ class TestDR2:
         assert paths.DOWNLOAD_ERRORS_PATH.parent == paths.DOWNLOAD_PARENT
         assert paths.STRIPPED_CATALOGUE_PATH.parent == paths.PREPROCESSING_PARENT
         assert paths.CUTOUT_QUALITY_FLAGS_PATH.parent == paths.PREPROCESSING_PARENT
-        assert paths.COMPLETENESS_FIT_PATH.parent == paths.STORAGE_PARENT / "nparrays"
 
 
 class TestFixedLocationsFromFunctions:

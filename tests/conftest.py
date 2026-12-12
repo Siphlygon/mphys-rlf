@@ -23,6 +23,7 @@ matplotlib.use("Agg")
 from diffracc.settings.completeness import CompletenessSettings
 from diffracc.settings.cosmology import CosmologySettings
 from diffracc.settings.pybdsf import PyBDSFSettings
+from diffracc.settings.rlf import RLFSettings
 from diffracc.utils import paths
 
 
@@ -105,28 +106,28 @@ def pybdsf_toml(workspace, pybdsf_options, monkeypatch):
 
 
 @pytest.fixture
-def rlf_config_path(tmp_path):
+def rlf_settings() -> RLFSettings:
     """
-    Write a minimal config.ini [DEFAULT] section containing only the keys RLF.__init__ reads, with a small
-    N_MC_PTS/LUM_BINS so tests run fast, and return its path.
+    Small RLF settings for reuse across tests: two redshift bins over 0.01-1.0, 8 luminosity bins over 1e21-1e29 W/Hz,
+    and few Monte Carlo points, so the estimates run fast.
     """
-    config_path = tmp_path / "config.ini"
-    config_path.write_text(
-        "[DEFAULT]\n"
-        "dz = 0.5\n"
-        "LUM_BINS = 9\n"
-        "N_INTERP_PTS = 1000\n"
-        "N_MC_PTS_PC = 20000\n"
-        "N_MC_PTS_VMAX = 2000\n"
-        "Z_MIN = 0.01\n"
-        "Z_MAX = 1.0\n"
-        "L_MIN = 21\n"
-        "L_MAX = 29\n"
-        "HARDCASTLE_Z_BINS = False\n"
-        "DEJONG_Z_BINS = False\n",
-        encoding="utf-8",
-    )
-    return config_path
+    return RLFSettings(z_edges=(0.01, 0.5, 1.0), n_lum_bins=8, min_log_lum=21.0, max_log_lum=29.0, n_interp_pts=1000,
+                       n_mc_pts_pc=20000, n_mc_pts_vmax=2000, unresolved_completeness="shimwell",
+                       survey_area_deg2=5700.0)
+
+
+@pytest.fixture
+def rlf_toml(workspace, rlf_settings, monkeypatch):
+    """
+    Write the test RLF settings as the temporary repo's top-level rlf.toml, point paths.RLF_CONFIG and RLFSettings
+    (which keeps the path it was defined with) at it, and return its path.
+    """
+    path = paths.CONFIGS_PARENT / paths.RLF_CONFIG.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(dataclasses.asdict(rlf_settings)), encoding="utf-8")
+    monkeypatch.setattr(paths, "RLF_CONFIG", path)
+    monkeypatch.setattr(RLFSettings, "TOP_LEVEL", path)
+    return path
 
 
 @pytest.fixture
@@ -153,15 +154,13 @@ def completeness_args_path(tmp_path):
 
 
 @pytest.fixture
-def rlf_factory(monkeypatch, rlf_config_path, completeness_args_path, cosmology_settings):
+def rlf_factory(completeness_args_path, cosmology_settings, rlf_settings):
     """
-    Returns a factory function that builds an RLF instance against the temp config/completeness fixtures, so tests
-    only need to supply the source arrays (and any RLF.__init__ kwarg overrides) that matter for what they're
+    Returns a factory function that builds an RLF instance with the test cosmology, RLF settings and completeness fit,
+    so tests only need to supply the source arrays (and any RLF.__init__ kwarg overrides) that matter for what they're
     checking.
     """
     from diffracc.rlf.rlf import RLF
-
-    monkeypatch.setattr(paths, "PROGRAM_CONFIG", rlf_config_path)
 
     def _make_rlf(fluxes: np.ndarray,
                  redshifts: np.ndarray,
@@ -170,6 +169,7 @@ def rlf_factory(monkeypatch, rlf_config_path, completeness_args_path, cosmology_
                  **kwargs) -> RLF:
         kwargs.setdefault("completeness_path", completeness_args_path)
         kwargs.setdefault("cosmology", cosmology_settings)
+        kwargs.setdefault("settings", rlf_settings)
         return RLF(fluxes, redshifts, luminosities, resolved, **kwargs)
 
     return _make_rlf

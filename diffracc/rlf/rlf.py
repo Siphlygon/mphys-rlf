@@ -5,7 +5,6 @@ for completeness using a fitted completeness function or a step function. Also f
 power law function and stores the fit parameters for each redshift bin.
 """
 
-import configparser
 from pathlib import Path
 from typing import Callable
 
@@ -17,14 +16,17 @@ from scipy.optimize import curve_fit
 
 from ..completeness.completeness_io import read_completeness_fit
 from ..settings.cosmology import CosmologySettings
+from ..settings.rlf import RLFSettings
 from ..utils import functions as func
-from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
 from .rlf_constants import colors, shimwell_data, z_from_v
 
 # flux cutoff for the RLF calculation, below which sources are considered incomplete
 # this should not be changed if you wish to compare with Hardcastle et al. (2025) results
 FLUX_CUTOFF_JY = 1.1e-3  # Jy
+
+# The whole sky, in square degrees
+WHOLE_SKY_DEG2 = 41253
 
 class RLF:
     """
@@ -39,10 +41,10 @@ class RLF:
                  luminosities: np.ndarray,
                  resolved: np.ndarray,
                  cosmology: CosmologySettings,
+                 settings: RLFSettings,
+                 completeness_path: str | Path,
                  bias: float = 0,
                  vmax_method: bool = False,
-                 use_shimwell: bool = True,
-                 completeness_path: str | Path = paths.COMPLETENESS_FIT_PATH,
                  use_pde: bool = False):
         """
         Initialise the RLF class with the necessary parameters for calculating the radio luminosity function (RLF) of a
@@ -60,14 +62,14 @@ class RLF:
             The array indicating whether each AGN is resolved
         cosmology : CosmologySettings
             The cosmology for distance and volume calculations, and the spectral index for the k-correction
+        settings : RLFSettings
+            The bins, integration points, completeness of unresolved sources and sky area of the RLF
+        completeness_path : str | Path
+            The completeness fit for resolved sources, e.g. `paths.completeness_fit_file(run, kind)`
         bias : float, optional
             The bias factor for the RLF calculation, by default 0
         vmax_method : bool, optional
             Whether to use the 1/Vmax method, by default False
-        use_shimwell : bool, optional
-            Whether to use the Shimwell et al. (2003) method, by default True
-        completeness_path : str | Path, optional
-            The path to the completeness fit file, by default `paths.COMPLETENESS_FIT_PATH`
         use_pde : bool, optional
             Whether to use the PDE method, by default False
         """
@@ -81,7 +83,9 @@ class RLF:
         self.redshifts = redshifts
         self.luminosities = luminosities
         self.resolved = resolved
-        self.use_shimwell = use_shimwell
+        self.settings = settings
+        # Whether unresolved sources take Shimwell et al. (2022)'s point-source completeness, rather than a step
+        self.use_shimwell = settings.unresolved_completeness == "shimwell"
         self.use_pde = use_pde
 
         if isinstance(completeness_path, str):
@@ -98,30 +102,16 @@ class RLF:
         self.logger.info(f'Loaded {self.completeness_fit.function_name} completeness fit from {completeness_path} '
                          f'(x_space={self.completeness_fit.x_space}, popt={self.completeness_fit.popt})')
 
-        # Read parameters from the config.ini file
-        config = configparser.ConfigParser()
-        config.read(paths.PROGRAM_CONFIG)
-        default_config = config['DEFAULT']
-
         # RLF parameters
-        # redshift bin width
-        self.dz = float(default_config['dz'])
-        # number of luminosity bins between min and max luminosity
-        self.lum_bins_count = int(default_config['LUM_BINS'])
-        # number of points to use in interpolation approximation of
-        self.n_interp_pts = int(default_config['N_INTERP_PTS'])
+        # number of points in the redshift grids that comoving volume and luminosity distance are interpolated on
+        self.n_interp_pts = settings.n_interp_pts
         # number of points to use in the monte-carlo integral for each redshift-luminosity bin (Page & Carrera 2000)
-        self.n_mc_pts_pc = int(default_config['N_MC_PTS_PC'])
+        self.n_mc_pts_pc = settings.n_mc_pts_pc
         # number of points to use in the monte-carlo integral for each source in the 1/Vmax calculation
-        self.n_mc_pts_vmax = int(default_config['N_MC_PTS_VMAX'])
-        # maximum Z (redshift) to consider in RLF calculation
-        self.z_max = float(default_config['Z_MAX'])
-        # minimum Z (redshift) to consider in RLF calculation
-        self.z_min = float(default_config['Z_MIN'])
-        # maximum luminosity to plot, to the power 10 (max lum = 10**L_MAX)
-        self.l_max = float(default_config['L_MAX'])
-        # minimum luminosity to plot, to the power 10 (min lum = 10**L_MIN)
-        self.l_min = float(default_config['L_MIN'])
+        self.n_mc_pts_vmax = settings.n_mc_pts_vmax
+        # the redshift range of the bins, which the interpolation grids span
+        self.z_min = settings.z_edges[0]
+        self.z_max = settings.z_edges[-1]
 
         # initialize cosmology so we can define interpolation grids
         self.cosmo = cosmology.to_astropy()
@@ -134,16 +124,9 @@ class RLF:
         self.lum_dist_grid = self.cosmo.luminosity_distance(self.redshift_grid).to(u.m).value
 
         # define RLF z/l bins
-        if default_config.getboolean('HARDCASTLE_Z_BINS'):
-            self.z_bins = np.array([0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2]) #hardcastle bins
-        elif default_config.getboolean('DEJONG_Z_BINS'):
-            self.z_bins = np.array([0.01, 0.3])
-        else:
-            self.z_bins = np.arange(self.z_min, self.z_max, self.dz)
-        #self.z_bins = np.array([0.01, 0.3, 0.5, 1.0])
-
-        self.l_bins = np.logspace(self.l_min, self.l_max, self.lum_bins_count)
-        self.n_lum_bins = self.lum_bins_count - 1
+        self.z_bins = np.array(settings.z_edges)
+        self.l_bins = np.logspace(settings.min_log_lum, settings.max_log_lum, settings.n_lum_bins + 1)
+        self.n_lum_bins = settings.n_lum_bins
         self.n_z_bins = self.z_bins.shape[0] - 1
 
         # params for interp
@@ -487,10 +470,9 @@ class RLF:
         else:
             self._calculate_rlf_page_carrera(redshifts, luminosities, resolved)
 
-        # sky coverage completeness factor
-        # 5700 lotss dr2 area from hardcastle et al. 2023, 41253 deg^2 is solid angle of a sphere
-        self.phi /= 5700 / 41253
-        self.phi_err /= 5700 / 41253
+        # sky coverage completeness factor: the fraction of the sky the sample covers
+        self.phi /= self.settings.survey_area_deg2 / WHOLE_SKY_DEG2
+        self.phi_err /= self.settings.survey_area_deg2 / WHOLE_SKY_DEG2
 
         # fit parameters to the RLFs
         self.fit_rlf_individually()

@@ -1,21 +1,21 @@
 """
 Unit tests for diffracc/rlf/rlf.py's RLF class.
 
-These use the rlf_factory fixture (tests/conftest.py), which builds RLF instances against a small temp config.ini and
-completeness-args file rather than the real ones - real N_MC_PTS (100000) and LUM_BINS (16) would make this suite far
-too slow, per rlf_config_path's small N_MC_PTS/LUM_BINS.
+These use the rlf_factory fixture (tests/conftest.py), which builds RLF instances with small test RLF settings and a
+temporary completeness fit rather than the real ones - the real Monte Carlo point counts (rlf.toml) would make this
+suite far too slow.
 """
+import dataclasses
 import inspect
 
 import numpy as np
 import pytest
 from astropy import units as u
 
-from diffracc.rlf.rlf import RLF
+from diffracc.rlf.rlf import RLF, WHOLE_SKY_DEG2
 from diffracc.rlf.rlf_constants import shimwell_data
 from diffracc.settings.cosmology import CosmologySettings
 from diffracc.utils import functions as func
-from diffracc.utils import paths
 
 EMPTY = np.array([])
 EMPTY_BOOL = np.array([], dtype=bool)
@@ -23,31 +23,41 @@ EMPTY_BOOL = np.array([], dtype=bool)
 
 class TestConstructorBinning:
     """
-    Tests that the RLF constructor correctly derives z/l bins from config.ini and that it raises when the completeness
-    file is missing.
+    Tests that the RLF constructor derives its z/l bins and redshift grids from its settings, and that it raises when
+    the completeness file is missing.
     """
 
-    def test_bins_derived_from_config(self, rlf_factory):
+    def test_bins_follow_the_settings(self, rlf_factory, rlf_settings):
         """
-        Test that the z/l bins are derived from the config.ini fixture, and that the phi array has the expected shape.
+        Test that the redshift bins are the settings' edges, that the luminosity bins are n_lum_bins bins evenly spaced
+        in log10 between the settings' limits, and that the phi array has one entry per pair of bins.
         """
         rlf = rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL)
-        # rlf_config_path fixture: Z_MIN=0.01, Z_MAX=1.0, dz=0.5, HARDCASTLE_Z_BINS=False, DEJONG_Z_BINS=False
-        np.testing.assert_allclose(rlf.z_bins, np.arange(0.01, 1.0, 0.5))
-        assert rlf.n_z_bins == rlf.z_bins.shape[0] - 1
-        assert rlf.l_bins.shape[0] == rlf.lum_bins_count
-        assert rlf.n_lum_bins == rlf.lum_bins_count - 1
+        np.testing.assert_array_equal(rlf.z_bins, rlf_settings.z_edges)
+        assert rlf.n_z_bins == len(rlf_settings.z_edges) - 1
+        np.testing.assert_allclose(rlf.l_bins, np.logspace(21.0, 29.0, rlf_settings.n_lum_bins + 1))
+        assert rlf.n_lum_bins == rlf_settings.n_lum_bins
         assert rlf.phi.shape == (rlf.n_z_bins, rlf.n_lum_bins)
+
+    def test_redshift_grids_span_the_redshift_bins(self, rlf_factory, rlf_settings):
+        """
+        Test that the redshift grids the volume integrals are interpolated on run from the first redshift edge to the
+        last, with the settings' number of points.
+        """
+        rlf = rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL)
+        assert rlf.redshift_grid.shape == (rlf_settings.n_interp_pts,)
+        assert rlf.redshift_grid[0] == pytest.approx(rlf_settings.z_edges[0])
+        assert rlf.redshift_grid[-1] == pytest.approx(rlf_settings.z_edges[-1])
 
     def test_missing_completeness_file_raises(self, rlf_factory, tmp_path):
         """Test that the constructor raises a FileNotFoundError when the completeness file is missing."""
         with pytest.raises(FileNotFoundError):
             rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, completeness_path=tmp_path / "does_not_exist.txt")
 
-    def test_completeness_path_defaults_to_the_completeness_fit(self):
-        """Test that with no completeness file given, the RLF reads the completeness fit in paths.py."""
+    def test_the_completeness_fit_must_be_given(self):
+        """Test that the RLF has no completeness fit of its own to fall back on: the caller names the one to use."""
         default = inspect.signature(RLF).parameters["completeness_path"].default
-        assert default == paths.COMPLETENESS_FIT_PATH
+        assert default is inspect.Parameter.empty
 
 
 class TestGetCompleteness:
@@ -81,22 +91,24 @@ class TestGetCompleteness:
         c1 = rlf_biased._get_completeness(np.array([flux]), resolved=np.array([True]))[0]
         assert c0 != pytest.approx(c1)
 
-    def test_unresolved_uses_shimwell_completeness_by_default(self, rlf_factory):
+    def test_unresolved_uses_shimwell_completeness_when_set(self, rlf_factory, rlf_settings):
         """
-        Test that an unresolved source above the flux cut returns a completeness matching the Shimwell et al. (2017)
-        completeness curve by default.
+        Test that, with unresolved_completeness = "shimwell", an unresolved source above the flux cut returns a
+        completeness matching the Shimwell et al. (2022) point-source completeness curve.
         """
-        rlf = rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, use_shimwell=True)
+        settings = dataclasses.replace(rlf_settings, unresolved_completeness="shimwell")
+        rlf = rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, settings=settings)
         flux = shimwell_data[0, 18] / 1000  # 1.25 mJy, above the 1.1 mJy default flux cut
         completeness = rlf._get_completeness(np.array([flux]), resolved=np.array([False]))
         assert completeness[0] == pytest.approx(shimwell_data[1, 18])
 
-    def test_unresolved_uses_step_function_when_shimwell_disabled(self, rlf_factory):
+    def test_unresolved_uses_a_step_function_when_set(self, rlf_factory, rlf_settings):
         """
-        Test that an unresolved source above the flux cut returns a completeness of 1.0 when the Shimwell completeness
-        curve is disabled.
+        Test that, with unresolved_completeness = "step", an unresolved source is complete above the flux cut and
+        empty below it.
         """
-        rlf = rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, use_shimwell=False)
+        settings = dataclasses.replace(rlf_settings, unresolved_completeness="step")
+        rlf = rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, settings=settings)
         below = rlf._get_completeness(np.array([1e-4]), resolved=np.array([False]))[0]
         above = rlf._get_completeness(np.array([5e-3]), resolved=np.array([False]))[0]
         assert below == 0.0
@@ -196,6 +208,29 @@ class TestCalculateRlfBinning:
         in_range = (z >= rlf.z_bins[0]) & (z < rlf.z_bins[-1]) & (lum >= rlf.l_bins[0]) & (lum < rlf.l_bins[-1])
         assert rlf.counts.sum() == in_range.sum()
 
+    @pytest.mark.parametrize("vmax_method", [False, True])
+    def test_phi_is_scaled_to_the_whole_sky_by_the_survey_area(self, rlf_factory, rlf_settings, vmax_method):
+        """
+        Test that calculate_rlf divides phi and its error by the fraction of the sky the sample covers: halving the
+        survey area doubles both, for the same sources and Monte Carlo points, by either estimate.
+        """
+        # Sources in every redshift bin, since calculate_rlf fits each bin's RLF and the fit needs data
+        rng = np.random.default_rng(3)
+        fluxes, _, resolved = self._synthetic_catalogue(rng, n=100)
+        redshifts = rng.uniform(0.02, 0.98, size=100)
+        results = []
+        for area in (WHOLE_SKY_DEG2, WHOLE_SKY_DEG2 / 2):
+            settings = dataclasses.replace(rlf_settings, survey_area_deg2=area)
+            rlf = rlf_factory(fluxes, redshifts, np.zeros_like(fluxes), resolved, settings=settings,
+                              vmax_method=vmax_method)
+            np.random.seed(0)
+            rlf.calculate_rlf(plot_rlf=False)
+            results.append((rlf.phi, rlf.phi_err))
+        (whole_phi, whole_err), (half_phi, half_err) = results
+        assert np.any(whole_phi > 0)
+        np.testing.assert_allclose(half_phi, 2 * whole_phi)
+        np.testing.assert_allclose(half_err, 2 * whole_err)
+
     def test_zero_flux_sources_are_dropped_before_binning(self, rlf_factory):
         """
         Test that sources with zero flux are dropped before binning, since they cannot be detected and would otherwise
@@ -216,7 +251,7 @@ class TestFitRlfIndividually:
         """Test that fit_rlf_individually recovers known power-law parameters from synthetic data."""
         # Bypass calculate_rlf's binning/Monte Carlo entirely: set phi to an exact rlf_power_law curve (with a
         # small fixed relative error) and check curve_fit recovers parameters close to the ones used to generate
-        # it. rlf_config_path gives 8 luminosity bins, comfortably more than the model's 4 free parameters.
+        # it. rlf_settings gives 8 luminosity bins, comfortably more than the model's 4 free parameters.
         rlf = rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL)
         true_params = [0.5, 1.5, -5.5, 26.0]
         bin_centres = (rlf.l_bins[:-1] + rlf.l_bins[1:]) / 2

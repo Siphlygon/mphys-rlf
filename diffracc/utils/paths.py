@@ -41,6 +41,7 @@ config.read( PROGRAM_CONFIG )
 COSMOLOGY_CONFIG = CONFIGS_PARENT / "cosmology.toml"
 PYBDSF_CONFIG = CONFIGS_PARENT / "pybdsf.toml"
 COMPLETENESS_CONFIG = CONFIGS_PARENT / "completeness.toml"
+RLF_CONFIG = CONFIGS_PARENT / "rlf.toml"
 
 # Model Names of models to download and copy
 MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
@@ -75,9 +76,6 @@ DOWNLOAD_ERRORS_PATH = DOWNLOAD_PARENT / "download_errors.log"
 # per-source cutout quality (foreign contamination and cropping) flags
 STRIPPED_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-release-v1.2-LM_opt_mass_stripped.fits"
 CUTOUT_QUALITY_FLAGS_PATH = PREPROCESSING_PARENT / "cutout_quality_flags.csv"
-
-# The completeness fit the RLF reads when it is given none
-COMPLETENESS_FIT_PATH = STORAGE_PARENT / "nparrays" / "completeness_args.json"
 
 # CUTOUTS_PATH (the DR2 cutouts) and DATASET_PATH_H5 (the default training dataset) are defined at the bottom of this
 # file, through the location functions.
@@ -312,7 +310,7 @@ def pybdsf_dir(run: str, kind: str, create: bool = False) -> Path:
 
 
 # The kinds of completeness estimated for a run: binned by flux alone, or by flux and size
-_COMPLETENESS_KINDS = ("flux", "size")
+COMPLETENESS_KINDS = ("flux", "size")
 
 
 def completeness_dir(run: str, kind: str, create: bool = False) -> Path:
@@ -340,8 +338,8 @@ def completeness_dir(run: str, kind: str, create: bool = False) -> Path:
     ValueError
         If kind is not one of the kinds of completeness.
     """
-    if kind not in _COMPLETENESS_KINDS:
-        raise ValueError(f"completeness kind must be one of {_COMPLETENESS_KINDS}, got {kind!r}")
+    if kind not in COMPLETENESS_KINDS:
+        raise ValueError(f"completeness kind must be one of {COMPLETENESS_KINDS}, got {kind!r}")
     return _dir(_run_or_dr2_dir(run) / "completeness" / kind, create)
 
 
@@ -428,6 +426,56 @@ def completeness_plot_file(run: str, kind: str, create: bool = False) -> Path:
         ``<completeness folder>/plots/completeness.png``.
     """
     return _file(completeness_dir(run, kind) / "plots" / "completeness.png", create)
+
+
+def rlf_dir(run: str, kind: str, create: bool = False) -> Path:
+    """
+    The folder of the RLF corrected by one kind of completeness estimated for a run, or for DR2: the RLF and cosmology
+    settings frozen for it, and the results they produced.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    kind : str
+        The kind of completeness the RLF is corrected by (see completeness_dir): "flux" or "size".
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The RLF folder: ``RUN_PARENT/<run>/rlf/<kind>``, or for DR2 ``DR2_PARENT/rlf/<kind>``.
+
+    Raises
+    ------
+    ValueError
+        If kind is not one of the kinds of completeness.
+    """
+    if kind not in COMPLETENESS_KINDS:
+        raise ValueError(f"completeness kind must be one of {COMPLETENESS_KINDS}, got {kind!r}")
+    return _dir(_run_or_dr2_dir(run) / "rlf" / kind, create)
+
+
+def rlf_plot_file(run: str, kind: str, create: bool = False) -> Path:
+    """
+    The plot of an RLF, by both the Page & Carrera (2000) and the 1/Vmax estimates.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    kind : str
+        The kind of completeness the RLF is corrected by (see rlf_dir).
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        ``<RLF folder>/plots/rlfs.png``.
+    """
+    return _file(rlf_dir(run, kind) / "plots" / "rlfs.png", create)
 
 
 def cache_dir(run: str, create: bool = False) -> Path:
