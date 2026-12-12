@@ -222,6 +222,7 @@ class TestConfigs:
         assert paths.PYBDSF_CONFIG == paths.CONFIGS_PARENT / "pybdsf.toml"
         assert paths.COMPLETENESS_CONFIG == paths.CONFIGS_PARENT / "completeness.toml"
         assert paths.RLF_CONFIG == paths.CONFIGS_PARENT / "rlf.toml"
+        assert paths.PREPROCESSING_CONFIG == paths.CONFIGS_PARENT / "preprocessing.toml"
         assert paths.MODEL_CONFIG_PARENT == paths.CONFIGS_PARENT / "models"
 
     def test_the_config_files_exist(self):
@@ -231,6 +232,7 @@ class TestConfigs:
         assert paths.PYBDSF_CONFIG.is_file()
         assert paths.COMPLETENESS_CONFIG.is_file()
         assert paths.RLF_CONFIG.is_file()
+        assert paths.PREPROCESSING_CONFIG.is_file()
         assert len(paths.MODEL_CONFIGS) > 0
         assert all(f.parent == paths.MODEL_CONFIG_PARENT for f in paths.MODEL_CONFIGS.values())
 

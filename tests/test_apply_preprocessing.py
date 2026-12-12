@@ -1,9 +1,11 @@
 """
 Unit tests for diffracc/data/apply_preprocessing.py's CutoutPreprocessor.
 
-Built against the cutout_preprocessor_factory and cosmology fixtures (tests/conftest.py), so nothing here touches the
-real Hardcastle catalogue, cutout files or settings - only tiny synthetic images and hand-built catalogue records.
+Built against the cutout_preprocessor_factory, preprocessing and cosmology fixtures (tests/conftest.py), which build
+each preprocessor for a dataset in a temporary workspace, so nothing here touches the real Hardcastle catalogue,
+cutout files, datasets or settings - only tiny synthetic images and hand-built catalogue records.
 """
+import argparse
 import dataclasses
 
 import numpy as np
@@ -12,8 +14,10 @@ import pytest
 import tomli_w
 
 from diffracc.data import cutout_quality
+from diffracc.data.apply_preprocessing import _build_argument_parser
 from diffracc.rlf.agn_selection import select_non_contaminants, select_rlagn
 from diffracc.settings.cosmology import CosmologySettings
+from diffracc.settings.preprocessing import PreprocessingSettings
 from diffracc.utils import data_utils as du
 from diffracc.utils import paths
 
@@ -121,7 +125,7 @@ class TestComputeFlags:
         redshifts = np.array([r['z_best'] for r in cat.cat_info])
         total_fluxes = np.array([r['Total_flux'] / 1000 for r in cat.cat_info])  # convert from mJy to Jy
         return select_rlagn(wise_1_mag, wise_2_mag, wise_3_mag, wise_3_magerr, luminosities, redshifts, total_fluxes,
-                            cosmo=cosmo, exclusive=cp.exclusive)[0]
+                            cosmo=cosmo, exclusive=cp.settings.selection == "rlagn_exclusive")[0]
 
     def test_vectorised_flags_match_hand_computed_values(self, cutout_preprocessor_factory, flat_lcdm_cosmo):
         """Test that _compute_vectorised_flags produces the expected values for the synthetic catalogue."""
@@ -196,11 +200,11 @@ class TestComputeFlags:
         assert cat.dataset.loc[0, 'S/N'] == pytest.approx(20000.0)
 
 
-class TestDropContaminantsOnlyMode:
+class TestNonContaminantSelection:
     """
-    Tests the drop_contaminants_only selection mode, which swaps the 'rlagn' column's meaning from "is in the H25
-    RLAGN sample" to "is not a known SFG/RQQ contaminant". The two only differ for sources that cannot be classified,
-    so these use a catalogue containing one such source.
+    Tests the "non_contaminant" selection, which swaps the 'rlagn' column's meaning from "is in the H25 RLAGN sample"
+    to "is not a known SFG/RQQ contaminant". The two only differ for sources that cannot be classified, so these use a
+    catalogue containing one such source.
     """
 
     @staticmethod
@@ -219,11 +223,11 @@ class TestDropContaminantsOnlyMode:
                                                                                   cutout_preprocessor_factory,
                                                                                   flat_lcdm_cosmo):
         """
-        Test that the WISE-less source is flagged True under drop_contaminants_only and False under the default
-        RLAGN-sample selection, which is the whole reason the mode exists.
+        Test that the WISE-less source is flagged True under the "non_contaminant" selection and False under the
+        default RLAGN-sample selection, which is the whole reason the selection exists.
         """
-        default_cp = cutout_preprocessor_factory(drop_contaminants_only=False)
-        contaminant_cp = cutout_preprocessor_factory(drop_contaminants_only=True)
+        default_cp = cutout_preprocessor_factory(selection="rlagn_inclusive")
+        contaminant_cp = cutout_preprocessor_factory(selection="non_contaminant")
 
         default_cat, contaminant_cat = self._mixed_catalogue(), self._mixed_catalogue()
         default_cp._compute_vectorised_flags(default_cat.dataset, default_cat.cat_info, flat_lcdm_cosmo)
@@ -238,7 +242,7 @@ class TestDropContaminantsOnlyMode:
 
     def test_vectorised_and_iterative_agree_in_contaminant_mode(self, cutout_preprocessor_factory, flat_lcdm_cosmo):
         """Test that both flag-computation paths dispatch to the same selection, so they can't drift apart."""
-        cp = cutout_preprocessor_factory(drop_contaminants_only=True)
+        cp = cutout_preprocessor_factory(selection="non_contaminant")
         vectorised_cat, iterative_cat = self._mixed_catalogue(), self._mixed_catalogue()
 
         cp._compute_vectorised_flags(vectorised_cat.dataset, vectorised_cat.cat_info, flat_lcdm_cosmo)
@@ -249,7 +253,7 @@ class TestDropContaminantsOnlyMode:
 
     def test_matches_select_non_contaminants_directly(self, cutout_preprocessor_factory, flat_lcdm_cosmo):
         """Test that the flags written match calling select_non_contaminants with the same arrays/units."""
-        cp = cutout_preprocessor_factory(drop_contaminants_only=True)
+        cp = cutout_preprocessor_factory(selection="non_contaminant")
         cat = self._mixed_catalogue()
         cp._compute_vectorised_flags(cat.dataset, cat.cat_info, flat_lcdm_cosmo)
 
@@ -264,6 +268,35 @@ class TestDropContaminantsOnlyMode:
             cosmo=flat_lcdm_cosmo)
 
         np.testing.assert_array_equal(cat.dataset['rlagn'].values, expected)
+
+
+class TestExclusiveSelection:
+    """
+    Tests the "rlagn_exclusive" selection, which differs from the inclusive one only for sources in the H25 sample with
+    no W3 magnitude error, too little data to classify as an SFG or RQQ.
+    """
+
+    @staticmethod
+    def _catalogue_with_unclassifiable_w3():
+        """A two-source catalogue whose second source passes the H25 sample gate but has no W3 magnitude error."""
+        cat = _SyntheticCatalogue()
+        cat.cat_info[1] = {**cat.cat_info[1], 'magerr_w3': np.nan}
+        return cat
+
+    def test_source_without_w3_data_kept_inclusively_but_dropped_exclusively(self, cutout_preprocessor_factory,
+                                                                           flat_lcdm_cosmo):
+        """
+        Test that a source with too little W3 data to classify is kept by the inclusive selection and dropped by the
+        exclusive one, while a classifiable RLAGN is kept by both.
+        """
+        flags = {}
+        for selection in ("rlagn_inclusive", "rlagn_exclusive"):
+            cat = self._catalogue_with_unclassifiable_w3()
+            cutout_preprocessor_factory(selection=selection)._compute_vectorised_flags(cat.dataset, cat.cat_info,
+                                                                                       flat_lcdm_cosmo)
+            flags[selection] = cat.dataset['rlagn'].astype(bool).tolist()
+        assert flags["rlagn_inclusive"] == [True, True]
+        assert flags["rlagn_exclusive"] == [True, False]
 
 
 class TestContaminationFlagIntegration:
@@ -292,6 +325,19 @@ class TestContaminationFlagIntegration:
         assert dataset["foreign_contaminant"].tolist() == [True, False]
         assert dataset["cropped"].tolist() == [False, True]
 
+    @pytest.mark.parametrize("drops", [dict(drop_foreign_contaminated=True, drop_cropped=False),
+                                       dict(drop_foreign_contaminated=False, drop_cropped=True)])
+    def test_passes_the_foreign_sigma_threshold_when_either_drop_is_enabled(self, cutout_preprocessor_factory,
+                                                                           monkeypatch, drops):
+        """Test that the catalogue flags are computed with the settings' foreign threshold if either drop is enabled."""
+        cp = cutout_preprocessor_factory(foreign_sigma_threshold=3.0, **drops)
+        thresholds = []
+        fake = pd.DataFrame({"foreign_contaminant": [False], "cropped": [False]})
+        monkeypatch.setattr(cutout_quality, "compute_from_catalogues",
+                            lambda sigma_threshold: thresholds.append(sigma_threshold) or fake)
+        cp._compute_contamination_flags(pd.DataFrame({"index": [0]}))
+        assert thresholds == [3.0]
+
     def test_raises_when_flags_misaligned_with_dataset(self, cutout_preprocessor_factory, monkeypatch):
         """Test that a flag table of the wrong length is caught rather than silently misaligning sources."""
         cp = cutout_preprocessor_factory(drop_foreign_contaminated=True, drop_cropped=True)
@@ -302,100 +348,138 @@ class TestContaminationFlagIntegration:
             cp._compute_contamination_flags(dataset)
 
 
+class TestSettings:
+    """Tests that a preprocessor's cuts are its dataset's frozen preprocessing settings."""
+
+    def test_settings_are_frozen_into_the_dataset_folder(self, cutout_preprocessor_factory, preprocessing_settings):
+        """Test that building a preprocessor freezes the top-level cuts into its dataset's folder, and uses them."""
+        cp = cutout_preprocessor_factory("my_dataset")
+        frozen = paths.dataset_dir("my_dataset") / paths.PREPROCESSING_CONFIG.name
+        assert PreprocessingSettings.from_toml(frozen) == preprocessing_settings
+        assert cp.settings == preprocessing_settings
+
+    def test_a_rebuilt_dataset_keeps_its_frozen_cuts(self, cutout_preprocessor_factory, preprocessing_toml,
+                                                     preprocessing_settings):
+        """Test that once a dataset's cuts are frozen, changing the top-level file does not change them."""
+        cutout_preprocessor_factory("my_dataset")
+        changed = dataclasses.replace(preprocessing_settings, snr_threshold=10.0, selection="non_contaminant")
+        preprocessing_toml.write_text(tomli_w.dumps(dataclasses.asdict(changed)), encoding="utf-8")
+        assert cutout_preprocessor_factory("my_dataset").settings == preprocessing_settings
+        assert cutout_preprocessor_factory("other_dataset").settings == changed
+
+
 class TestOutputLocations:
     """
-    Tests where CutoutPreprocessor.apply_preprocessing saves the cleaned dataset, its cuts summary and its cosmology.
-    Loading the cutouts, computing the flags and writing the HDF5 file are monkeypatched out, so these tests check only
-    the locations written to and the cosmology the flags are given.
+    Tests where CutoutPreprocessor.apply_preprocessing saves the cleaned dataset, its cuts summary and its cosmology,
+    and that its cuts are the settings' thresholds. Loading the cutouts, computing the flags and writing the HDF5 file
+    are monkeypatched out, so these tests check only the cuts, the locations written to and the cosmology the flags are
+    given.
     """
 
     @staticmethod
-    def _run(cp, monkeypatch, output_file_path):
+    def _run(cp, monkeypatch, rows=None):
         """
-        Run apply_preprocessing on one source that passes every cut; return the path the dataset was saved to, and the
-        cosmology the flags were computed with.
+        Run apply_preprocessing on sources whose flags are given (by default one source that passes every cut); return
+        what was saved - the path and the indices of the sources kept - and the cosmology the flags were computed with.
         """
-        dataset = pd.DataFrame([{'index': 0, 'pixel_values': np.ones((2, 2)), 'broken': False, 'incomplete': False,
-                                 'size': 10.0, 'S/N': 100.0, 'peak_flux': 1.0, 'rlagn': True}])
-        monkeypatch.setattr(cp, "_load_initial_dataset", lambda catalogue_path: (dataset, np.zeros(1), None))
+        rows = rows or [{'S/N': 100.0, 'peak_flux': 1.0}]
+        dataset = pd.DataFrame([{'index': i, 'pixel_values': np.ones((2, 2)), 'broken': False, 'incomplete': False,
+                                 'size': 10.0, 'rlagn': True, **row} for i, row in enumerate(rows)])
+        monkeypatch.setattr(cp, "_load_initial_dataset", lambda catalogue_path: (dataset, np.zeros(len(rows)), None))
         flag_cosmologies = []
         monkeypatch.setattr(cp, "_compute_iterative_flags",
                             lambda dataset, cat_info, cosmo: flag_cosmologies.append(cosmo))
-        saved_paths = []
-        monkeypatch.setattr(du, "save_to_hdf5", lambda **kwargs: saved_paths.append(kwargs["save_path"]))
+        saved = []
+        monkeypatch.setattr(du, "save_to_hdf5", lambda **kwargs: saved.append(kwargs))
 
-        cp.apply_preprocessing(output_file_path=output_file_path)
+        cp.apply_preprocessing()
 
-        assert len(saved_paths) == 1 and len(flag_cosmologies) == 1
-        return saved_paths[0], flag_cosmologies[0]
+        assert len(saved) == 1 and len(flag_cosmologies) == 1
+        return saved[0], flag_cosmologies[0]
 
-    @pytest.mark.parametrize("selection, dataset_name", [
-        ({}, "snr5_peak500_inclusive"),
-        ({"exclusive": True}, "snr5_peak500_exclusive"),
-        ({"drop_contaminants_only": True}, "snr5_peak500_noncontaminant"),
-    ])
-    def test_default_saves_a_dataset_named_after_its_cuts(self, cutout_preprocessor_factory, monkeypatch, workspace,
-                                                          cosmology_toml, selection, dataset_name):
+    def test_saves_the_dataset_and_its_cuts_summary_in_its_folder(self, cutout_preprocessor_factory, monkeypatch):
+        """Test that the dataset is saved, with its cuts summary, at the dataset locations in paths.py."""
+        cp = cutout_preprocessor_factory("my_dataset", drop_foreign_contaminated=False, drop_cropped=False)
+
+        saved, _ = self._run(cp, monkeypatch)
+
+        assert saved["save_path"] == paths.dataset_h5("my_dataset")
+        assert paths.dataset_cuts("my_dataset").is_file()
+
+    def test_cuts_are_the_settings_thresholds(self, cutout_preprocessor_factory, monkeypatch):
         """
-        Test that "default" names the dataset after its cuts and saves it, with its cuts summary, at the dataset
-        locations in paths.py, making the datasets folder if needed.
+        Test that the S/N and peak flux cuts are the settings' thresholds: S/N at least snr_threshold, and peak flux at
+        most peak_flux_threshold, both inclusive.
         """
-        cp = cutout_preprocessor_factory(drop_foreign_contaminated=False, drop_cropped=False, **selection)
+        cp = cutout_preprocessor_factory(snr_threshold=6.0, peak_flux_threshold=300.0,
+                                         drop_foreign_contaminated=False, drop_cropped=False)
+        rows = [{'S/N': 5.9, 'peak_flux': 100.0}, {'S/N': 6.0, 'peak_flux': 100.0},
+                {'S/N': 8.0, 'peak_flux': 300.0}, {'S/N': 8.0, 'peak_flux': 300.1}]
 
-        saved_path, _ = self._run(cp, monkeypatch, "default")
+        saved, _ = self._run(cp, monkeypatch, rows)
 
-        assert saved_path == paths.dataset_h5(dataset_name)
-        assert paths.dataset_cuts(dataset_name).exists()
+        assert list(saved["indices"]) == [1, 2]
 
-    @pytest.mark.parametrize("as_argument", [lambda path: path, str], ids=["Path", "str"])
-    def test_given_path_keeps_its_cuts_summary_beside_it(self, cutout_preprocessor_factory, monkeypatch, tmp_path,
-                                                         cosmology_toml, as_argument):
-        """Test that a given path is saved to as is, with its cuts summary beside it, making its folder if needed."""
-        cp = cutout_preprocessor_factory(drop_foreign_contaminated=False, drop_cropped=False)
-        output_path = tmp_path / "new_folder" / "my_dataset.h5"
+    def test_rebuilding_makes_the_cuts_already_frozen(self, cutout_preprocessor_factory, monkeypatch,
+                                                      preprocessing_settings):
+        """Test that rebuilding a dataset applies the cuts frozen in its folder, not the top-level ones."""
+        frozen = dataclasses.replace(preprocessing_settings, snr_threshold=10.0, drop_foreign_contaminated=False,
+                                     drop_cropped=False)
+        path = paths.dataset_dir("my_dataset", create=True) / paths.PREPROCESSING_CONFIG.name
+        path.write_text(tomli_w.dumps(dataclasses.asdict(frozen)), encoding="utf-8")
+        cp = cutout_preprocessor_factory("my_dataset")
 
-        saved_path, _ = self._run(cp, monkeypatch, as_argument(output_path))
+        saved, _ = self._run(cp, monkeypatch, [{'S/N': 7.0, 'peak_flux': 1.0}, {'S/N': 12.0, 'peak_flux': 1.0}])
 
-        assert saved_path == output_path
-        assert (tmp_path / "new_folder" / "my_dataset.txt").exists()
+        assert list(saved["indices"]) == [1]
 
-    def test_no_path_saves_to_the_default_dataset(self, cutout_preprocessor_factory, monkeypatch, tmp_path,
-                                                  cosmology_toml):
-        """Test that no output path means the default dataset, paths.DATASET_PATH_H5, with its cuts summary beside it."""
-        default_path = tmp_path / "datasets" / "default_dataset.h5"
-        monkeypatch.setattr(paths, "DATASET_PATH_H5", default_path)
-        cp = cutout_preprocessor_factory(drop_foreign_contaminated=False, drop_cropped=False)
-
-        saved_path, _ = self._run(cp, monkeypatch, None)
-
-        assert saved_path == default_path
-        assert default_path.with_suffix(".txt").exists()
-
-    def test_freezes_the_cosmology_beside_the_dataset(self, cutout_preprocessor_factory, monkeypatch, workspace,
-                                                      cosmology_toml, cosmology_settings, flat_lcdm_cosmo):
+    def test_freezes_the_cosmology_beside_the_dataset(self, cutout_preprocessor_factory, monkeypatch,
+                                                      cosmology_settings, flat_lcdm_cosmo):
         """
         Test that the top-level cosmology is frozen into the dataset's folder on first use, and is the one the flags
         are computed with.
         """
-        cp = cutout_preprocessor_factory(drop_foreign_contaminated=False, drop_cropped=False)
+        cp = cutout_preprocessor_factory("my_dataset", drop_foreign_contaminated=False, drop_cropped=False)
 
-        _, flag_cosmology = self._run(cp, monkeypatch, "default")
+        _, flag_cosmology = self._run(cp, monkeypatch)
 
-        frozen = paths.dataset_dir("snr5_peak500_inclusive") / paths.COSMOLOGY_CONFIG.name
+        frozen = paths.dataset_dir("my_dataset") / paths.COSMOLOGY_CONFIG.name
         assert CosmologySettings.from_toml(frozen) == cosmology_settings
         assert flag_cosmology == flat_lcdm_cosmo
 
     def test_flags_use_the_cosmology_already_frozen_beside_the_dataset(self, cutout_preprocessor_factory, monkeypatch,
-                                                                         workspace, cosmology_toml):
+                                                                         workspace):
         """
         Test that rebuilding a dataset computes its flags with the cosmology frozen in its folder, not the top-level
         one.
         """
         frozen_settings = CosmologySettings(h=0.5, Tcmb0=0.0, Om0=0.25, alpha=0.8)
-        frozen = paths.dataset_dir("snr5_peak500_inclusive", create=True) / paths.COSMOLOGY_CONFIG.name
+        frozen = paths.dataset_dir("my_dataset", create=True) / paths.COSMOLOGY_CONFIG.name
         frozen.write_text(tomli_w.dumps(dataclasses.asdict(frozen_settings)), encoding="utf-8")
-        cp = cutout_preprocessor_factory(drop_foreign_contaminated=False, drop_cropped=False)
+        cp = cutout_preprocessor_factory("my_dataset", drop_foreign_contaminated=False, drop_cropped=False)
 
-        _, flag_cosmology = self._run(cp, monkeypatch, "default")
+        _, flag_cosmology = self._run(cp, monkeypatch)
 
         assert flag_cosmology == frozen_settings.to_astropy()
+
+
+class TestCommandLine:
+    """Tests for the command line: the dataset to build, and how to compute its flags."""
+
+    def test_dataset_is_required(self):
+        """Test that the dataset to build must be named."""
+        with pytest.raises(SystemExit):
+            _build_argument_parser().parse_args([])
+
+    @pytest.mark.parametrize("argv, vectorised", [(["--dataset", "d"], False),
+                                                  (["--dataset", "d", "--vectorised"], True)])
+    def test_dataset_and_vectorised_are_parsed(self, argv, vectorised):
+        """Test that the dataset name is parsed, and that flags are computed one by one unless --vectorised is given."""
+        assert _build_argument_parser().parse_args(argv) == argparse.Namespace(dataset="d", vectorised=vectorised)
+
+    @pytest.mark.parametrize("cut", [["--snr-threshold", "3"], ["--exclusive"], ["--keep-cropped"],
+                                     ["--output-file-path", "x.h5"]])
+    def test_cuts_are_not_given_on_the_command_line(self, cut):
+        """Test that the cuts and the output file are not command-line options: they come from the dataset's folder."""
+        with pytest.raises(SystemExit):
+            _build_argument_parser().parse_args(["--dataset", "d", *cut])

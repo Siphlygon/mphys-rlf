@@ -7,6 +7,7 @@ make unit tests slow), these fixtures write small temp files and monkeypatch dif
 believes it's reading the real thing.
 """
 import dataclasses
+import itertools
 
 import astropy.cosmology
 import matplotlib
@@ -22,6 +23,7 @@ matplotlib.use("Agg")
 
 from diffracc.settings.completeness import CompletenessSettings
 from diffracc.settings.cosmology import CosmologySettings
+from diffracc.settings.preprocessing import PreprocessingSettings
 from diffracc.settings.pybdsf import PyBDSFSettings
 from diffracc.settings.rlf import RLFSettings
 from diffracc.utils import paths
@@ -278,12 +280,45 @@ def completeness_estimator_factory(monkeypatch, completeness_config_path, comple
 
 
 @pytest.fixture
-def cutout_preprocessor_factory():
-    """Returns a factory function that builds a CutoutPreprocessor with the given cuts."""
+def preprocessing_settings() -> PreprocessingSettings:
+    """
+    The default cuts for reuse across tests: S/N of at least 5, peak flux of at most 500 mJy/beam, the inclusive RLAGN
+    selection, and both cutout-quality drops at 5 sigma.
+    """
+    return PreprocessingSettings(snr_threshold=5.0, peak_flux_threshold=500.0, selection="rlagn_inclusive",
+                                 drop_foreign_contaminated=True, foreign_sigma_threshold=5.0, drop_cropped=True)
+
+
+@pytest.fixture
+def preprocessing_toml(workspace, preprocessing_settings, monkeypatch):
+    """
+    Write the test cuts as the temporary repo's top-level preprocessing.toml, point paths.PREPROCESSING_CONFIG and
+    PreprocessingSettings (which keeps the path it was defined with) at it, and return its path.
+    """
+    path = paths.CONFIGS_PARENT / paths.PREPROCESSING_CONFIG.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(dataclasses.asdict(preprocessing_settings)), encoding="utf-8")
+    monkeypatch.setattr(paths, "PREPROCESSING_CONFIG", path)
+    monkeypatch.setattr(PreprocessingSettings, "TOP_LEVEL", path)
+    return path
+
+
+@pytest.fixture
+def cutout_preprocessor_factory(workspace, cosmology_toml, preprocessing_toml):
+    """
+    Returns a factory function that builds a CutoutPreprocessor for a dataset in the temporary workspace, with the test
+    cosmology and the test cuts, changing any cuts given. Changed cuts are frozen into the dataset's folder as
+    overrides, as they would be on a dataset's first build, so each call without a dataset name gets a fresh dataset.
+    """
     from diffracc.data.apply_preprocessing import CutoutPreprocessor
 
-    def _make(**kwargs) -> CutoutPreprocessor:
-        return CutoutPreprocessor(**kwargs)
+    names = (f"dataset{i}" for i in itertools.count())
+
+    def _make(dataset: str | None = None, **changes) -> CutoutPreprocessor:
+        dataset = next(names) if dataset is None else dataset
+        if changes:
+            PreprocessingSettings.load(paths.dataset_dir(dataset), overrides=changes)
+        return CutoutPreprocessor(dataset)
 
     return _make
 

@@ -10,6 +10,7 @@ from tqdm import tqdm
 
 from ..rlf.agn_selection import select_non_contaminants, select_rlagn
 from ..settings.cosmology import CosmologySettings
+from ..settings.preprocessing import PreprocessingSettings
 from ..utils import data_utils as du
 from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
@@ -22,57 +23,26 @@ _NUM_RES_SOURCES = 314969  # number of resolved sources in the Hardcastle 2023 c
 class CutoutPreprocessor:
     """
     A class that takes cutouts of resolved sources from the Hardcastle 2023 dataset and applies pre-processing steps to
-    select images suitable for training the diffusion model on based on a range of criteria.
+    select images suitable for training the diffusion model on, building one named training dataset.
     """
-    def __init__(self,
-                 snr_threshold: float = 5,
-                 peak_flux_threshold: float = 500,
-                 exclusive: bool = False,
-                 drop_contaminants_only: bool = False,
-                 foreign_sigma_threshold: float = 5,
-                 drop_foreign_contaminated: bool = True,
-                 drop_cropped: bool = True):
+    def __init__(self, dataset: str):
         """
-        A class that takes cutouts of resolved sources from the Hardcastle 2023 dataset and applies pre-processing steps
-        to select images suitable for training the diffusion model on based on a range of criteria.
+        Prepare to build a training dataset, with the preprocessing settings (which cuts are made) and the cosmology
+        (for the RLAGN selection) frozen into its folder. Rebuilding a dataset therefore makes the cuts it was first
+        built with; see `PreprocessingSettings` for what they are.
 
         Parameters
         ----------
-        snr_threshold : float, optional
-            The signal-to-noise ratio threshold for selecting images, by default 5
-        peak_flux_threshold : float, optional
-            The maximum peak flux threshold for selecting images, by default 500 mJy/beam.
-        exclusive : bool, optional
-            Whether to use exclusive criteria for RLAGN selection, by default False. Ignored when
-            `drop_contaminants_only` is True.
-        drop_contaminants_only : bool, optional
-            Selects on "is this source NOT a known contaminant?" (agn_selection.select_non_contaminants) rather than
-            "is this source in the H25 RLAGN sample?" (agn_selection.select_rlagn), by default False. The RLAGN-sample
-            question requires a source to pass H25's sample gate - total flux > 1.1 mJy, z > 0.01, and finite WISE
-            magnitudes and luminosity - before it can be classified, so every source without a WISE cross-match or a
-            redshift is dropped. That is correct for the luminosity function but discards a large, non-random fraction
-            of the images when building a training set, so this mode instead removes only the sources positively
-            identified as SFG or RQQ and keeps everything it cannot classify.
-        foreign_sigma_threshold : float, optional
-            Detection threshold (in units of the local island rms) for a foreign radio component to count as
-            contamination, by default 5. See `diffracc.data.contamination`.
-        drop_foreign_contaminated : bool, optional
-            Whether to drop cutouts that contain a foreign (neighbour) source detected above `foreign_sigma_threshold`,
-            by default True. Uses the component catalogue's `Parent_Source` association.
-        drop_cropped : bool, optional
-            Whether to drop cutouts in which the source's own fitted emission crosses the frame edge, by default True.
-            An exact per-component ellipse test that catches off-centre asymmetric sources the `size <= 120` gate misses.
+        dataset : str
+            The name of the dataset to build, whose folder (`paths.dataset_dir`) holds the dataset, its cuts summary
+            and its settings.
         """
         # change to DEBUG for more verbose output, INFO for normal operation, WARNING to suppress most messages
         self.logger = get_logger('CutoutPreprocessor', LoggingLevels.INFO.value)
 
-        self.snr_threshold = snr_threshold
-        self.peak_flux_threshold = peak_flux_threshold
-        self.exclusive = exclusive
-        self.drop_contaminants_only = drop_contaminants_only
-        self.foreign_sigma_threshold = foreign_sigma_threshold
-        self.drop_foreign_contaminated = drop_foreign_contaminated
-        self.drop_cropped = drop_cropped
+        self.dataset = dataset
+        self.settings = PreprocessingSettings.load(paths.dataset_dir(dataset))
+        self.cosmology = CosmologySettings.load(paths.dataset_dir(dataset))
 
     # --------- DATA LOADING ----------
     def _load_catalogue_from_fits(self,
@@ -343,7 +313,7 @@ class CutoutPreprocessor:
         Apply the configured source selection, returning the boolean keep-mask written to the dataset's 'rlagn' column.
 
         Shared by both the vectorised and iterative flag paths so the two can never drift apart on which selection they
-        apply. See the `drop_contaminants_only` parameter on __init__ for what the two selections mean.
+        apply. See `PreprocessingSettings.selection` for what the selections mean.
 
         Parameters
         ----------
@@ -365,14 +335,15 @@ class CutoutPreprocessor:
         np.ndarray
             A boolean mask of the sources to keep.
         """
-        if self.drop_contaminants_only:
+        if self.settings.selection == "non_contaminant":
             return select_non_contaminants(wise1_mag, wise2_mag, wise3_mag, wise3_magerr,
                                            luminosities, redshifts, tot_fluxes, cosmo=cosmo)
 
-        # select_rlagn handles missing WISE/luminosity/redshift data itself, respecting self.exclusive
+        # select_rlagn handles missing WISE/luminosity/redshift data itself; the exclusive selection drops sources with
+        # too little W3 data to classify, and the inclusive one keeps them
         return select_rlagn(wise1_mag, wise2_mag, wise3_mag, wise3_magerr,
                             luminosities, redshifts, tot_fluxes,
-                            cosmo=cosmo, exclusive=self.exclusive)[0]
+                            cosmo=cosmo, exclusive=self.settings.selection == "rlagn_exclusive")[0]
 
 
     # ---------- MAIN PROCESSING ----------
@@ -520,12 +491,12 @@ class CutoutPreprocessor:
         dataset : pd.DataFrame
             The dataset whose `foreign_contaminant` and `cropped` columns are to be filled.
         """
-        if not (self.drop_foreign_contaminated or self.drop_cropped):
+        if not (self.settings.drop_foreign_contaminated or self.settings.drop_cropped):
             self.logger.info("Foreign-contamination and cropping drops both disabled; skipping their flags.")
             return
 
         self.logger.info("Computing foreign-contamination and cropping flags from the component catalogue...")
-        flags = cutout_quality.compute_from_catalogues(sigma_threshold=self.foreign_sigma_threshold)
+        flags = cutout_quality.compute_from_catalogues(sigma_threshold=self.settings.foreign_sigma_threshold)
         assert len(flags) == len(dataset), (
             f"Contamination flags ({len(flags)}) are not aligned with the dataset ({len(dataset)}); expected one "
             "resolved source per row in the same order.")
@@ -537,11 +508,11 @@ class CutoutPreprocessor:
     def apply_preprocessing(self,
                             vectorised: bool = False,
                             catalogue_path: Path = paths.STRIPPED_CATALOGUE_PATH,
-                            output_file_path: Path | str | None = None,
                             save_context: bool = True):
         """
-        Applies the pre-processing steps to the Hardcastle dataset, filtering out images that do not meet the specified
-        criteria and saving the cleaned dataset to an HDF5 file.
+        Applies the pre-processing steps to the Hardcastle dataset, filtering out images that do not meet the cuts in
+        the dataset's settings and saving the cleaned dataset to its HDF5 file (`paths.dataset_h5`), with a summary of
+        how many sources each cut removed (`paths.dataset_cuts`).
 
         Parameters
         ----------
@@ -549,38 +520,12 @@ class CutoutPreprocessor:
             Whether to use the vectorised approach for computing flags, by default False,
         catalogue_path : Path, optional
             The path to the catalogue file, by default `paths.STRIPPED_CATALOGUE_PATH`.
-        output_file_path : Path | str | None, optional
-            The path to save the cleaned dataset file, with its cuts summary saved beside it as a .txt file. By default
-            None, which saves to `paths.DATASET_PATH_H5`. If set to "default", the dataset is named after the filtering
-            criteria (e.g. "snr5_peak500_inclusive") and saved to `paths.dataset_h5(name)`, with its cuts summary at
-            `paths.dataset_cuts(name)`.
-
-        The RLAGN selection's cosmology is frozen into the dataset file's folder on first use, so rebuilding a dataset
-        uses the cosmology it was built with (see `CosmologySettings`).
+        save_context : bool, optional
+            Whether to save the summary of how many sources each cut removed, by default True.
         """
-        if output_file_path == "default":
-            # The selection tag has to distinguish all three modes, or two runs differing only in selection would
-            # silently overwrite each other's dataset.
-            if self.drop_contaminants_only:
-                selection_tag = 'noncontaminant'
-            else:
-                selection_tag = 'exclusive' if self.exclusive else 'inclusive'
-            dataset_name = (
-                f"snr{int(self.snr_threshold)}" +
-                f"_peak{int(self.peak_flux_threshold)}" +
-                f"_{selection_tag}"
-            )
-            output_file_path = paths.dataset_h5(dataset_name, create=True)
-            context_file_path = paths.dataset_cuts(dataset_name, create=True)
-        else:
-            # A given file, or the default dataset, keeps its cuts summary beside it
-            if output_file_path is None:
-                output_file_path = paths.DATASET_PATH_H5
-            output_file_path = Path(output_file_path)
-            output_file_path.parent.mkdir(parents=True, exist_ok=True)
-            context_file_path = output_file_path.with_suffix('.txt')
-
-        cosmo = CosmologySettings.load(output_file_path.parent).to_astropy()
+        output_file_path = paths.dataset_h5(self.dataset, create=True)
+        context_file_path = paths.dataset_cuts(self.dataset, create=True)
+        cosmo = self.cosmology.to_astropy()
 
         # Load the initial dataset with pixel values
         dataset, cat_info, cat_columns = self._load_initial_dataset(catalogue_path)
@@ -602,10 +547,10 @@ class CutoutPreprocessor:
             ~dataset["broken"],
             ~dataset["incomplete"],
             (dataset["size"] <= 120), # max size of a cutout
-            ~dataset["foreign_contaminant"] if self.drop_foreign_contaminated else keep_all,
-            ~dataset["cropped"] if self.drop_cropped else keep_all,
-            (dataset["peak_flux"] <= self.peak_flux_threshold),
-            (dataset["S/N"] >= self.snr_threshold),
+            ~dataset["foreign_contaminant"] if self.settings.drop_foreign_contaminated else keep_all,
+            ~dataset["cropped"] if self.settings.drop_cropped else keep_all,
+            (dataset["peak_flux"] <= self.settings.peak_flux_threshold),
+            (dataset["S/N"] >= self.settings.snr_threshold),
             dataset["rlagn"],
         ]
 
@@ -676,63 +621,18 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     argparse.ArgumentParser
         The argument parser with the defined command-line arguments and their descriptions.
     """
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description="Build a training dataset from the DR2 cutouts, with the cuts in its "
+                                     "preprocessing settings (configs/preprocessing.toml, frozen into the dataset's "
+                                     "folder on its first build).")
+    parser.add_argument(
+        "--dataset",
+        help="The name of the dataset to build: its folder (paths.dataset_dir) holds the dataset, its cuts summary and "
+        "its frozen settings.",
+        required=True
+    )
     parser.add_argument(
         "--vectorised",
         help="Whether to use vectorised flag computation, which is faster but more memory intensive. Default False.",
-        action='store_true'
-    )
-    parser.add_argument(
-        "--catalogue-path",
-        help=f"The path to the catalogue file, as a .h5 or .fits file. Default {paths.STRIPPED_CATALOGUE_PATH}",
-        type=Path,
-        default=paths.STRIPPED_CATALOGUE_PATH
-    )
-    parser.add_argument(
-        "--output-file-path",
-        help="The path to save the cleaned dataset file, as a .h5 file. Default: a dataset named after the filtering "
-        "criteria (e.g. snr5_peak500_inclusive), saved to paths.dataset_h5.",
-        type=Path,
-        default=None
-    )
-    parser.add_argument(
-        "--snr-threshold",
-        help="The S/N threshold to apply when filtering the dataset. Default 5.",
-        type=float,
-        default=5
-    )
-    parser.add_argument(
-        "--exclusive",
-        help="Whether to apply the RLAGN selection exclusively (i.e., only sources which have proper W3 detections are "
-        "included) or inclusively (i.e., including sources with insufficient W3 detection data). Default False "
-        "(inclusive). Only applicable if --drop-contaminants-only is not True, which it is by default.",
-        action='store_true'
-    )
-    parser.add_argument(
-        "--drop-contaminants-only",
-        help="Keep every source except those positively identified as an SFG or RQQ, instead of keeping only sources "
-        "confirmed to be in the H25 RLAGN sample. This is in the interest of some level of quality control while "
-        "including enough images to build a training dataset. If False, defaults to the H25 RLAGN sample selection "
-        "controlled by --exclusive. Default False.",
-        action='store_true'
-    )
-    parser.add_argument(
-        "--foreign-sigma-threshold",
-        help="Detection threshold (in local island rms) for a foreign radio component to count as contamination. "
-        "Default 5.",
-        type=float,
-        default=5
-    )
-    parser.add_argument(
-        "--keep-foreign-contaminated",
-        help="Do NOT drop cutouts that contain a foreign (neighbour) source above --foreign-sigma-threshold. By "
-        "default such cutouts are removed using the component catalogue's Parent_Source association.",
-        action='store_true'
-    )
-    parser.add_argument(
-        "--keep-cropped",
-        help="Do NOT drop cutouts whose source's own fitted emission crosses the frame edge. By default such cutouts "
-        "are removed via the exact per-component ellipse test.",
         action='store_true'
     )
     return parser
@@ -742,13 +642,6 @@ if __name__ == "__main__":
     parser = _build_argument_parser()
     args = parser.parse_args()
 
-    preprocessor = CutoutPreprocessor(snr_threshold=args.snr_threshold,
-                                      exclusive=args.exclusive,
-                                      drop_contaminants_only=args.drop_contaminants_only,
-                                      foreign_sigma_threshold=args.foreign_sigma_threshold,
-                                      drop_foreign_contaminated=not args.keep_foreign_contaminated,
-                                      drop_cropped=not args.keep_cropped)
-    preprocessor.apply_preprocessing(vectorised=args.vectorised,
-                                     catalogue_path=args.catalogue_path,
-                                     output_file_path="default" if args.output_file_path is None else args.output_file_path)
+    preprocessor = CutoutPreprocessor(args.dataset)
+    preprocessor.apply_preprocessing(vectorised=args.vectorised)
     preprocessor.logger.info('done')

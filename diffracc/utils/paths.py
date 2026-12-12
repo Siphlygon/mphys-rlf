@@ -42,6 +42,7 @@ COSMOLOGY_CONFIG = CONFIGS_PARENT / "cosmology.toml"
 PYBDSF_CONFIG = CONFIGS_PARENT / "pybdsf.toml"
 COMPLETENESS_CONFIG = CONFIGS_PARENT / "completeness.toml"
 RLF_CONFIG = CONFIGS_PARENT / "rlf.toml"
+PREPROCESSING_CONFIG = CONFIGS_PARENT / "preprocessing.toml"
 
 # Model Names of models to download and copy
 MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
@@ -542,7 +543,8 @@ def maxvals_file(run: str, create: bool = False) -> Path:
 # ---------- DATASETS ----------
 def dataset_dir(name: str, create: bool = False) -> Path:
     """
-    A training dataset's folder: its HDF5 file, its cuts summary, its flux transform and its cache.
+    A training dataset's folder: its HDF5 file, its cuts summary, the preprocessing and cosmology settings frozen for
+    it, its flux transform and its cache.
 
     Parameters
     ----------
