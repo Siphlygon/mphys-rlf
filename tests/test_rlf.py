@@ -9,12 +9,13 @@ import dataclasses
 import inspect
 import json
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from astropy import units as u
 
 from diffracc.rlf.rlf import FIT_PARAM_NAMES, RLF, WHOLE_SKY_DEG2, _dumps_in_rows, write_rlf_json
-from diffracc.rlf.rlf_constants import shimwell_data
+from diffracc.rlf.rlf_constants import colors, shimwell_data
 from diffracc.settings.cosmology import CosmologySettings
 from diffracc.utils import functions as func
 
@@ -446,3 +447,89 @@ class TestWriteRlfJson:
         assert json.loads(text) == payload
         assert '"note": "a [ b, c ] d",' in text.splitlines()[1]
 
+
+# alpha, beta, Log10C, Log10Lstar, alphaD, alphaL of an evolving double power law (functions.rlf_power_law_evolution)
+TRUE_EVOLUTION = (0.5, 1.5, -5.5, 26.0, 1.0, 0.5)
+
+
+def _with_evolving_phi(rlf: RLF) -> RLF:
+    """
+    Test helper: give an RLF a phi that is exactly the evolving double power law TRUE_EVOLUTION at each bin's
+    luminosity and redshift centres, with a 5% error, as fit_rlf fits it.
+    """
+    l_centres = (rlf.l_bins[:-1] + rlf.l_bins[1:]) / 2
+    z_centres = (rlf.z_bins[:-1] + rlf.z_bins[1:]) / 2
+    luminosities, redshifts = np.meshgrid(l_centres, z_centres)
+    rlf.phi = func.rlf_power_law_evolution((luminosities, redshifts), *TRUE_EVOLUTION)
+    rlf.phi_err = 0.05 * rlf.phi
+    return rlf
+
+
+class TestEvolutionFit:
+    """
+    Tests the evolving double power law fitted across all redshift bins at once (fit_rlf), which is kept apart from the
+    double power law fitted to each redshift bin (fit_rlf_individually), the fit rlf.json records.
+    """
+
+    def test_fit_reproduces_an_evolving_rlf(self, rlf_factory):
+        """Test that fit_rlf finds an evolving double power law that reproduces phi when phi is exactly one."""
+        rlf = _with_evolving_phi(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL))
+        rlf.fit_rlf()
+        assert rlf.evolution_fit_params.shape == (6, 2)
+        l_centres = (rlf.l_bins[:-1] + rlf.l_bins[1:]) / 2
+        z_centres = (rlf.z_bins[:-1] + rlf.z_bins[1:]) / 2
+        fitted = func.rlf_power_law_evolution(np.meshgrid(l_centres, z_centres), *rlf.evolution_fit_params[:, 0])
+        np.testing.assert_allclose(fitted, rlf.phi, rtol=1e-3)
+
+    def test_fit_leaves_the_per_bin_fits_and_the_result_alone(self, rlf_factory):
+        """
+        Test that fitting the evolving model changes neither the fits to each redshift bin nor the result written to
+        rlf.json, which records those fits.
+        """
+        rlf = _with_evolving_phi(_with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL)))
+        per_bin, result = rlf.rlf_fit_params.copy(), rlf.result()
+
+        rlf.fit_rlf()
+
+        np.testing.assert_array_equal(rlf.rlf_fit_params, per_bin)
+        assert rlf.result() == result
+
+    def test_no_evolution_fit_until_fitted(self, rlf_factory):
+        """Test that an RLF has no evolution fit until fit_rlf is run."""
+        assert rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL).evolution_fit_params is None
+
+    def test_calculating_clears_an_evolution_fit(self, rlf_factory):
+        """Test that recalculating the RLF drops an evolution fit, which was fitted to the previous phi."""
+        rng = np.random.default_rng(3)
+        fluxes, redshifts = 10 ** rng.uniform(-3, -1, 100), rng.uniform(0.02, 0.98, 100)
+        resolved = rng.random(100) > 0.5
+        rlf = rlf_factory(fluxes, redshifts, np.zeros_like(fluxes), resolved)
+        rlf.evolution_fit_params = np.ones((6, 2))
+        np.random.seed(0)
+        rlf.calculate_rlf(plot_rlf=False)
+        assert rlf.evolution_fit_params is None
+
+    @pytest.mark.parametrize("evolution_fitted", [False, True])
+    def test_plot_draws_the_evolution_model_once_fitted(self, rlf_factory, evolution_fitted):
+        """
+        Test that each redshift bin's curve is the evolving model at the bin's centre once fit_rlf has run, and the
+        bin's own fitted double power law otherwise.
+        """
+        rlf = _with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL))
+        if evolution_fitted:
+            rlf.evolution_fit_params = np.array([TRUE_EVOLUTION, np.zeros(6)]).T
+        fig, ax = plt.subplots()
+
+        rlf.plot_rlf("test", colors, ax)
+
+        luminosities = np.geomspace(rlf.l_bins[0], rlf.l_bins[-1], num=100)
+        z_centres = (rlf.z_bins[:-1] + rlf.z_bins[1:]) / 2
+        curves = [line for line in ax.lines if line.get_marker() in ("None", None, "")]
+        assert len(curves) == rlf.n_z_bins
+        for i_z, curve in enumerate(curves):
+            if evolution_fitted:
+                expected = func.rlf_power_law_evolution((luminosities, z_centres[i_z]), *TRUE_EVOLUTION)
+            else:
+                expected = func.rlf_power_law(luminosities, *rlf.rlf_fit_params[i_z, :, 0])
+            np.testing.assert_allclose(curve.get_ydata(), expected)
+        plt.close(fig)

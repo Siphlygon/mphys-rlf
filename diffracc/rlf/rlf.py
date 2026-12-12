@@ -152,6 +152,8 @@ class RLF:
         self.rlf_fit_params = np.zeros((self.n_z_bins, 4, 2))
         # the reduced chi squared of each redshift bin's fit, set once the RLF is calculated and fitted
         self.chi_sqr = None
+        # the evolving double power law fitted across all redshift bins at once (fit_rlf), once it has been fitted
+        self.evolution_fit_params = None
 
 
     @property
@@ -480,9 +482,10 @@ class RLF:
         """
         self.logger.info(f"Starting '{'1/Va' if self.vmax_method else 'P&C2000'}' RLF calculation")
 
-        # reset phi in case it's not our first time calling this
+        # reset phi in case it's not our first time calling this, and any evolution fit made to the previous phi
         self.phi = np.zeros((self.n_z_bins, self.n_lum_bins))
         self.counts = np.zeros((self.n_z_bins, self.n_lum_bins))
+        self.evolution_fit_params = None
 
         redshifts, luminosities, resolved = self._preprocess_sources()
 
@@ -741,7 +744,8 @@ class RLF:
         """
         Fit a dual power law to the RLFs across all redshift bins, using the function rlf_power_law_evolution. The
         parameters are fitted using scipy's curve_fit function, with initial guesses and bounds provided. The fitted
-        parameters and their errors are stored in self.rlf_fit_params, and the results are logged.
+        parameters and their errors are stored in self.evolution_fit_params, apart from the fits to each redshift bin
+        (self.rlf_fit_params, see fit_rlf_individually), and the results are logged.
         """
         self.logger.info('Fitting Parameters to RLFs')
 
@@ -765,7 +769,7 @@ class RLF:
         popt, perr = self._fit_and_log_params(func.rlf_power_law_evolution, xdata, ydata, yerr,
                                                p0=p0_powerlaw, bounds=bounds_powerlaw,
                                                param_names=param_names_powerlaw)
-        self.rlf_fit_params = np.array([popt, perr]).T
+        self.evolution_fit_params = np.array([popt, perr]).T
 
 
     # ---------- RESULTS ----------
@@ -816,7 +820,9 @@ class RLF:
                  output: str = 'rlf.png',
                  draw_ylabel: bool = True):
         """
-        Plot the Radio Luminosity Function (RLF) for each redshift bin, along with the fitted dual power law model.
+        Plot the Radio Luminosity Function (RLF) for each redshift bin, along with the fitted dual power law model: the
+        evolving model fitted across all redshift bins if fit_rlf has been run since the RLF was calculated, and
+        otherwise the model fitted to each redshift bin.
 
         Parameters
         ----------
@@ -846,13 +852,13 @@ class RLF:
         z_bin_centres = (self.z_bins[:-1] + self.z_bins[1:]) / 2
         for i_z in range(self.phi.shape[0]):
 
-            if self.rlf_fit_params.ndim == 3:
+            if self.evolution_fit_params is None:
                 fit_params = self.rlf_fit_params[i_z, :, 0]
                 fitted_rlf = func.rlf_power_law(luminosity_space, *fit_params)
             else:
                 redshift = bin_centres[i_z]
                 redshift_space = np.repeat(redshift, luminosity_space.shape[0])
-                fit_params = self.rlf_fit_params[:, 0]
+                fit_params = self.evolution_fit_params[:, 0]
                 #fn_powerlaw = func.rlf_pde if self.use_pde else func.rlf_ple
                 fn_powerlaw = func.rlf_power_law_evolution
                 fitted_rlf = fn_powerlaw((luminosity_space, z_bin_centres[i_z]), *fit_params)
