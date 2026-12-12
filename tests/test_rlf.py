@@ -7,12 +7,13 @@ suite far too slow.
 """
 import dataclasses
 import inspect
+import json
 
 import numpy as np
 import pytest
 from astropy import units as u
 
-from diffracc.rlf.rlf import RLF, WHOLE_SKY_DEG2
+from diffracc.rlf.rlf import FIT_PARAM_NAMES, RLF, WHOLE_SKY_DEG2, _dumps_in_rows, write_rlf_json
 from diffracc.rlf.rlf_constants import shimwell_data
 from diffracc.settings.cosmology import CosmologySettings
 from diffracc.utils import functions as func
@@ -266,3 +267,182 @@ class TestFitRlfIndividually:
         for i_z in range(rlf.n_z_bins):
             fitted_values = rlf.rlf_fit_params[i_z, :, 0]
             np.testing.assert_allclose(fitted_values, true_params, rtol=0.05)
+
+
+def _with_known_result(rlf: RLF) -> RLF:
+    """
+    Test helper: give an RLF a known result, as if calculated - counts, phi and its error per bin, and per redshift
+    bin the fitted parameters with errors and the reduced chi squared - with more significant figures than are
+    written.
+    """
+    shape = (rlf.n_z_bins, rlf.n_lum_bins)
+    rlf.counts = np.arange(np.prod(shape), dtype=float).reshape(shape)
+    rlf.phi = 1.234567e-6 * (1 + rlf.counts)
+    rlf.phi_err = 0.0567891 * rlf.phi
+    values = np.array([0.512345, 1.512345, -5.512345, 26.12345])
+    rlf.rlf_fit_params = np.stack([np.tile(values, (rlf.n_z_bins, 1)),
+                                   np.tile(0.0123456 * np.abs(values), (rlf.n_z_bins, 1))], axis=-1)
+    rlf.chi_sqr = np.linspace(1.234567, 9.876543, rlf.n_z_bins)
+    return rlf
+
+
+class TestResult:
+    """Tests for an estimate's result, as recorded in rlf.json: its tables, fits, rounding and method."""
+
+    @pytest.mark.parametrize("vmax_method, method", [(False, "page_carrera"), (True, "vmax")])
+    def test_method_names_the_estimate(self, rlf_factory, vmax_method, method):
+        """Test that an estimate is named "page_carrera" for Page & Carrera (2000), or "vmax" for 1/Vmax."""
+        assert rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, vmax_method=vmax_method).method == method
+
+    def test_an_uncalculated_rlf_has_no_result(self, rlf_factory):
+        """Test that asking for the result of an RLF that has not been calculated is refused."""
+        with pytest.raises(RuntimeError, match="calculate_rlf first"):
+            rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL).result()
+
+    def test_tables_have_a_row_per_redshift_bin_and_a_column_per_luminosity_bin(self, rlf_factory):
+        """
+        Test that the counts, phi and phi error are tables of one row per redshift bin and one column per luminosity
+        bin.
+        """
+        rlf = _with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL))
+        result = rlf.result()
+        for table in ("counts", "phi", "phi_err"):
+            assert len(result[table]) == rlf.n_z_bins
+            assert all(len(row) == rlf.n_lum_bins for row in result[table])
+
+    def test_counts_are_whole_numbers(self, rlf_factory):
+        """Test that the source counts are written as integers, matching the RLF's counts."""
+        rlf = _with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL))
+        counts = rlf.result()["counts"]
+        assert all(isinstance(count, int) for row in counts for count in row)
+        np.testing.assert_array_equal(counts, rlf.counts)
+
+    def test_phi_and_its_error_are_rounded_to_their_significant_figures(self, rlf_factory):
+        """Test that phi is rounded to 4 significant figures and its error to 2."""
+        rlf = _with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL))
+        result = rlf.result()
+        assert result["phi"][0][0] == 1.235e-06
+        assert result["phi_err"][0][0] == 7.0e-08
+        np.testing.assert_allclose(result["phi"], rlf.phi, rtol=5e-4)
+        np.testing.assert_allclose(result["phi_err"], rlf.phi_err, rtol=5e-2)
+
+    def test_fit_has_each_parameter_and_its_error_per_redshift_bin(self, rlf_factory):
+        """
+        Test that the fit gives each parameter (to 4 significant figures) and its error (to 2) as one list over the
+        redshift bins, and the reduced chi squared (to 3).
+        """
+        rlf = _with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL))
+        fit = rlf.result()["fit"]
+        expected_keys = [key for name in FIT_PARAM_NAMES for key in (name, f"{name}_err")] + ["reduced_chi_sqr"]
+        assert list(fit) == expected_keys
+        assert fit["alpha"] == [0.5123] * rlf.n_z_bins
+        assert fit["Log10Lstar"] == [26.12] * rlf.n_z_bins
+        assert fit["alpha_err"] == [0.0063] * rlf.n_z_bins
+        assert fit["reduced_chi_sqr"] == [1.23, 9.88]
+
+    def test_values_with_no_finite_estimate_are_none(self, rlf_factory):
+        """Test that NaN and infinite values - phi, its error, a fitted parameter or the chi squared - become None."""
+        rlf = _with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL))
+        rlf.phi[0, 0] = np.nan
+        rlf.phi_err[0, 1] = np.inf
+        rlf.rlf_fit_params[1, 0, 1] = np.nan
+        rlf.chi_sqr[0] = np.nan
+        result = rlf.result()
+        assert result["phi"][0][0] is None
+        assert result["phi_err"][0][1] is None
+        assert result["fit"]["alpha_err"][1] is None
+        assert result["fit"]["reduced_chi_sqr"][0] is None
+
+    def test_bias_is_recorded(self, rlf_factory):
+        """Test that the result records the bias the estimate was made with."""
+        rlf = _with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, bias=2))
+        assert rlf.result()["bias"] == 2.0
+
+
+class TestWriteRlfJson:
+    """Tests for writing the estimates of one RLF to rlf.json."""
+
+    @staticmethod
+    def _estimates(rlf_factory, **kwargs) -> list[RLF]:
+        """Test helper: a Page & Carrera and a 1/Vmax estimate of the same RLF, each with a known result."""
+        return [_with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, vmax_method=vmax, **kwargs))
+                for vmax in (False, True)]
+
+    def test_file_holds_the_units_the_bins_and_each_estimate_by_its_method(self, rlf_factory, rlf_settings, tmp_path):
+        """
+        Test that the file gives the units, the redshift edges, the luminosity edges as log10(W/Hz), and each
+        estimate's result under its method.
+        """
+        rlfs = self._estimates(rlf_factory)
+        path = write_rlf_json(tmp_path / "rlf.json", rlfs)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        assert list(data) == ["units", "z_edges", "log_lum_edges", "page_carrera", "vmax"]
+        assert data["units"] == {"phi": "Mpc^-3 dex^-1", "log_lum_edges": "log10(W/Hz)"}
+        assert data["z_edges"] == list(rlf_settings.z_edges)
+        np.testing.assert_allclose(data["log_lum_edges"], np.linspace(21.0, 29.0, rlf_settings.n_lum_bins + 1))
+        assert data["page_carrera"] == rlfs[0].result()
+        assert data["vmax"] == rlfs[1].result()
+
+    def test_each_row_of_a_table_is_one_line(self, rlf_factory, tmp_path):
+        """Test that each list of numbers - a table's row, the edges, a fitted parameter - is written on one line."""
+        rlfs = self._estimates(rlf_factory)
+        text = write_rlf_json(tmp_path / "rlf.json", rlfs).read_text(encoding="utf-8")
+        lines = [line.strip().rstrip(",") for line in text.splitlines()]
+        result = rlfs[0].result()
+        for row in result["counts"] + result["phi"] + result["phi_err"]:
+            assert json.dumps(row) in lines
+        assert f'"alpha": {json.dumps(result["fit"]["alpha"])}' in lines
+        assert f'"z_edges": {json.dumps(json.loads(text)["z_edges"])}' in lines
+
+    def test_non_finite_values_are_written_as_null_in_strict_json(self, rlf_factory, tmp_path):
+        """Test that the file is strict JSON, with no NaN or Infinity tokens: values with no estimate are null."""
+        rlfs = self._estimates(rlf_factory)
+        rlfs[1].phi[0, 0] = np.inf
+        rlfs[1].phi_err[0, 0] = np.nan
+        text = write_rlf_json(tmp_path / "rlf.json", rlfs).read_text(encoding="utf-8")
+
+        def refuse(token):
+            raise ValueError(f"non-standard JSON token {token}")
+
+        data = json.loads(text, parse_constant=refuse)
+        assert data["vmax"]["phi"][0][0] is None
+        assert data["vmax"]["phi_err"][0][0] is None
+
+    def test_no_estimates_are_refused(self, tmp_path):
+        """Test that writing an RLF with no estimates is refused."""
+        with pytest.raises(ValueError, match="No RLF estimates"):
+            write_rlf_json(tmp_path / "rlf.json", [])
+
+    def test_two_estimates_by_one_method_are_refused(self, rlf_factory, tmp_path):
+        """Test that two estimates by the same method are refused, since each is recorded under its method."""
+        rlfs = [_with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, bias=bias)) for bias in (0, 1)]
+        with pytest.raises(ValueError, match="different method"):
+            write_rlf_json(tmp_path / "rlf.json", rlfs)
+
+    def test_estimates_with_different_bins_are_refused(self, rlf_factory, rlf_settings, tmp_path):
+        """Test that estimates whose redshift bins differ cannot be written as one RLF."""
+        other = dataclasses.replace(rlf_settings, z_edges=(0.01, 0.3, 1.0))
+        rlfs = [_with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL)),
+                _with_known_result(rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL, settings=other, vmax_method=True))]
+        with pytest.raises(ValueError, match="share their redshift and luminosity bins"):
+            write_rlf_json(tmp_path / "rlf.json", rlfs)
+        assert not (tmp_path / "rlf.json").exists()
+
+    def test_uncalculated_estimates_are_refused(self, rlf_factory, tmp_path):
+        """Test that an estimate that has not been calculated cannot be written."""
+        rlfs = [rlf_factory(EMPTY, EMPTY, EMPTY, EMPTY_BOOL)]
+        with pytest.raises(RuntimeError, match="calculate_rlf first"):
+            write_rlf_json(tmp_path / "rlf.json", rlfs)
+        assert not (tmp_path / "rlf.json").exists()
+
+    def test_row_layout_leaves_text_and_nested_lists_intact(self):
+        """
+        Test that putting lists of numbers on one line changes only the layout: text holding brackets and commas, lists
+        of text, empty and nested lists all read back unchanged.
+        """
+        payload = {"note": "a [ b, c ] d", "names": ["x", "y"], "empty": [], "table": [[1, None], [2.5e-06, 3]],
+                   "row": [0.01, 0.1]}
+        text = _dumps_in_rows(payload)
+        assert json.loads(text) == payload
+        assert '"note": "a [ b, c ] d",' in text.splitlines()[1]
+

@@ -5,8 +5,10 @@ for completeness using a fitted completeness function or a step function. Also f
 power law function and stores the fit parameters for each redshift bin.
 """
 
+import json
+import re
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 import astropy.stats
 import astropy.units as u
@@ -27,6 +29,17 @@ FLUX_CUTOFF_JY = 1.1e-3  # Jy
 
 # The whole sky, in square degrees
 WHOLE_SKY_DEG2 = 41253
+
+# The parameters of the double power law (functions.rlf_power_law) fitted to each redshift bin's RLF
+FIT_PARAM_NAMES = ("alpha", "beta", "Log10C", "Log10Lstar")
+
+# The significant figures values are written to rlf.json with: phi and the fitted parameters, their errors, the reduced
+# chi squared, and the luminosity bin edges. Every Page & Carrera phi error includes a 5% term, and 1/Vmax errors are
+# Poisson-like, so a value to 4 figures is far finer than its error, and an error needs only 2.
+VALUE_SIG_FIGS = 4
+ERR_SIG_FIGS = 2
+CHI_SQR_SIG_FIGS = 3
+LOG_LUM_EDGE_SIG_FIGS = 6
 
 class RLF:
     """
@@ -137,6 +150,14 @@ class RLF:
         self.phi_err = np.zeros((self.n_z_bins, self.n_lum_bins))
         self.counts = np.zeros((self.n_z_bins, self.n_lum_bins))
         self.rlf_fit_params = np.zeros((self.n_z_bins, 4, 2))
+        # the reduced chi squared of each redshift bin's fit, set once the RLF is calculated and fitted
+        self.chi_sqr = None
+
+
+    @property
+    def method(self) -> str:
+        """The name of this estimate: "vmax" for 1/Vmax, or "page_carrera" for Page & Carrera (2000)."""
+        return "vmax" if self.vmax_method else "page_carrera"
 
 
     # ---------- COMPLETENESS ----------
@@ -686,7 +707,6 @@ class RLF:
 
         # fit a dual power law to each redshift RLF
         bin_centres = (self.l_bins[:-1] + self.l_bins[1:]) / 2
-        param_names = ['alpha', 'beta', 'Log10C', 'Log10Lstar']
 
         # (4,2) being 4 parameters, with [:, 0] being values and [:, 1] being errors
         self.rlf_fit_params = np.zeros((self.n_z_bins, 4, 2))
@@ -705,7 +725,7 @@ class RLF:
             popt, perr = self._fit_and_log_params(func.rlf_power_law, fit_bin_centres, fit_phi, fit_phi_err,
                                                    p0=[0.5, 1.5, -5.5, 26],
                                                    bounds=([0, 1, -10, 20], [1, 4, -1, 30]),
-                                                   param_names=param_names)
+                                                   param_names=FIT_PARAM_NAMES)
             self.rlf_fit_params[i_z] = np.array([popt, perr]).T
 
             model_values = func.rlf_power_law(bin_centres[self.phi[i_z] > 0], *popt)
@@ -746,6 +766,45 @@ class RLF:
                                                p0=p0_powerlaw, bounds=bounds_powerlaw,
                                                param_names=param_names_powerlaw)
         self.rlf_fit_params = np.array([popt, perr]).T
+
+
+    # ---------- RESULTS ----------
+    def result(self) -> dict:
+        """
+        This estimate of the RLF, as recorded in rlf.json (see write_rlf_json): the bias it was made with, the source
+        counts, phi and its error (per Mpc^3 per dex of luminosity, over the whole sky), and the double power law fitted
+        to each redshift bin with its reduced chi squared.
+
+        The counts, phi and its error are tables with a row per redshift bin and a column per luminosity bin. Values are
+        rounded (VALUE_SIG_FIGS, ERR_SIG_FIGS, CHI_SQR_SIG_FIGS), and values with no finite estimate, such as phi in a
+        bin with sources but a zero completeness-weighted volume, are None.
+
+        Returns
+        -------
+        dict
+            {"bias", "counts", "phi", "phi_err", "fit"}, where "fit" maps each of FIT_PARAM_NAMES, the same name with
+            "_err", and "reduced_chi_sqr" to a list with one value per redshift bin.
+
+        Raises
+        ------
+        RuntimeError
+            If the RLF has not been calculated yet (calculate_rlf).
+        """
+        if self.chi_sqr is None:
+            raise RuntimeError("The RLF has no result until it is calculated: call calculate_rlf first")
+
+        fit = {}
+        for i, name in enumerate(FIT_PARAM_NAMES):
+            fit[name] = _json_values(self.rlf_fit_params[:, i, 0], VALUE_SIG_FIGS)
+            fit[f"{name}_err"] = _json_values(self.rlf_fit_params[:, i, 1], ERR_SIG_FIGS)
+        fit["reduced_chi_sqr"] = _json_values(self.chi_sqr, CHI_SQR_SIG_FIGS)
+        return {
+            "bias": float(self.bias),
+            "counts": self.counts.astype(int).tolist(),
+            "phi": _json_values(self.phi, VALUE_SIG_FIGS),
+            "phi_err": _json_values(self.phi_err, ERR_SIG_FIGS),
+            "fit": fit,
+        }
 
 
     def plot_rlf(self,
@@ -825,3 +884,98 @@ class RLF:
         if self_contained:
             plt.savefig(output)
             self.logger.info(f"saved figure to {output}")
+
+
+def _json_values(values: np.ndarray | float, sig_figs: int) -> list | float | None:
+    """
+    Values as plain JSON numbers rounded to some significant figures, with each non-finite value (NaN or infinity,
+    which JSON cannot hold) as None.
+
+    Parameters
+    ----------
+    values : np.ndarray | float
+        The values, of any shape.
+    sig_figs : int
+        The significant figures to round to.
+
+    Returns
+    -------
+    list | float | None
+        The values as (nested) lists of floats and Nones, or a single float or None.
+    """
+    array = np.asarray(values, dtype=float)
+    rounded = [float(f"{value:.{sig_figs}g}") if np.isfinite(value) else None for value in array.ravel()]
+    return np.array(rounded, dtype=object).reshape(array.shape).tolist()
+
+
+# An array of only numbers and nulls, which json.dumps lays out one item per line. Text in JSON never holds a raw
+# newline, so matching only brackets followed or preceded by one leaves brackets inside strings alone.
+_NUMBER_ARRAY = re.compile(r"\[\n\s*([^\[\]{}\"]*?)\n\s*\]")
+
+
+def _dumps_in_rows(payload: dict) -> str:
+    """
+    A payload as indented JSON, with each array of numbers on one line, so that a table reads as one row per line.
+
+    Parameters
+    ----------
+    payload : dict
+        The payload, holding no NaN or infinity.
+
+    Returns
+    -------
+    str
+        The JSON text.
+    """
+    text = json.dumps(payload, indent=2, allow_nan=False)
+    return _NUMBER_ARRAY.sub(lambda match: "[" + ", ".join(item.strip() for item in match.group(1).split(",")) + "]",
+                             text)
+
+
+def write_rlf_json(path: str | Path, rlfs: Sequence[RLF]) -> Path:
+    """
+    Write calculated estimates of one RLF to a JSON file: the units, the redshift and luminosity bin edges the
+    estimates share, and each estimate's result (RLF.result), keyed by its method. Each table is written with one row
+    per redshift bin on one line.
+
+    Parameters
+    ----------
+    path : str | Path
+        The file to write, e.g. `paths.rlf_file(run, kind)`.
+    rlfs : Sequence[RLF]
+        The calculated estimates, each by a different method, with the same bins.
+
+    Returns
+    -------
+    Path
+        The file written.
+
+    Raises
+    ------
+    ValueError
+        If no estimates are given, two share a method, or their bins differ.
+    RuntimeError
+        If an estimate has not been calculated.
+    """
+    path = Path(path)
+    if not rlfs:
+        raise ValueError("No RLF estimates to write")
+    methods = [rlf.method for rlf in rlfs]
+    if len(set(methods)) != len(methods):
+        raise ValueError(f"Each estimate of an RLF must be by a different method, got {methods}")
+    first = rlfs[0]
+    for rlf in rlfs[1:]:
+        if not (np.array_equal(rlf.z_bins, first.z_bins) and np.array_equal(rlf.l_bins, first.l_bins)):
+            raise ValueError("The estimates of an RLF must share their redshift and luminosity bins")
+
+    payload = {
+        "units": {"phi": "Mpc^-3 dex^-1", "log_lum_edges": "log10(W/Hz)"},
+        "z_edges": first.z_bins.tolist(),
+        "log_lum_edges": _json_values(np.log10(first.l_bins), LOG_LUM_EDGE_SIG_FIGS),
+    }
+    for rlf in rlfs:
+        payload[rlf.method] = rlf.result()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(_dumps_in_rows(payload))
+        f.write("\n")
+    return path

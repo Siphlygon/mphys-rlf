@@ -1,9 +1,10 @@
 """
 Unit tests for diffracc/scripts/generate_rlf_plots.py.
 
-main()'s heavy dependencies (get_catalogue_info, RLF) are monkeypatched out with fakes below - this tests main()'s
-own orchestration logic (freezing the settings, argument wiring, RLF construction, calculate_rlf/plot_rlf calls, figure
-saving), not RLF's actual Monte Carlo numerics, which are already covered by tests/test_rlf.py.
+main()'s heavy dependencies (get_catalogue_info, RLF, write_rlf_json) are monkeypatched out with fakes below - this
+tests main()'s own orchestration logic (freezing the settings, argument wiring, RLF construction, calculate_rlf/plot_rlf
+calls, writing the estimates, figure saving), not RLF's actual Monte Carlo numerics or the file's contents, which are
+covered by tests/test_rlf.py.
 """
 import argparse
 import shutil
@@ -85,7 +86,26 @@ def _clear_fake_rlf_instances():
 
 
 @pytest.fixture
-def patched_main_deps(monkeypatch, tmp_path, cosmology_toml, rlf_toml, completeness_args_path):
+def rlf_json_writes(monkeypatch):
+    """
+    Record each call main() makes to write rlf.json, in place of writing it: the file, the estimates, and how far each
+    had got (its calculate_rlf and plot_rlf calls) at that moment.
+    """
+    writes = []
+
+    def _record(path, rlfs):
+        writes.append({"path": path,
+                       "rlfs": list(rlfs),
+                       "calculated": [list(rlf.calculate_rlf_calls) for rlf in rlfs],
+                       "plotted": [list(rlf.plot_rlf_calls) for rlf in rlfs]})
+        return path
+
+    monkeypatch.setattr(gp, "write_rlf_json", _record)
+    return writes
+
+
+@pytest.fixture
+def patched_main_deps(monkeypatch, tmp_path, cosmology_toml, rlf_toml, completeness_args_path, rlf_json_writes):
     """
     Fixture to patch dependencies of main() for testing, with top-level cosmology and RLF settings and a flux
     completeness fit for the run "run" in the temporary workspace.
@@ -140,7 +160,9 @@ class TestMain:
         assert [rlf.cosmology for rlf in _FakeRLF.instances] == [cosmology_settings, cosmology_settings]
 
     def test_rlfs_use_the_frozen_rlf_settings(self, patched_main_deps, rlf_settings):
-        """Test that main() freezes the RLF settings into the RLF folder, and gives both RLF instances those settings."""
+        """
+        Test that main() freezes the RLF settings into the RLF folder, and gives both RLF instances those settings.
+        """
         gp.main(self._args())
         assert (paths.rlf_dir("run", "flux") / "rlf.toml").is_file()
         assert [rlf.settings for rlf in _FakeRLF.instances] == [rlf_settings, rlf_settings]
@@ -151,15 +173,33 @@ class TestMain:
         fit = paths.completeness_fit_file("run", "flux")
         assert [rlf.completeness_path for rlf in _FakeRLF.instances] == [fit, fit]
 
-    def test_a_missing_completeness_fit_is_refused_before_anything_is_frozen(self, patched_main_deps):
+    def test_a_missing_completeness_fit_is_refused_before_anything_is_frozen(self, patched_main_deps,
+                                                                              rlf_json_writes):
         """
         Test that main() refuses a run whose completeness of the given kind has not been estimated, before freezing
-        settings or building an RLF.
+        settings, building an RLF or writing anything.
         """
         with pytest.raises(FileNotFoundError, match="estimate it first"):
             gp.main(self._args(kind="size"))
         assert not paths.rlf_dir("run", "size").exists()
         assert _FakeRLF.instances == []
+        assert rlf_json_writes == []
+
+    def test_writes_both_estimates_to_the_rlf_file(self, patched_main_deps, rlf_json_writes):
+        """Test that main() writes both estimates, once, to the RLF file of the given run and kind."""
+        gp.main(self._args())
+        assert len(rlf_json_writes) == 1
+        assert rlf_json_writes[0]["path"] == paths.rlf_file("run", "flux")
+        assert rlf_json_writes[0]["rlfs"] == _FakeRLF.instances
+
+    def test_writes_once_both_are_calculated_and_before_plotting(self, patched_main_deps, rlf_json_writes):
+        """
+        Test that main() writes the estimates after calculating both and before plotting either, so a failure in
+        plotting cannot lose them.
+        """
+        gp.main(self._args())
+        assert rlf_json_writes[0]["calculated"] == [[False], [False]]
+        assert rlf_json_writes[0]["plotted"] == [[], []]
 
     def test_constructs_two_rlf_instances_with_zero_bias(self, patched_main_deps):
         """Test that main() constructs two RLF instances, both with bias=0."""

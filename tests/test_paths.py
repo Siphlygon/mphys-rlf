@@ -187,9 +187,11 @@ class TestRLF:
         """Test that an RLF's folder is in the same run as the completeness of the same kind that corrects it."""
         assert paths.rlf_dir("run", kind).parent.parent == paths.completeness_dir("run", kind).parent.parent
 
-    def test_plot_sits_in_the_rlf_folder(self, workspace):
-        """Test that the plot of the RLF sits in its plots folder."""
-        assert paths.rlf_plot_file("run", "flux") == paths.rlf_dir("run", "flux") / "plots" / "rlfs.png"
+    def test_results_sit_in_the_rlf_folder(self, workspace):
+        """Test that the RLF's file sits in its folder, and its plot in the plots folder there."""
+        folder = paths.rlf_dir("run", "flux")
+        assert paths.rlf_file("run", "flux") == folder / "rlf.json"
+        assert paths.rlf_plot_file("run", "flux") == folder / "plots" / "rlfs.png"
 
     @pytest.mark.parametrize("kind", ["peak", "", "flux/size", "Flux"])
     def test_unknown_kinds_are_refused(self, workspace, kind):

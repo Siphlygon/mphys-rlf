@@ -3,7 +3,8 @@ A script to generate RLF plots using the RLF class and catalogue information
 .
 This script reads the Hardcastle catalogue, applies a flux cut, and generates RLF plots using both the Page & Carrera
 2000 method and the 1/Vmax method, with resolved sources corrected by one kind of completeness estimated for a run. The
-RLF and cosmology settings are frozen into that run's RLF folder, where the plots are saved.
+RLF and cosmology settings are frozen into that run's RLF folder, where both estimates are written (rlf.json) and the
+plots are saved.
 """
 import argparse
 
@@ -11,7 +12,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from ..rlf.agn_selection import get_catalogue_info
-from ..rlf.rlf import RLF
+from ..rlf.rlf import RLF, write_rlf_json
 from ..rlf.rlf_constants import colors
 from ..settings.cosmology import CosmologySettings
 from ..settings.rlf import RLFSettings
@@ -59,8 +60,11 @@ def main(args):
     rlf_titles = ['H25 RLAGN RLF using Page & Carrera 2000', 'H25 RLAGN RLF using $1/V_a$']
     draw_ylabels = [True, False]
 
-    for rlf, ax, title, draw_ylabel in zip(rlfs, axes, rlf_titles, draw_ylabels):
+    for rlf in rlfs:
         rlf.calculate_rlf(plot_rlf=False)
+    write_rlf_json(paths.rlf_file(args.run, args.kind, create=True), rlfs)
+
+    for rlf, ax, title, draw_ylabel in zip(rlfs, axes, rlf_titles, draw_ylabels):
         rlf.plot_rlf(title, colors, ax, draw_ylabel=draw_ylabel)
 
     plt.savefig(paths.rlf_plot_file(args.run, args.kind, create=True))

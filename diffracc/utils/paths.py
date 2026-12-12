@@ -457,6 +457,28 @@ def rlf_dir(run: str, kind: str, create: bool = False) -> Path:
     return _dir(_run_or_dr2_dir(run) / "rlf" / kind, create)
 
 
+def rlf_file(run: str, kind: str, create: bool = False) -> Path:
+    """
+    The RLF itself: phi, its errors, the source counts and the fitted double power law, per redshift and luminosity
+    bin, by each estimate made.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    kind : str
+        The kind of completeness the RLF is corrected by (see rlf_dir).
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        ``<RLF folder>/rlf.json``.
+    """
+    return _file(rlf_dir(run, kind) / "rlf.json", create)
+
+
 def rlf_plot_file(run: str, kind: str, create: bool = False) -> Path:
     """
     The plot of an RLF, by both the Page & Carrera (2000) and the 1/Vmax estimates.
