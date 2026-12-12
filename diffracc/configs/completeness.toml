@@ -1,0 +1,18 @@
+# How completeness is estimated: each model image (a source without noise) is given several patches of beam-correlated
+# noise at an RMS drawn from the RMS of DR2 catalogue sources, and counted as detected if its brightest pixel reaches
+# the detection threshold. Completeness is the fraction detected in each flux bin.
+
+[detection]
+# The detection threshold, in multiples of the drawn RMS, applied to the brightest pixel (as PyBDSF's thresh_pix)
+sigma_threshold = 5.0
+# How many noise patches each model image is given, all at one drawn RMS
+n_noise_patches = 5
+# The fraction of the catalogue's RMS values the RMS is drawn from, dropping the highest first: the distribution has a
+# very long tail, and keeping all of it leaves the histogram the draws come from too coarse around its peak
+rms_kept_fraction = 0.95
+
+[binning]
+# The flux bins completeness is measured in, evenly spaced in log10 of the flux in mJy
+n_flux_bins = 14
+min_log_flux = -1.0
+max_log_flux = 1.0

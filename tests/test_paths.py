@@ -143,6 +143,34 @@ class TestRuns:
             paths.pybdsf_dir("run", bad)
 
 
+class TestCompleteness:
+    """Tests for the completeness locations: a folder per kind of completeness, for a run or DR2, and its files."""
+
+    def test_run_and_dr2_completeness_folders(self, workspace):
+        """Test that each kind of completeness has its own folder, in a run's folder or DR2's."""
+        assert paths.completeness_dir("run", "flux") == workspace / "runs" / "run" / "completeness" / "flux"
+        assert paths.completeness_dir(paths.DR2, "size") == workspace / "surveys" / "dr2" / "completeness" / "size"
+
+    def test_results_sit_in_the_completeness_folder(self, workspace):
+        """Test that the fit, the binned completeness, the mock sources and the plot sit in the completeness folder."""
+        folder = paths.completeness_dir("run", "flux")
+        assert paths.completeness_fit_file("run", "flux") == folder / "fit.json"
+        assert paths.completeness_binned_file("run", "flux") == folder / "binned.tsv"
+        assert paths.completeness_mocks_file("run", "flux") == folder / "mocks.tsv"
+        assert paths.completeness_plot_file("run", "flux") == folder / "plots" / "completeness.png"
+
+    @pytest.mark.parametrize("kind", ["peak", "", "flux/size", "Flux"])
+    def test_unknown_kinds_are_refused(self, workspace, kind):
+        """Test that a kind of completeness other than flux or size is refused."""
+        with pytest.raises(ValueError, match="completeness kind"):
+            paths.completeness_dir("run", kind)
+
+    def test_create_for_the_plot_makes_the_plots_folder(self, workspace):
+        """Test that create for the plot makes its plots folder, but not the plot."""
+        plot = paths.completeness_plot_file("run", "flux", create=True)
+        assert plot.parent.is_dir() and not plot.exists()
+
+
 class TestConfigs:
     """Tests for the config folder and the config files kept in it."""
 
@@ -158,6 +186,7 @@ class TestConfigs:
         assert paths.PROGRAM_CONFIG == paths.CONFIGS_PARENT / "config.ini"
         assert paths.COSMOLOGY_CONFIG == paths.CONFIGS_PARENT / "cosmology.toml"
         assert paths.PYBDSF_CONFIG == paths.CONFIGS_PARENT / "pybdsf.toml"
+        assert paths.COMPLETENESS_CONFIG == paths.CONFIGS_PARENT / "completeness.toml"
         assert paths.MODEL_CONFIG_PARENT == paths.CONFIGS_PARENT / "models"
 
     def test_the_config_files_exist(self):
@@ -165,6 +194,7 @@ class TestConfigs:
         assert paths.PROGRAM_CONFIG.is_file()
         assert paths.COSMOLOGY_CONFIG.is_file()
         assert paths.PYBDSF_CONFIG.is_file()
+        assert paths.COMPLETENESS_CONFIG.is_file()
         assert len(paths.MODEL_CONFIGS) > 0
         assert all(f.parent == paths.MODEL_CONFIG_PARENT for f in paths.MODEL_CONFIGS.values())
 

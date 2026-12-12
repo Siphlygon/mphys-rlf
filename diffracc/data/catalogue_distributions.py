@@ -8,7 +8,6 @@ the distributions and compute basic statistics of the values.
 Only RMS and LAS distributions are used elsewhere in the program, but the other distributions are provided for easy
 visualisation.
 """
-import configparser
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -17,6 +16,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.stats import rv_histogram
 
+from ..settings.completeness import CompletenessSettings
 from ..utils import paths
 from ..utils.data_utils import Source
 from ..utils.logger import LoggingLevels, get_logger
@@ -275,6 +275,7 @@ class RMSDistribution(_CatalogueColumnDistribution):
     SOURCE_COLUMN = Source.RMS
 
     def __init__(self,
+                 percentage_threshold: float,
                  bin_num: int = 100,
                  resolved_only: bool = True,
                  use_catalogue: bool = True,
@@ -282,12 +283,12 @@ class RMSDistribution(_CatalogueColumnDistribution):
         """
         Initializes the RMSDistribution by extracting RMS values from the Hardcastle catalogue, fitting a histogram to
         these values, and creating a random variable distribution.
-        
-        Note: percentage threshold is not an argument of the constructor as it's currently configured in the config.ini
-        file, due to this class being used in the completeness pipeline.
 
         Parameters
         ----------
+        percentage_threshold : float
+            The fraction of the RMS values to keep, dropping the highest first. The completeness settings set it
+            (rms_kept_fraction), as completeness draws its noise from this distribution.
         bin_num : int, optional
             The number of bins for the histogram. Defaults to 100.
         resolved_only : bool, optional
@@ -297,15 +298,7 @@ class RMSDistribution(_CatalogueColumnDistribution):
         data_path : Path | str | None, optional
             The path to an alternative data file. Must not be None if `use_catalogue` is False. Defaults to None.
         """
-        # Read parameters from the config.ini file
-        config = configparser.ConfigParser()
-        config.read(paths.PROGRAM_CONFIG)
-
-        # we are using sources generated in a loguniform way
-        de_config = config['DEFAULT']
-
-        # Get values from config
-        self.percentage_threshold = float(de_config['RMS_PERCENTAGE_THRESHOLD'])
+        self.percentage_threshold = percentage_threshold
 
         super().__init__(
             logger_name="RMSDistribution",
@@ -507,7 +500,8 @@ class RedshiftDistribution(_CatalogueColumnDistribution):
 
 
 if __name__ == "__main__":
-    rms_dist = RMSDistribution()
+    # The top-level completeness settings, read without freezing, since this only plots the distributions
+    rms_dist = RMSDistribution(CompletenessSettings.from_toml(paths.COMPLETENESS_CONFIG).rms_kept_fraction)
     las_dist = LASDistribution()
     peak_flux_dist = PeakFluxDistribution()
     peak_pixel_dist = PeakPixDistribution()

@@ -40,6 +40,7 @@ config.read( PROGRAM_CONFIG )
 # folder of the work that uses it, which reads its frozen copy from then on.
 COSMOLOGY_CONFIG = CONFIGS_PARENT / "cosmology.toml"
 PYBDSF_CONFIG = CONFIGS_PARENT / "pybdsf.toml"
+COMPLETENESS_CONFIG = CONFIGS_PARENT / "completeness.toml"
 
 # Model Names of models to download and copy
 MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
@@ -308,6 +309,125 @@ def pybdsf_dir(run: str, kind: str, create: bool = False) -> Path:
     """
     _check_name(kind, "PyBDSF output kind")
     return _dir(pybdsf_root(run) / kind, create)
+
+
+# The kinds of completeness estimated for a run: binned by flux alone, or by flux and size
+_COMPLETENESS_KINDS = ("flux", "size")
+
+
+def completeness_dir(run: str, kind: str, create: bool = False) -> Path:
+    """
+    The folder of one kind of completeness estimated for a run, or for DR2: the completeness settings frozen for it,
+    and the results they produced.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    kind : str
+        "flux" (completeness binned by flux) or "size" (binned by flux and size).
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The completeness folder: ``RUN_PARENT/<run>/completeness/<kind>``, or for DR2
+        ``DR2_PARENT/completeness/<kind>``.
+
+    Raises
+    ------
+    ValueError
+        If kind is not one of the kinds of completeness.
+    """
+    if kind not in _COMPLETENESS_KINDS:
+        raise ValueError(f"completeness kind must be one of {_COMPLETENESS_KINDS}, got {kind!r}")
+    return _dir(_run_or_dr2_dir(run) / "completeness" / kind, create)
+
+
+def completeness_fit_file(run: str, kind: str, create: bool = False) -> Path:
+    """
+    The function fitted to a completeness curve, as a self-describing record (see ``completeness_io``), which the RLF
+    reads.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    kind : str
+        "flux" or "size" (see completeness_dir).
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        ``<completeness folder>/fit.json``.
+    """
+    return _file(completeness_dir(run, kind) / "fit.json", create)
+
+
+def completeness_binned_file(run: str, kind: str, create: bool = False) -> Path:
+    """
+    The completeness measured in each flux bin, with its error, as a tab-separated table.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    kind : str
+        "flux" or "size" (see completeness_dir).
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        ``<completeness folder>/binned.tsv``.
+    """
+    return _file(completeness_dir(run, kind) / "binned.tsv", create)
+
+
+def completeness_mocks_file(run: str, kind: str, create: bool = False) -> Path:
+    """
+    Every mock source a completeness estimate made, by its flux and whether it was detected, as a tab-separated table.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    kind : str
+        "flux" or "size" (see completeness_dir).
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        ``<completeness folder>/mocks.tsv``.
+    """
+    return _file(completeness_dir(run, kind) / "mocks.tsv", create)
+
+
+def completeness_plot_file(run: str, kind: str, create: bool = False) -> Path:
+    """
+    The plot of a completeness curve and the function fitted to it.
+
+    Parameters
+    ----------
+    run : str
+        A run name, or DR2.
+    kind : str
+        "flux" or "size" (see completeness_dir).
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        ``<completeness folder>/plots/completeness.png``.
+    """
+    return _file(completeness_dir(run, kind) / "plots" / "completeness.png", create)
 
 
 def cache_dir(run: str, create: bool = False) -> Path:

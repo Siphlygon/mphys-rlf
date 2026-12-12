@@ -5,17 +5,15 @@ _compute_completeness_per_bin, and _fit_function.
 import numpy as np
 import pytest
 
+from diffracc.utils import paths
+
 
 class TestEstimateCompleteness:
     """End-to-end test tying _detect_mock_sources, _compute_completeness_per_bin, and _fit_function together."""
 
     @pytest.mark.slow
-    def test_runs_end_to_end_and_completeness_rises_with_flux(self,
-                                                              completeness_estimator_factory,
-                                                              monkeypatch,
-                                                              tmp_path):
+    def test_runs_end_to_end_and_completeness_rises_with_flux(self, completeness_estimator_factory):
         """Test that estimate_completeness runs end-to-end and produces a completeness curve that rises with flux."""
-        monkeypatch.chdir(tmp_path)
         np.random.seed(0)
         ce = completeness_estimator_factory()
         n_sources = 30
@@ -28,7 +26,7 @@ class TestEstimateCompleteness:
         log_bin_centers, completeness, yerr, fitted_params, pcov = ce.estimate_completeness(
             plot_completeness=False, show_progress=False)
 
-        assert log_bin_centers.shape[0] == ce.num_flux_bins - 1
+        assert log_bin_centers.shape[0] == ce.num_flux_bins
         assert completeness.shape == log_bin_centers.shape
         assert np.all((completeness >= 0) & (completeness <= 1))
         # the faintest bin (well below the ~0.475 mJy detection threshold) should be no more complete than the
@@ -36,12 +34,11 @@ class TestEstimateCompleteness:
         assert completeness[0] <= completeness[-1]
         assert fitted_params.shape == (4,)
 
-    def test_saves_completeness_and_fit_params_to_output_files(self,
-                                                               completeness_estimator_factory,
-                                                               monkeypatch,
-                                                               tmp_path):
-        """Test that estimate_completeness saves the completeness and fit parameters to output files if specified."""
-        monkeypatch.chdir(tmp_path)
+    def test_saves_completeness_and_fit_params_to_output_files(self, completeness_estimator_factory, tmp_path):
+        """
+        Test that estimate_completeness saves the completeness and fit parameters to the output files given, and the
+        mock sources into the run's completeness folder.
+        """
         np.random.seed(0)
         ce = completeness_estimator_factory()
         model_fluxes = np.logspace(-1, 1, 10)
@@ -56,7 +53,7 @@ class TestEstimateCompleteness:
 
         assert (tmp_path / "completeness.txt").exists()
         assert (tmp_path / "fit_params.json").exists()
-        assert (tmp_path / "mock_fluxes_detectability.txt").exists()
+        assert paths.completeness_mocks_file(ce.run, ce.KIND).exists()
 
         # The fit is written as a self-describing record that reads back and reports the x-axis it was fitted against.
         from diffracc.completeness.completeness_io import X_SPACE_LOG10_MJY, read_completeness_fit

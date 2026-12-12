@@ -20,6 +20,7 @@ import tomli_w
 # moment a figure is actually created, rather than falling back gracefully.
 matplotlib.use("Agg")
 
+from diffracc.settings.completeness import CompletenessSettings
 from diffracc.settings.cosmology import CosmologySettings
 from diffracc.settings.pybdsf import PyBDSFSettings
 from diffracc.utils import paths
@@ -202,21 +203,39 @@ def workspace(tmp_path, monkeypatch):
 @pytest.fixture
 def completeness_config_path(tmp_path):
     """
-    Write a minimal config.ini [DEFAULT] section containing only the keys CompletenessEstimator.__init__ reads
-    directly, and return its path. RMS_PERCENTAGE_THRESHOLD (read by RMSDistribution) is deliberately omitted -
-    RMSDistribution itself is monkeypatched out by fake_rms_distribution, so CompletenessEstimator never needs it.
+    Write a minimal config.ini [DEFAULT] section naming the run (GENERATED_SUBDIR, "completeness_run") and DR2
+    (DATASET_SUBDIR) whose images CompletenessEstimator uses, and return its path.
     """
     config_path = tmp_path / "completeness_config.ini"
     config_path.write_text(
         "[DEFAULT]\n"
-        "DETECTION_SIGMA_THRESHOLD = 5\n"
-        "COMPLETENESS_FLUX_BINS = 6\n"
-        "COMPLETENESS_MIN_LOG_FLUX = -1\n"
-        "COMPLETENESS_MAX_LOG_FLUX = 1\n"
-        "N_NOISE_PATCHES = 3\n",
+        "GENERATED_SUBDIR = completeness_run\n"
+        f"DATASET_SUBDIR = {paths.DR2}\n",
         encoding="utf-8",
     )
     return config_path
+
+
+@pytest.fixture
+def completeness_settings() -> CompletenessSettings:
+    """Small completeness settings for reuse across tests: 3 noise patches per image, and 5 flux bins over 0.1-10 mJy."""
+    return CompletenessSettings(sigma_threshold=5.0, n_noise_patches=3, rms_kept_fraction=0.95, n_flux_bins=5,
+                                min_log_flux=-1.0, max_log_flux=1.0)
+
+
+@pytest.fixture
+def completeness_toml(workspace, completeness_settings, monkeypatch):
+    """
+    Write the test completeness settings as the temporary repo's top-level completeness.toml, point
+    paths.COMPLETENESS_CONFIG and CompletenessSettings (which keeps the path it was defined with) at it, and return its
+    path.
+    """
+    path = paths.CONFIGS_PARENT / paths.COMPLETENESS_CONFIG.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(dataclasses.asdict(completeness_settings)), encoding="utf-8")
+    monkeypatch.setattr(paths, "COMPLETENESS_CONFIG", path)
+    monkeypatch.setattr(CompletenessSettings, "TOP_LEVEL", path)
+    return path
 
 
 class _FakeRMSDistribution:
@@ -240,11 +259,11 @@ def fake_rms_distribution(monkeypatch):
 
 
 @pytest.fixture
-def completeness_estimator_factory(monkeypatch, completeness_config_path, fake_rms_distribution):
+def completeness_estimator_factory(monkeypatch, completeness_config_path, completeness_toml, fake_rms_distribution):
     """
     Returns a factory function that builds a CompletenessEstimator with override_data=True (skipping
-    ImageDataArrays entirely) against the temp config and a fake RMSDistribution, so tests never touch the real
-    dataset or catalogue.
+    ImageDataArrays entirely) against the temp config, the test completeness settings (frozen into the temporary
+    workspace) and a fake RMSDistribution, so tests never touch the real dataset, catalogue or workspace.
     """
     from diffracc.completeness import completeness_estimator as ce_module
 
