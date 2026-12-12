@@ -525,16 +525,12 @@ class DiffusionTrainer:
         """
         Path to the marker file recording this model's wandb run id.
 
-        Deliberately a fixed filename rather than one templated on the model name (contrast
-        config_<name>.json / parameters_<name>.pt): this way, renaming the model's results directory - the exact
-        scenario diffracc.scripts.rename_model exists to fix - never orphans it.
-
         Returns
         -------
         Path
-            The wandb_run_id.txt path inside this model's results folder.
+            The run id file in this model's folder, `paths.model_wandb_run_id_file(model_name)`.
         """
-        return self.OM.results_folder / "wandb_run_id.txt"
+        return paths.model_wandb_run_id_file(self.OM.model_name)
 
 
     def _wandb_job_metadata(self) -> dict:

@@ -2,18 +2,27 @@
 Unit tests for diffracc/completeness/completeness_estimator.py's CompletenessEstimator.
 
 Built against the completeness_estimator_factory fixture (tests/conftest.py), which constructs instances with
-override_data=True (skipping ImageDataArrays) and a fake RMSDistribution (skipping the real Hardcastle catalogue),
-so nothing here touches real datasets, FITS files, or catalogues - only tiny synthetic arrays/DataFrames.
+override_data=True (skipping ImageDataArrays), a fake RMSDistribution (skipping the real Hardcastle catalogue) and small
+completeness settings frozen into a temporary workspace, so nothing here touches real datasets, FITS files, catalogues
+or workspace folders - only tiny synthetic arrays/DataFrames.
 """
 import matplotlib
 
 matplotlib.use("Agg")  # non-interactive backend before pyplot is used - see test_agn_selection.py for why.
 
+import dataclasses
+import runpy
+import sys
+import warnings
+
 import numpy as np
 import pandas as pd
 import pytest
 import scipy.signal
+import tomli_w
 
+from diffracc.settings.completeness import CompletenessSettings
+from diffracc.utils import paths
 from diffracc.utils.functions import erf01, richards01, sigmoid, sigmoid01
 
 
@@ -317,16 +326,14 @@ class TestPlotCompleteness:
 class TestDetectMockSources:
     """Tests that the _detect_mock_sources method correctly identifies detectable sources and writes the output file."""
 
-    def test_bright_source_is_always_detected_and_faint_source_never_is(self, completeness_estimator_factory,
-                                                                         monkeypatch, tmp_path):
+    def test_bright_source_is_always_detected_and_faint_source_never_is(self, completeness_estimator_factory):
         """
         Test that a bright source is always detected and a faint source is never detected, regardless of the random
         noise draw, and that the output shapes are correct.
         """
         # A background of +/-1000 dominates any plausible noise realization (rms ~ 0.095, threshold ~ 0.475), so
         # detectability is deterministic here regardless of the random noise draw - no seeding needed.
-        monkeypatch.chdir(tmp_path)
-        ce = completeness_estimator_factory()  # N_NOISE_PATCHES=3, DETECTION_SIGMA_THRESHOLD=5, fixed rms=95e-3
+        ce = completeness_estimator_factory()  # 3 noise patches, a 5-sigma threshold, fixed rms=95e-3
         images = np.stack([
             np.full((80, 80), 1000.0),
             np.full((80, 80), -1000.0),
@@ -343,30 +350,27 @@ class TestDetectMockSources:
         assert np.all(detectable[:n])
         assert not np.any(detectable[n:])
 
-    def test_writes_mock_fluxes_detectability_file_to_cwd(self, completeness_estimator_factory, monkeypatch, tmp_path):
+    def test_writes_the_mock_sources_into_the_runs_completeness_folder(self, completeness_estimator_factory):
         """
-        Test that _detect_mock_sources writes the mock fluxes and detectability to a file in the current working
-        directory.
+        Test that _detect_mock_sources writes each mock source's flux and whether it was detected into the completeness
+        folder of the run whose images are used.
         """
-        monkeypatch.chdir(tmp_path)
         ce = completeness_estimator_factory()
         images = np.full((1, 80, 80), 1000.0)
         model_fluxes = np.array([3.0])
 
         ce._detect_mock_sources(images, model_fluxes, show_progress=False)
 
-        out_file = tmp_path / "mock_fluxes_detectability.txt"
+        out_file = paths.completeness_mocks_file(ce.run, ce.KIND)
         assert out_file.exists()
         lines = out_file.read_text().splitlines()
         assert lines[0] == "Mock_Flux(mJy/beam)\tDetectable"
         assert len(lines) == 1 + ce.num_noise_patches
 
-    def test_squeezes_leading_singleton_dimension_from_images(self, completeness_estimator_factory,
-                                                               monkeypatch, tmp_path):
+    def test_squeezes_leading_singleton_dimension_from_images(self, completeness_estimator_factory):
         """Test that _detect_mock_sources squeezes a leading singleton dimension from images before processing."""
         # images[i] can come through as shape (1, 80, 80) from some FITS readers - _detect_mock_sources should
         # squeeze that down to 2D rather than raising ValueError.
-        monkeypatch.chdir(tmp_path)
         ce = completeness_estimator_factory()
         images = np.full((1, 1, 80, 80), 1000.0)
         model_fluxes = np.array([3.0])
@@ -374,3 +378,112 @@ class TestDetectMockSources:
         mock_fluxes, detectable = ce._detect_mock_sources(images, model_fluxes, show_progress=False)
 
         assert np.all(detectable)
+
+
+class TestSettings:
+    """Tests that the estimator takes its settings from the completeness settings frozen for the run it uses."""
+
+    def test_settings_are_frozen_into_the_runs_completeness_folder(self, completeness_estimator_factory,
+                                                                    completeness_settings):
+        """Test that making an estimator freezes the top-level settings into its run's folder, and uses them."""
+        ce = completeness_estimator_factory()
+
+        frozen = paths.completeness_dir(ce.run, ce.KIND) / paths.COMPLETENESS_CONFIG.name
+        assert CompletenessSettings.from_toml(frozen) == completeness_settings == ce.settings
+        assert (ce.sigma_threshold, ce.num_noise_patches, ce.num_flux_bins, ce.min_log_flux, ce.max_log_flux) == (
+            5.0, 3, 5, -1.0, 1.0)
+
+    @pytest.mark.parametrize("which_dataset, run", [("GENERATED_SUBDIR", "completeness_run"),
+                                                    ("DATASET_SUBDIR", paths.DR2)])
+    def test_the_run_is_the_one_the_config_section_names(self, completeness_estimator_factory, which_dataset, run):
+        """Test that the run (or DR2) is the subdir the config section names, and its folder holds the settings."""
+        ce = completeness_estimator_factory(which_dataset=which_dataset)
+
+        assert ce.run == run
+        assert (paths.completeness_dir(run, "flux") / paths.COMPLETENESS_CONFIG.name).exists()
+
+    def test_a_run_already_frozen_keeps_its_settings(self, completeness_estimator_factory, completeness_toml,
+                                                     completeness_settings):
+        """Test that a run whose settings are frozen keeps them after the top-level file changes."""
+        completeness_estimator_factory()
+        changed = dataclasses.replace(completeness_settings, n_noise_patches=7)
+        completeness_toml.write_text(tomli_w.dumps(dataclasses.asdict(changed)))
+
+        assert completeness_estimator_factory().num_noise_patches == 3
+
+    def test_the_rms_distribution_keeps_the_fraction_the_settings_give(self, completeness_estimator_factory,
+                                                                       monkeypatch):
+        """Test that the RMS distribution noise is drawn from keeps the fraction of RMS values the settings give."""
+        from diffracc.completeness import completeness_estimator as ce_module
+        given = []
+        monkeypatch.setattr(ce_module, "RMSDistribution", lambda percentage_threshold: given.append(percentage_threshold))
+
+        completeness_estimator_factory()
+
+        assert given == [0.95]
+
+
+class TestFluxBins:
+    """Tests for the flux bins completeness is measured in."""
+
+    def test_n_flux_bins_bins_evenly_spaced_in_log_flux(self, completeness_estimator_factory):
+        """
+        Test that completeness is measured in n_flux_bins bins whose edges are evenly spaced in log10 of the flux,
+        from min_log_flux to max_log_flux, each represented by the midpoint of its edges.
+        """
+        ce = completeness_estimator_factory()  # 5 bins over 0.1-10 mJy
+        ce.data.model_images = np.full((4, 80, 80), 1000.0)
+        ce.data.model_fluxes = np.logspace(-0.9, 0.9, 4)
+
+        log_bin_centers, completeness, *_ = ce.estimate_completeness(plot_completeness=False, show_progress=False)
+
+        edges = np.logspace(-1, 1, 6)
+        np.testing.assert_allclose(log_bin_centers, np.log10(0.5 * (edges[1:] + edges[:-1])))
+        assert completeness.shape == (5,)
+
+
+class TestCommandLine:
+    """Tests for running the estimator from the command line, as the cluster job does."""
+
+    @pytest.mark.slow
+    def test_writes_its_results_into_the_runs_completeness_folder(self, completeness_estimator_factory,
+                                                                  fake_rms_distribution, monkeypatch):
+        """
+        Test that the command line estimates completeness for the run its config section names, and writes the fit,
+        the binned completeness, the mock sources and the plot into that run's completeness folder, beside the frozen
+        settings.
+        """
+        import matplotlib.pyplot as plt
+        from diffracc.completeness.completeness_io import read_completeness_fit
+        from diffracc.data import catalogue_distributions
+        from diffracc.utils import img_data_arrays
+
+        completeness_estimator_factory()  # sets up the temporary config, settings and workspace
+        # The command line runs the module afresh, which takes these from their own modules
+        fake_rms_distribution(catalogue_distributions)
+        model_fluxes = np.logspace(-1, 1, 30)
+
+        class _FakeImageDataArrays:
+            def __init__(self, config_name, only):
+                self.generated_data = img_data_arrays.SubdirData(
+                    model_images=np.stack([np.full((80, 80), flux) for flux in model_fluxes]),
+                    model_fluxes=model_fluxes)
+
+        monkeypatch.setattr(img_data_arrays, "ImageDataArrays", _FakeImageDataArrays)
+        monkeypatch.setattr(sys, "argv", ["completeness_estimator", "--config", "DEFAULT"])
+        np.random.seed(0)
+
+        try:
+            with warnings.catch_warnings():
+                # runpy warns that the module is already imported, which the patches above rely on
+                warnings.filterwarnings("ignore", message=".*found in sys.modules", category=RuntimeWarning)
+                runpy.run_module("diffracc.completeness.completeness_estimator", run_name="__main__")
+        finally:
+            plt.close("all")
+
+        run, kind = "completeness_run", "flux"
+        assert (paths.completeness_dir(run, kind) / paths.COMPLETENESS_CONFIG.name).exists()
+        assert read_completeness_fit(paths.completeness_fit_file(run, kind)).popt.shape == (4,)
+        assert len(paths.completeness_binned_file(run, kind).read_text().splitlines()) == 1 + 5
+        assert len(paths.completeness_mocks_file(run, kind).read_text().splitlines()) == 1 + 30 * 3
+        assert paths.completeness_plot_file(run, kind).exists()

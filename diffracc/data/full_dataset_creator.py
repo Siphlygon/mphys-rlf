@@ -5,6 +5,7 @@ with options to skip downloading and verification steps if desired.
 """
 import argparse
 
+from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
 from .apply_preprocessing import CutoutPreprocessor
 from .catalogue_downloader import CatalogueDownloader
@@ -55,5 +56,5 @@ if __name__ == "__main__":
 
     # Step 4: Apply preprocessing to the cutout images
     logger.info("Starting preprocessing of the dataset.")
-    CutoutPreprocessor().apply_preprocessing()
+    CutoutPreprocessor(paths.dataset_name(paths.DATASET_PATH_H5)).apply_preprocessing()
     logger.info("Finished preprocessing of the dataset.")

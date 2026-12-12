@@ -1,0 +1,27 @@
+# How the radio luminosity function is measured: its redshift and luminosity bins, how finely its volume integrals are
+# sampled, and how the sample's completeness and sky coverage are accounted for.
+
+[binning]
+# The redshift bin edges, increasing. These are Hardcastle et al. (2025)'s; de Jong et al. (2023)'s are [0.01, 0.3].
+# The first and last edges also bound the redshift grids the volume integrals are interpolated on.
+z_edges = [0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2]
+# The luminosity bins, evenly spaced in log10 of the luminosity in W/Hz
+n_lum_bins = 15
+min_log_lum = 21.0
+max_log_lum = 29.0
+
+[integration]
+# Points in the redshift grids that comoving volume and luminosity distance are interpolated on
+n_interp_pts = 1000
+# Monte Carlo points per redshift-luminosity bin, for the Page & Carrera (2000) estimate
+n_mc_pts_pc = 1000000
+# Monte Carlo points per source, for the 1/Vmax estimate: at least 10x fewer than above is recommended, as 1/Vmax
+# integrates once per source rather than once per bin
+n_mc_pts_vmax = 100000
+
+[sample]
+# The completeness of unresolved sources: "shimwell" for the point-source completeness of Shimwell et al. (2022), or
+# "step" for complete above the flux limit and empty below it. Resolved sources use the run's completeness fit.
+unresolved_completeness = "shimwell"
+# The sky area the sample covers, in square degrees: LoTSS DR2's (Hardcastle et al. 2023)
+survey_area_deg2 = 5700.0

@@ -148,7 +148,7 @@ class TestComputePeakFluxes:
         rng = np.random.default_rng(0)
         maxvals = np.abs(rng.normal(5, 1, 30)) + 1.0
         images = np.stack([np.full((4, 4), v) for v in maxvals])
-        np.save(paths.cache_dir("gen") / paths.MAXVALS, maxvals)
+        np.save(paths.maxvals_file("gen"), maxvals)
         pt = PeakFluxPowerTransformer("gen")
         true_peak_mjy = maxvals[:5]
         transformed = pt.transform(true_peak_mjy / 1000)
@@ -171,7 +171,7 @@ class TestComputePeakFluxes:
 
         with pytest.raises(FileNotFoundError):
             instance._compute_peak_fluxes(aligned, use_dataset_h5=False, subdir="gen")
-        assert not (paths.cache_dir("gen") / paths.MAXVALS).exists()
+        assert not (paths.maxvals_file("gen")).exists()
 
 
 class TestGetDatasetArraysFromFiles:
@@ -188,7 +188,7 @@ class TestGetDatasetArraysFromFiles:
 
         paths.cache_dir("gen", create=True)
         maxvals = np.abs(np.random.default_rng(1).normal(5, 1, 30)) + 1.0
-        np.save(paths.cache_dir("gen") / paths.MAXVALS, maxvals)
+        np.save(paths.maxvals_file("gen"), maxvals)
         pt = PeakFluxPowerTransformer("gen")
 
         true_peak_mjy = np.array([4.0, 5.0, 6.0])
@@ -257,13 +257,13 @@ class TestCacheDir:
 
     def test_generated_subdir_caches_directly_under_its_name(self, workspace):
         """Test that the generated subdir caches in its cache folder even when a dataset h5 is configured."""
-        instance = _bare_instance(config=self._h5_config("/data/clean.h5"))
+        instance = _bare_instance(config=self._h5_config(str(paths.dataset_h5("clean"))))
         assert instance._cache_dir("gen") == paths.cache_dir("gen")
 
-    def test_dataset_subdir_with_h5_caches_per_h5_file(self, workspace):
-        """Test that the dataset subdir caches in a folder named after the h5 stem, in its cache folder."""
-        instance = _bare_instance(config=self._h5_config("/data/clean.h5"))
-        assert instance._cache_dir("dset") == paths.cache_dir("dset") / "clean"
+    def test_dataset_subdir_with_h5_caches_in_the_datasets_cache_folder(self, workspace):
+        """Test that the dataset subdir caches in the cache folder of the dataset the configured h5 file belongs to."""
+        instance = _bare_instance(config=self._h5_config(str(paths.dataset_h5("clean"))))
+        assert instance._cache_dir("dset") == paths.dataset_cache_dir("clean")
 
     def test_dataset_subdir_without_h5_caches_directly_under_its_name(self, workspace):
         """Test that with no dataset h5 configured, the dataset subdir caches in its cache folder."""
@@ -276,8 +276,8 @@ class TestCacheDir:
         cached to the dataset subdir's cache folder, so whichever ran first supplied the dataset arrays for every
         config.
         """
-        clean = _bare_instance(config=self._h5_config("/data/clean.h5"))
-        dirty = _bare_instance(config=self._h5_config("/data/dirty.h5"))
+        clean = _bare_instance(config=self._h5_config(str(paths.dataset_h5("clean"))))
+        dirty = _bare_instance(config=self._h5_config(str(paths.dataset_h5("dirty"))))
         arrays = {name: np.arange(3).astype(np.float64) for name in SubdirData().get_array_names()}
 
         clean.save_arrays("dset", **arrays)

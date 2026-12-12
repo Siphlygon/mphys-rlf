@@ -103,8 +103,8 @@ class TestFitAndReport:
         """
         fit_and_report(dataset_path, kind="linear", sigma_data=0.5, sample_images=0)
 
-        assert paths.dataset_flux_transform(dataset_path.stem).exists()
-        assert not (dataset_path.parent / (dataset_path.stem + "_flux_transform.json")).exists()
+        assert paths.dataset_flux_transform(paths.dataset_name(dataset_path)).exists()
+        assert not (dataset_path.parent / ft.FLUX_TRANSFORM_FILE).exists()
 
     def test_fits_linear_transform(self, dataset_path):
         """Test that fit_and_report() fits a linear transform when requested."""
@@ -124,7 +124,7 @@ class TestFitAndReport:
         fit_and_report(dataset_path, kind="asinh", sample_images=0, output=out_dir)
 
         assert (out_dir / ft.FLUX_TRANSFORM_FILE).exists()
-        assert not paths.dataset_flux_transform(dataset_path.stem).exists()
+        assert not paths.dataset_flux_transform(paths.dataset_name(dataset_path)).exists()
 
     def test_explicit_beta_is_respected_over_computed_noise(self, dataset_path):
         """Test that fit_and_report() respects an explicitly provided beta value over the computed noise."""
@@ -134,7 +134,7 @@ class TestFitAndReport:
     def test_saved_transform_round_trips_via_load(self, dataset_path):
         """Test that the transform saved by fit_and_report() can be loaded back and is of the correct type."""
         fit_and_report(dataset_path, kind="linear", sigma_data=0.5, sample_images=0)
-        loaded = ft.load(paths.dataset_flux_transform(dataset_path.stem))
+        loaded = ft.load(paths.dataset_flux_transform(paths.dataset_name(dataset_path)))
         assert isinstance(loaded, ft.GlobalLinearScale)
 
 

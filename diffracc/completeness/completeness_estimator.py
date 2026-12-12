@@ -3,6 +3,9 @@ Module for estimating the completeness of a dataset by creating mock images with
 detectable based on a peak-flux limit. The completeness is calculated as the fraction of detectable sources in bins of
 flux, and confidence intervals are calculated using Poisson statistics. The completeness curve can be fitted with a
 specified function (default is sigmoid) and the fitted parameters can be saved for later use.
+
+How the estimate is made is set by the completeness settings (completeness.toml), frozen into the completeness folder of
+the run (or DR2) whose images are used, where the command line also writes the results.
 """
 import argparse
 import configparser
@@ -19,6 +22,7 @@ from scipy.optimize import curve_fit
 from tqdm import tqdm
 
 from ..data.catalogue_distributions import RMSDistribution
+from ..settings.completeness import CompletenessSettings
 from ..utils import paths
 from ..utils.functions import sigmoid
 from ..utils.img_data_arrays import ImageDataArrays, SubdirData
@@ -31,6 +35,9 @@ class CompletenessEstimator:
     A class to estimate the completeness of the dataset by creating mock images with noise and checking if they are
     detectable based on a peak-flux limit.
     """
+    # The kind of completeness estimated, which names its folder (paths.completeness_dir): binned by flux alone
+    KIND = "flux"
+
     def __init__(self,
                  config_str: str,
                  which_dataset: str | None = "GENERATED_SUBDIR",
@@ -39,12 +46,16 @@ class CompletenessEstimator:
         A class to estimate the completeness of the dataset by creating mock images with noise and checking if they are
         detectable based on a peak-flux limit. 
 
+        The completeness settings are frozen into the completeness folder of the run (or DR2) whose images are used,
+        the first time that run's completeness is estimated, and read from there afterwards.
+
         Parameters
         ----------
         config_str : str
-            The specific configuration in the config file to use.
+            The section of the program config naming the run (or DR2) whose images are used.
         which_dataset : str | None, optional
-            Which of the two subdir to use in the analysis. Defaults to "GENERATED_SUBDIR".
+            Which of the section's two subdirs to use: "GENERATED_SUBDIR" (a run) or "DATASET_SUBDIR" (DR2). Defaults
+            to "GENERATED_SUBDIR".
         override_data : bool, optional
             Whether to not use ImageDataArrays as the source of data. Defaults to False.
         """
@@ -52,19 +63,22 @@ class CompletenessEstimator:
 
         assert which_dataset in ["GENERATED_SUBDIR", "DATASET_SUBDIR"], (
             "which_dataset must be either 'GENERATED_SUBDIR' or 'DATASET_SUBDIR'")
-        self.which_dataset = which_dataset.split("_")[0].lower()  # "generated" or "dataset"
 
-        self.rms_dist = RMSDistribution()
-
-        # Read parameters from the config.ini file
+        # The run (or DR2) whose images are used, named by the config section
         _config = configparser.ConfigParser()
         _config.read(paths.PROGRAM_CONFIG)
         self.config = _config[config_str]
-        self.sigma_threshold = int(self.config['DETECTION_SIGMA_THRESHOLD'])
-        self.num_flux_bins = int(self.config['COMPLETENESS_FLUX_BINS'])
-        self.min_log_flux = float(self.config['COMPLETENESS_MIN_LOG_FLUX'])
-        self.max_log_flux = float(self.config['COMPLETENESS_MAX_LOG_FLUX'])
-        self.num_noise_patches = int(self.config['N_NOISE_PATCHES'])
+        self.run = self.config[which_dataset]
+        self.which_dataset = which_dataset.split("_")[0].lower()  # "generated" or "dataset"
+
+        self.settings = CompletenessSettings.load(paths.completeness_dir(self.run, self.KIND))
+        self.sigma_threshold = self.settings.sigma_threshold
+        self.num_flux_bins = self.settings.n_flux_bins
+        self.min_log_flux = self.settings.min_log_flux
+        self.max_log_flux = self.settings.max_log_flux
+        self.num_noise_patches = self.settings.n_noise_patches
+
+        self.rms_dist = RMSDistribution(percentage_threshold=self.settings.rms_kept_fraction)
 
         if not override_data:
             # Extract all the relevant arrays from the specified dataset
@@ -229,7 +243,7 @@ class CompletenessEstimator:
                           yerr: np.ndarray,
                           function: Callable = sigmoid,
                           popt: list[float] | np.ndarray | None = None,
-                          save_name: str | None = None):
+                          save_name: str | Path | None = None):
         """
         Plot the completeness data points and the fitted function.
 
@@ -245,8 +259,8 @@ class CompletenessEstimator:
             The function to fit to the completeness curve. Defaults to sigmoid.
         popt : list[float] | np.ndarray | None, optional
             The fitted parameters for the given function. If None, the function will not be plotted. Defaults to None.
-        save_name : str | None, optional
-            The name of the file to save the plot. If None, the plot will not be saved. Defaults to None.
+        save_name : str | Path | None, optional
+            The file to save the plot to. If None, the plot will not be saved. Defaults to None.
         """
         assert popt is not None, "You need a fitted completeness function to plot."
 
@@ -406,10 +420,10 @@ class CompletenessEstimator:
             threshold = self.sigma_threshold * rms
             detectable[start:end] = peak_fluxes >= threshold
 
-        # save mock fluxes to a file for later use
+        # Save the mock fluxes and whether each was detected for later use, beside the run's other completeness results
         if show_progress:
             self.logger.info("Saving mock fluxes and detectability to file...")
-        with open("mock_fluxes_detectability.txt", "w", encoding="utf-8") as f:
+        with open(paths.completeness_mocks_file(self.run, self.KIND, create=True), "w", encoding="utf-8") as f:
             f.write("Mock_Flux(mJy/beam)\tDetectable\n")
             for flux, detect in zip(mock_fluxes, detectable):
                 f.write(f"{flux}\t{detect}\n")
@@ -489,7 +503,7 @@ class CompletenessEstimator:
                               comp_output_file: str | Path | None = None,
                               func_output_file: str | Path | None = None,
                               plot_completeness: bool = True,
-                              figure_save_name: str | None = None,
+                              figure_save_name: str | Path | None = None,
                               show_progress: bool = True
                               ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """
@@ -512,8 +526,8 @@ class CompletenessEstimator:
             The file to save the fitted function parameters to. Defaults to None.
         plot_completeness : bool, optional
             Whether to plot the completeness curve and fitted function. Defaults to True.
-        figure_save_name : str | None, optional
-            The name of the file to save the completeness plot to. Defaults to None.
+        figure_save_name : str | Path | None, optional
+            The file to save the completeness plot to. Defaults to None.
         show_progress : bool, optional
             Whether to show progress bars for the different stages of the completeness estimation. Defaults to True.
 
@@ -540,7 +554,8 @@ class CompletenessEstimator:
         mock_sources['detectable'] = detectable
 
         # Calculate completeness per bin and y errors, and save to a file if desired
-        int_flux_bins = np.logspace(self.min_log_flux, self.max_log_flux, num=self.num_flux_bins)  # in mJy
+        # The edges of num_flux_bins bins, in mJy
+        int_flux_bins = np.logspace(self.min_log_flux, self.max_log_flux, num=self.num_flux_bins + 1)
         bin_centers = 0.5 * (int_flux_bins[1:] + int_flux_bins[:-1])
         completeness, yerr = self._compute_completeness_per_bin(int_flux_bins, mock_sources, show_progress)
 
@@ -580,4 +595,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     completeness_estim = CompletenessEstimator(args.config)
-    completeness_estim.estimate_completeness()
+    run, kind = completeness_estim.run, completeness_estim.KIND
+    completeness_estim.estimate_completeness(comp_output_file=paths.completeness_binned_file(run, kind, create=True),
+                                             func_output_file=paths.completeness_fit_file(run, kind, create=True),
+                                             figure_save_name=paths.completeness_plot_file(run, kind, create=True))

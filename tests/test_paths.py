@@ -91,29 +91,48 @@ class TestRenameFiles:
 
 
 class TestRuns:
-    """Tests for the run functions: images_dir, pybdsf_dir and cache_dir."""
+    """Tests for the run functions: run_dir, images_dir, pybdsf_root, pybdsf_dir, cache_dir and maxvals_file."""
 
     def test_run_locations(self, workspace):
-        """Test that a run's images, PyBDSF outputs and cache are under fits_images/, pybdsf/ and nparrays/."""
+        """Test that a run's images, PyBDSF folder (its settings, and a folder per kind of output), cache and maxvals all
+        sit in its folder under runs/."""
         run = "snr5_inclusive_las_tran_clean_loguniform"
-        assert paths.images_dir(run) == workspace / "fits_images" / run
-        assert paths.pybdsf_dir(run, "logs") == workspace / "pybdsf" / "logs" / run
-        assert paths.pybdsf_dir(run, "catalogs") == workspace / "pybdsf" / "catalogs" / run
-        assert paths.pybdsf_dir(run, "gaus_model") == workspace / "pybdsf" / "images" / run / "gaus_model"
-        assert paths.pybdsf_dir(run, "gaus_resid") == workspace / "pybdsf" / "images" / run / "gaus_resid"
-        assert paths.cache_dir(run) == workspace / "nparrays" / run
+        folder = workspace / "runs" / run
+        assert paths.run_dir(run) == folder
+        assert paths.images_dir(run) == folder / "images"
+        assert paths.pybdsf_root(run) == folder / "pybdsf"
+        for kind in ("logs", "catalogs", "gaus_model", "gaus_resid"):
+            assert paths.pybdsf_dir(run, kind) == folder / "pybdsf" / kind
+        assert paths.cache_dir(run) == folder / "cache"
+        assert paths.maxvals_file(run) == folder / "maxvals.npy"
 
-    def test_dr2_stands_in_for_a_run_under_either_name(self, workspace):
-        """
-        Test that DR2 and its folder name give the same locations, so callers passing config.ini's
-        DATASET_SUBDIR keep working.
-        """
-        folder = "dr2_cutouts_download"
-        for name in (paths.DR2, folder):
-            assert paths.images_dir(name) == workspace / "fits_images" / folder
-            assert paths.pybdsf_dir(name, "logs") == workspace / "pybdsf" / "logs" / folder
-            assert paths.pybdsf_dir(name, "gaus_resid") == workspace / "pybdsf" / "images" / folder / "gaus_resid"
-            assert paths.cache_dir(name) == workspace / "nparrays" / folder
+    def test_dr2_locations(self, workspace):
+        """Test that DR2, standing in for a run, reaches its cutouts, PyBDSF folder and cache under surveys/dr2/."""
+        folder = workspace / "surveys" / "dr2"
+        assert paths.images_dir(paths.DR2) == folder / "cutouts"
+        assert paths.pybdsf_root(paths.DR2) == folder / "pybdsf"
+        for kind in ("logs", "catalogs", "gaus_model", "gaus_resid"):
+            assert paths.pybdsf_dir(paths.DR2, kind) == folder / "pybdsf" / kind
+        assert paths.cache_dir(paths.DR2) == folder / "cache"
+
+    def test_dr2_is_not_a_run(self, workspace):
+        """Test that DR2 has no run folder and no maxvals, so no runs/dr2 folder can be made."""
+        with pytest.raises(ValueError):
+            paths.run_dir(paths.DR2, create=True)
+        with pytest.raises(ValueError):
+            paths.maxvals_file(paths.DR2, create=True)
+        assert not (workspace / "runs").exists()
+
+    def test_dr2_cutout_folder_name_is_refused(self, workspace):
+        """Test that DR2's cutout folder name is refused rather than taken as a run name, so no
+        runs/dr2_cutouts_download folder can be made."""
+        name = "dr2_cutouts_download"
+        for location in (paths.run_dir, paths.images_dir, paths.cache_dir, paths.maxvals_file):
+            with pytest.raises(ValueError):
+                location(name, create=True)
+        with pytest.raises(ValueError):
+            paths.pybdsf_dir(name, "logs", create=True)
+        assert not (workspace / "runs").exists()
 
     @pytest.mark.parametrize("bad", ["", ".", "..", "a/b", "../escape", "a\\b"])
     def test_rejects_names_that_are_not_plain_folder_names(self, workspace, bad):
@@ -124,20 +143,125 @@ class TestRuns:
             paths.pybdsf_dir("run", bad)
 
 
-def test_configs_parent_is_diffracc_configs():
-    """Test that the stages' top-level settings TOMLs are read from diffracc/configs/ in the repo."""
-    assert paths.CONFIGS_PARENT == paths.BASE_PARENT / "diffracc" / "configs"
+class TestCompleteness:
+    """Tests for the completeness locations: a folder per kind of completeness, for a run or DR2, and its files."""
+
+    def test_run_and_dr2_completeness_folders(self, workspace):
+        """Test that each kind of completeness has its own folder, in a run's folder or DR2's."""
+        assert paths.completeness_dir("run", "flux") == workspace / "runs" / "run" / "completeness" / "flux"
+        assert paths.completeness_dir(paths.DR2, "size") == workspace / "surveys" / "dr2" / "completeness" / "size"
+
+    def test_results_sit_in_the_completeness_folder(self, workspace):
+        """Test that the fit, the binned completeness, the mock sources and the plot sit in the completeness folder."""
+        folder = paths.completeness_dir("run", "flux")
+        assert paths.completeness_fit_file("run", "flux") == folder / "fit.json"
+        assert paths.completeness_binned_file("run", "flux") == folder / "binned.tsv"
+        assert paths.completeness_mocks_file("run", "flux") == folder / "mocks.tsv"
+        assert paths.completeness_plot_file("run", "flux") == folder / "plots" / "completeness.png"
+
+    @pytest.mark.parametrize("kind", ["peak", "", "flux/size", "Flux"])
+    def test_unknown_kinds_are_refused(self, workspace, kind):
+        """Test that a kind of completeness other than flux or size is refused."""
+        with pytest.raises(ValueError, match="completeness kind"):
+            paths.completeness_dir("run", kind)
+
+    def test_create_for_the_plot_makes_the_plots_folder(self, workspace):
+        """Test that create for the plot makes its plots folder, but not the plot."""
+        plot = paths.completeness_plot_file("run", "flux", create=True)
+        assert plot.parent.is_dir() and not plot.exists()
+
+
+class TestRLF:
+    """
+    Tests for the RLF locations: a folder per kind of completeness the RLF is corrected by, for a run or DR2, and its
+    plot.
+    """
+
+    def test_run_and_dr2_rlf_folders(self, workspace):
+        """Test that the RLF corrected by each kind of completeness has its own folder, in a run's folder or DR2's."""
+        assert paths.rlf_dir("run", "flux") == workspace / "runs" / "run" / "rlf" / "flux"
+        assert paths.rlf_dir(paths.DR2, "size") == workspace / "surveys" / "dr2" / "rlf" / "size"
+
+    @pytest.mark.parametrize("kind", paths.COMPLETENESS_KINDS)
+    def test_rlf_folder_sits_beside_the_completeness_it_uses(self, workspace, kind):
+        """Test that an RLF's folder is in the same run as the completeness of the same kind that corrects it."""
+        assert paths.rlf_dir("run", kind).parent.parent == paths.completeness_dir("run", kind).parent.parent
+
+    def test_results_sit_in_the_rlf_folder(self, workspace):
+        """Test that the RLF's file sits in its folder, and its plot in the plots folder there."""
+        folder = paths.rlf_dir("run", "flux")
+        assert paths.rlf_file("run", "flux") == folder / "rlf.json"
+        assert paths.rlf_plot_file("run", "flux") == folder / "plots" / "rlfs.png"
+
+    @pytest.mark.parametrize("kind", ["peak", "", "flux/size", "Flux"])
+    def test_unknown_kinds_are_refused(self, workspace, kind):
+        """Test that an RLF corrected by a kind of completeness other than flux or size is refused."""
+        with pytest.raises(ValueError, match="completeness kind"):
+            paths.rlf_dir("run", kind)
+
+    def test_create_for_the_plot_makes_the_plots_folder(self, workspace):
+        """Test that create for the plot makes its plots folder, but not the plot."""
+        plot = paths.rlf_plot_file("run", "flux", create=True)
+        assert plot.parent.is_dir() and not plot.exists()
+
+
+class TestConfigs:
+    """Tests for the config folder and the config files kept in it."""
+
+    def test_configs_parent_is_diffracc_configs(self):
+        """Test that the config files are read from diffracc/configs/ in the repo."""
+        assert paths.CONFIGS_PARENT == paths.BASE_PARENT / "diffracc" / "configs"
+
+    def test_every_config_file_is_in_the_configs_folder(self):
+        """
+        Test that the program config, each stage's top-level settings and the model presets all sit in the config
+        folder.
+        """
+        assert paths.PROGRAM_CONFIG == paths.CONFIGS_PARENT / "config.ini"
+        assert paths.COSMOLOGY_CONFIG == paths.CONFIGS_PARENT / "cosmology.toml"
+        assert paths.PYBDSF_CONFIG == paths.CONFIGS_PARENT / "pybdsf.toml"
+        assert paths.COMPLETENESS_CONFIG == paths.CONFIGS_PARENT / "completeness.toml"
+        assert paths.RLF_CONFIG == paths.CONFIGS_PARENT / "rlf.toml"
+        assert paths.PREPROCESSING_CONFIG == paths.CONFIGS_PARENT / "preprocessing.toml"
+        assert paths.MODEL_CONFIG_PARENT == paths.CONFIGS_PARENT / "models"
+
+    def test_the_config_files_exist(self):
+        """Test that the config files are where paths.py says, and that the model presets are found there."""
+        assert paths.PROGRAM_CONFIG.is_file()
+        assert paths.COSMOLOGY_CONFIG.is_file()
+        assert paths.PYBDSF_CONFIG.is_file()
+        assert paths.COMPLETENESS_CONFIG.is_file()
+        assert paths.RLF_CONFIG.is_file()
+        assert paths.PREPROCESSING_CONFIG.is_file()
+        assert len(paths.MODEL_CONFIGS) > 0
+        assert all(f.parent == paths.MODEL_CONFIG_PARENT for f in paths.MODEL_CONFIGS.values())
+
+
+class TestWorkspace:
+    """Tests for the storage root and the main folders in it."""
+
+    def test_storage_root_is_the_repos_workspace_folder(self):
+        """Test that every data file is kept in one workspace/ folder in the repo, apart from the code."""
+        assert paths.STORAGE_PARENT == paths.BASE_PARENT / "workspace"
+
+    def test_main_folders_are_in_the_workspace(self):
+        """Test that the surveys, datasets, models and runs each have their own folder in the workspace."""
+        assert paths.SURVEY_PARENT == paths.STORAGE_PARENT / "surveys"
+        assert paths.DATASET_PARENT == paths.STORAGE_PARENT / "datasets"
+        assert paths.MODEL_PARENT == paths.STORAGE_PARENT / "models"
+        assert paths.RUN_PARENT == paths.STORAGE_PARENT / "runs"
 
 
 class TestDR2:
     """Tests for the DR2 folder constants and the files placed in them."""
 
-    def test_all_three_folders_are_the_preprocessing_folder(self):
-        """Test that catalogues, download bookkeeping and derived files all live in datasets/preprocessing."""
-        expected = paths.DATASET_PARENT / "preprocessing"
-        assert paths.CATALOGUE_PARENT == expected
-        assert paths.DOWNLOAD_PARENT == expected
-        assert paths.PREPROCESSING_PARENT == expected
+    def test_dr2_folders(self):
+        """Test that the catalogues and download bookkeeping sit in surveys/dr2/, and the files derived from the
+        downloads in datasets/preprocessing/dr2/."""
+        assert paths.DR2_PARENT == paths.SURVEY_PARENT / paths.DR2
+        assert paths.CATALOGUE_PARENT == paths.DR2_PARENT / "catalogues"
+        assert paths.DOWNLOAD_PARENT == paths.DR2_PARENT / "download"
+        assert paths.PREPROCESSING_PARENT == paths.DATASET_PARENT / "preprocessing" / paths.DR2
 
     def test_each_file_sits_in_the_folder_for_its_role(self):
         """Test that each fixed file is placed in the folder for its role, so it moves with that folder."""
@@ -147,7 +271,6 @@ class TestDR2:
         assert paths.DOWNLOAD_ERRORS_PATH.parent == paths.DOWNLOAD_PARENT
         assert paths.STRIPPED_CATALOGUE_PATH.parent == paths.PREPROCESSING_PARENT
         assert paths.CUTOUT_QUALITY_FLAGS_PATH.parent == paths.PREPROCESSING_PARENT
-        assert paths.COMPLETENESS_FIT_PATH.parent == paths.NP_ARRAY_PARENT
 
 
 class TestFixedLocationsFromFunctions:
@@ -156,37 +279,60 @@ class TestFixedLocationsFromFunctions:
     def test_cutouts_path_is_the_dr2_images_folder(self):
         """Test that the DR2 cutouts are the images folder of DR2 standing in for a run."""
         assert paths.CUTOUTS_PATH == paths.images_dir(paths.DR2)
-        assert paths.CUTOUTS_PATH == paths.FITS_PARENT / "dr2_cutouts_download"
+        assert paths.CUTOUTS_PATH == paths.DR2_PARENT / "cutouts"
 
     def test_default_dataset_is_a_named_dataset(self):
         """Test that the default training dataset follows the same rule as every named dataset."""
         assert paths.DATASET_PATH_H5 == paths.dataset_h5("clean_hardcastle_catalogue")
-        assert paths.DATASET_PATH_H5 == paths.DATASET_PARENT / "clean_hardcastle_catalogue.h5"
+        assert paths.DATASET_PATH_H5 == paths.DATASET_PARENT / "clean_hardcastle_catalogue" / "dataset.h5"
 
 
 class TestDatasetsAndModels:
     """Tests for the dataset file functions and the model folder and file functions."""
 
     def test_dataset_files(self, workspace):
-        """Test that a dataset's HDF5, cuts summary and flux transform sit side by side in datasets/."""
+        """Test that a dataset's HDF5, cuts summary, flux transform and cache all sit in its folder under datasets/."""
         name = "snr5_peak500_inclusive_clean"
-        assert paths.dataset_h5(name) == workspace / "datasets" / f"{name}.h5"
-        assert paths.dataset_cuts(name) == workspace / "datasets" / f"{name}.txt"
-        assert paths.dataset_flux_transform(name) == workspace / "datasets" / f"{name}_flux_transform.json"
+        folder = workspace / "datasets" / name
+        assert paths.dataset_dir(name) == folder
+        assert paths.dataset_h5(name) == folder / "dataset.h5"
+        assert paths.dataset_cuts(name) == folder / "cuts.txt"
+        assert paths.dataset_flux_transform(name) == folder / "flux_transform.json"
+        assert paths.dataset_cache_dir(name) == folder / "cache"
+
+    def test_dataset_name_inverts_dataset_h5(self, workspace):
+        """Test that a dataset's name is recovered from its HDF5 file, given as a Path or as a string (as config.ini
+        gives it)."""
+        name = "snr5_peak500_inclusive_clean"
+        assert paths.dataset_name(paths.dataset_h5(name)) == name
+        assert paths.dataset_name(str(paths.dataset_h5(name))) == name
+
+    @pytest.mark.parametrize("h5", ["/data/snr5_peak500_inclusive_clean.h5", "dataset.h5"])
+    def test_dataset_name_refuses_a_file_that_is_not_a_datasets(self, workspace, h5):
+        """Test that a file not named as dataset_h5 names it, or with no folder to name the dataset, is refused rather
+        than given a wrong name (an HDF5 file in datasets/ itself would otherwise be named "datasets")."""
+        with pytest.raises(ValueError):
+            paths.dataset_name(h5)
 
     def test_model_dir(self, workspace):
-        """Test that a model's folder is under model_results/."""
-        assert paths.model_dir("snr5_inclusive_las_tran") == workspace / "model_results" / "snr5_inclusive_las_tran"
+        """Test that a model's folder is under models/."""
+        assert paths.model_dir("snr5_inclusive_las_tran") == workspace / "models" / "snr5_inclusive_las_tran"
 
     def test_model_files(self, workspace):
-        """Test that a model's config, final checkpoint, snapshots folder and split sit in its folder, each file named
-        after the model."""
+        """Test that every file and folder of a model sits in the model's folder under a fixed name, so renaming the
+        folder renames the model."""
         name = "snr5_inclusive_las_tran"
-        folder = workspace / "model_results" / name
-        assert paths.model_config_file(name) == folder / f"config_{name}.json"
-        assert paths.model_parameters_file(name) == folder / f"parameters_{name}.pt"
+        folder = workspace / "models" / name
+        assert paths.model_config_file(name) == folder / "config.json"
+        assert paths.model_parameters_file(name) == folder / "parameters.pt"
         assert paths.model_snapshots_dir(name) == folder / "snapshots"
-        assert paths.model_split_file(name) == folder / f"split_{name}.npz"
+        assert paths.model_split_file(name) == folder / "split.npz"
+        assert paths.model_train_losses_file(name) == folder / "losses_train.csv"
+        assert paths.model_val_losses_file(name) == folder / "losses_val.csv"
+        assert paths.model_training_log_file(name) == folder / "training_log.log"
+        assert paths.model_power_ema_file(name) == folder / "power_ema.pt"
+        assert paths.model_power_ema_dir(name) == folder / "power_ema"
+        assert paths.model_wandb_run_id_file(name) == folder / "wandb_run_id.txt"
 
 
 class TestCreate:

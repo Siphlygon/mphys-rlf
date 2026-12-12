@@ -44,7 +44,7 @@ if __name__ == "__main__":
     #device_utils.set_visible_devices(1)
 
     # Set model preset:
-    # (i.e. name of the json file in the model_configs directory; override with the MODEL_PRESET env var)
+    # (i.e. name of the json file in paths.MODEL_CONFIG_PARENT; override with the MODEL_PRESET env var)
     MODEL_PRESET = os.environ.get("MODEL_PRESET")
     conf = ModelConfig.from_preset(MODEL_PRESET)
 
@@ -53,18 +53,15 @@ if __name__ == "__main__":
         setattr(conf, "model_name", os.environ["MODEL_NAME"])
 
     # Whether to resume ("pick up") a crashed/interrupted run instead of starting fresh, continuing from
-    # model_results/<MODEL_NAME>/parameters_<MODEL_NAME>.pt (the rolling main checkpoint, not a specific snapshot).
+    # paths.model_parameters_file(MODEL_NAME) (the rolling main checkpoint, not a specific snapshot).
     #
     # `conf` is deliberately still loaded from the static MODEL_PRESET file above rather than the run's own saved
-    # config_<MODEL_NAME>.json: OutputManager overwrites that file's "iterations" field with the *elapsed* iteration
-    # count on every log interval, so loading it as the main config here would silently replace the true target
-    # iteration count with wherever training had gotten to - making the training loop's range empty and exiting
-    # immediately as if already done. The static preset's "iterations" is never touched, so it stays a reliable
-    # target; per-run state (elapsed iterations, model/EMA/optimizer weights) is restored separately by pickup=True.
-    #
-    # If this model's results directory was ever renamed/moved, run
-    #     python -m diffracc.scripts.rename_model --old-name <old> --new-name <MODEL_NAME>
-    # first, so the checkpoint/config filenames inside match MODEL_NAME - otherwise pickup will not find them.
+    # config, paths.model_config_file(MODEL_NAME): OutputManager overwrites that file's "iterations" field with the
+    # *elapsed* iteration count on every log interval, so loading it as the main config here would silently replace
+    # the true target iteration count with wherever training had gotten to - making the training loop's range empty
+    # and exiting immediately as if already done. The static preset's "iterations" is never touched, so it stays a
+    # reliable target; per-run state (elapsed iterations, model/EMA/optimizer weights) is restored separately by
+    # pickup=True.
     pickup = os.environ.get("RESUME", "").lower() == "true"
 
     # Load dataset:

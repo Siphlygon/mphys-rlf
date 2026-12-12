@@ -126,12 +126,12 @@ class OutputManager:
         self.results_folder = paths.model_dir(self.model_name, create=True)
 
         # Set all output files
-        self.log_file = self.results_folder.joinpath(f"training_log_{self.model_name}.log")
-        self.train_loss_file = self.results_folder.joinpath(f"losses_train_{self.model_name}.csv")
-        self.val_loss_file = self.results_folder.joinpath(f"losses_val_{self.model_name}.csv")
+        self.log_file = paths.model_training_log_file(self.model_name)
+        self.train_loss_file = paths.model_train_losses_file(self.model_name)
+        self.val_loss_file = paths.model_val_losses_file(self.model_name)
         self.parameters_file = paths.model_parameters_file(self.model_name)
         self.config_file = paths.model_config_file(self.model_name)
-        self.power_ema_file = self.results_folder.joinpath(f"power_ema_{self.model_name}.pt")
+        self.power_ema_file = paths.model_power_ema_file(self.model_name)
         self.out_files = [
             self.train_loss_file,
             self.val_loss_file,
@@ -464,8 +464,7 @@ class OutputManager:
         assert self.write_output, (
             "OutputManager is not initialized for writing output. Set write_output to True to initialize output " + \
                 " files and loggers.")
-        power_ema_dir = self.results_folder.joinpath("power_ema")
-        power_ema_dir.mkdir(parents=True, exist_ok=True)
+        power_ema_dir = paths.model_power_ema_dir(self.model_name, create=True)
 
         torch.save(
             {
@@ -510,7 +509,7 @@ class OutputManager:
         Returns
         -------
         Path
-            The expected config_<model_name>.json path.
+            The expected config file path, `paths.model_config_file(model_name)`.
         """
         return paths.model_config_file(self.model_name)
 
@@ -522,7 +521,7 @@ class OutputManager:
         Returns
         -------
         Path
-            The expected parameters_<model_name>.pt path.
+            The expected checkpoint path, `paths.model_parameters_file(model_name)`.
         """
         return paths.model_parameters_file(self.model_name)
 

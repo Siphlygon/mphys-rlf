@@ -152,24 +152,25 @@ def mag_to_flux_w2(mag: np.ndarray) -> np.ndarray:
 
 
 def k_corr_factor(redshift: np.ndarray,
-                  mag_space: bool = False,
-                  spectral_index: float = -0.7) -> np.ndarray:
+                  spectral_index: float | np.ndarray,
+                  mag_space: bool = False) -> np.ndarray:
     """
-    Returns the k-correction factor for one or more objects at given redshifts
-    
-    K-correction factor: (1 + z)^(1 - alpha) for luminosity space,
+    Returns the k-correction factor for one or more objects at given redshifts, with power-law spectra S ∝ ν^(-alpha).
+
+    K-correction factor: (1 + z)^(1 - alpha) for luminosity space, so that L = 4 pi d_L^2 S / (1 + z)^(1 - alpha),
     or -2.5 * log10((1 + z)^(1 - alpha)) for magnitude space.
 
     Parameters
     ----------
     redshift : np.ndarray
         The redshifts of the object(s) for which to calculate the k-correction factor.
+    spectral_index : float | np.ndarray
+        The spectral index alpha of the object(s), with S ∝ ν^(-alpha): positive for a spectrum that falls with
+        frequency, e.g. 0.7 for synchrotron emission.
     mag_space : bool, optional
         If True, returns the k-correction factor in magnitude space. If False, returns the k-correction factor in
         luminosity space. Default is False.
-    spectral_index : float, optional
-        The spectral index of the object(s). Default is -0.7.
-    
+
     Returns
     -------
     np.ndarray

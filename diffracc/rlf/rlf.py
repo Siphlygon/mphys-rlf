@@ -5,11 +5,11 @@ for completeness using a fitted completeness function or a step function. Also f
 power law function and stores the fit parameters for each redshift bin.
 """
 
-import configparser
+import json
+import re
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
-import astropy.cosmology
 import astropy.stats
 import astropy.units as u
 import matplotlib.pyplot as plt
@@ -17,14 +17,29 @@ import numpy as np
 from scipy.optimize import curve_fit
 
 from ..completeness.completeness_io import read_completeness_fit
+from ..settings.cosmology import CosmologySettings
+from ..settings.rlf import RLFSettings
 from ..utils import functions as func
-from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
 from .rlf_constants import colors, shimwell_data, z_from_v
 
 # flux cutoff for the RLF calculation, below which sources are considered incomplete
 # this should not be changed if you wish to compare with Hardcastle et al. (2025) results
 FLUX_CUTOFF_JY = 1.1e-3  # Jy
+
+# The whole sky, in square degrees
+WHOLE_SKY_DEG2 = 41253
+
+# The parameters of the double power law (functions.rlf_power_law) fitted to each redshift bin's RLF
+FIT_PARAM_NAMES = ("alpha", "beta", "Log10C", "Log10Lstar")
+
+# The significant figures values are written to rlf.json with: phi and the fitted parameters, their errors, the reduced
+# chi squared, and the luminosity bin edges. Every Page & Carrera phi error includes a 5% term, and 1/Vmax errors are
+# Poisson-like, so a value to 4 figures is far finer than its error, and an error needs only 2.
+VALUE_SIG_FIGS = 4
+ERR_SIG_FIGS = 2
+CHI_SQR_SIG_FIGS = 3
+LOG_LUM_EDGE_SIG_FIGS = 6
 
 class RLF:
     """
@@ -38,11 +53,11 @@ class RLF:
                  redshifts: np.ndarray,
                  luminosities: np.ndarray,
                  resolved: np.ndarray,
-                 cosmo : astropy.cosmology.FlatLambdaCDM,
+                 cosmology: CosmologySettings,
+                 settings: RLFSettings,
+                 completeness_path: str | Path,
                  bias: float = 0,
                  vmax_method: bool = False,
-                 use_shimwell: bool = True,
-                 completeness_path: str | Path = paths.COMPLETENESS_FIT_PATH,
                  use_pde: bool = False):
         """
         Initialise the RLF class with the necessary parameters for calculating the radio luminosity function (RLF) of a
@@ -58,16 +73,16 @@ class RLF:
             The array of luminosities of the AGN
         resolved : np.ndarray
             The array indicating whether each AGN is resolved
-        cosmo : astropy.cosmology.FlatLambdaCDM
-            The cosmology object for distance calculations
+        cosmology : CosmologySettings
+            The cosmology for distance and volume calculations, and the spectral index for the k-correction
+        settings : RLFSettings
+            The bins, integration points, completeness of unresolved sources and sky area of the RLF
+        completeness_path : str | Path
+            The completeness fit for resolved sources, e.g. `paths.completeness_fit_file(run, kind)`
         bias : float, optional
             The bias factor for the RLF calculation, by default 0
         vmax_method : bool, optional
             Whether to use the 1/Vmax method, by default False
-        use_shimwell : bool, optional
-            Whether to use the Shimwell et al. (2003) method, by default True
-        completeness_path : str | Path, optional
-            The path to the completeness fit file, by default `paths.COMPLETENESS_FIT_PATH`
         use_pde : bool, optional
             Whether to use the PDE method, by default False
         """
@@ -81,7 +96,9 @@ class RLF:
         self.redshifts = redshifts
         self.luminosities = luminosities
         self.resolved = resolved
-        self.use_shimwell = use_shimwell
+        self.settings = settings
+        # Whether unresolved sources take Shimwell et al. (2022)'s point-source completeness, rather than a step
+        self.use_shimwell = settings.unresolved_completeness == "shimwell"
         self.use_pde = use_pde
 
         if isinstance(completeness_path, str):
@@ -98,35 +115,21 @@ class RLF:
         self.logger.info(f'Loaded {self.completeness_fit.function_name} completeness fit from {completeness_path} '
                          f'(x_space={self.completeness_fit.x_space}, popt={self.completeness_fit.popt})')
 
-        # Read parameters from the config.ini file
-        config = configparser.ConfigParser()
-        config.read(paths.PROGRAM_CONFIG)
-        default_config = config['DEFAULT']
-
         # RLF parameters
-        # redshift bin width
-        self.dz = float(default_config['dz'])
-        # number of luminosity bins between min and max luminosity
-        self.lum_bins_count = int(default_config['LUM_BINS'])
-        # number of points to use in interpolation approximation of
-        self.n_interp_pts = int(default_config['N_INTERP_PTS'])
+        # number of points in the redshift grids that comoving volume and luminosity distance are interpolated on
+        self.n_interp_pts = settings.n_interp_pts
         # number of points to use in the monte-carlo integral for each redshift-luminosity bin (Page & Carrera 2000)
-        self.n_mc_pts_pc = int(default_config['N_MC_PTS_PC'])
+        self.n_mc_pts_pc = settings.n_mc_pts_pc
         # number of points to use in the monte-carlo integral for each source in the 1/Vmax calculation
-        self.n_mc_pts_vmax = int(default_config['N_MC_PTS_VMAX'])
-        # spectral index to use for the k-correction, typically -0.7 for AGN
-        self.spectral_index = float(default_config['SPECTRAL_INDEX'])
-        # maximum Z (redshift) to consider in RLF calculation
-        self.z_max = float(default_config['Z_MAX'])
-        # minimum Z (redshift) to consider in RLF calculation
-        self.z_min = float(default_config['Z_MIN'])
-        # maximum luminosity to plot, to the power 10 (max lum = 10**L_MAX)
-        self.l_max = float(default_config['L_MAX'])
-        # minimum luminosity to plot, to the power 10 (min lum = 10**L_MIN)
-        self.l_min = float(default_config['L_MIN'])
+        self.n_mc_pts_vmax = settings.n_mc_pts_vmax
+        # the redshift range of the bins, which the interpolation grids span
+        self.z_min = settings.z_edges[0]
+        self.z_max = settings.z_edges[-1]
 
         # initialize cosmology so we can define interpolation grids
-        self.cosmo = cosmo
+        self.cosmo = cosmology.to_astropy()
+        # spectral index for the k-correction, with S ∝ ν^(-alpha)
+        self.spectral_index = cosmology.alpha
         self.v_min, self.v_max = self.cosmo.comoving_volume([self.z_min, self.z_max]).to(u.Mpc**3).value
         self.logger.debug(f"volume range: {self.v_min}-{self.v_max}")
         self.redshift_grid = np.geomspace(self.z_min, self.z_max, self.n_interp_pts)
@@ -134,16 +137,9 @@ class RLF:
         self.lum_dist_grid = self.cosmo.luminosity_distance(self.redshift_grid).to(u.m).value
 
         # define RLF z/l bins
-        if default_config.getboolean('HARDCASTLE_Z_BINS'):
-            self.z_bins = np.array([0.01, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0, 1.2]) #hardcastle bins
-        elif default_config.getboolean('DEJONG_Z_BINS'):
-            self.z_bins = np.array([0.01, 0.3])
-        else:
-            self.z_bins = np.arange(self.z_min, self.z_max, self.dz)
-        #self.z_bins = np.array([0.01, 0.3, 0.5, 1.0])
-
-        self.l_bins = np.logspace(self.l_min, self.l_max, self.lum_bins_count)
-        self.n_lum_bins = self.lum_bins_count - 1
+        self.z_bins = np.array(settings.z_edges)
+        self.l_bins = np.logspace(settings.min_log_lum, settings.max_log_lum, settings.n_lum_bins + 1)
+        self.n_lum_bins = settings.n_lum_bins
         self.n_z_bins = self.z_bins.shape[0] - 1
 
         # params for interp
@@ -154,6 +150,16 @@ class RLF:
         self.phi_err = np.zeros((self.n_z_bins, self.n_lum_bins))
         self.counts = np.zeros((self.n_z_bins, self.n_lum_bins))
         self.rlf_fit_params = np.zeros((self.n_z_bins, 4, 2))
+        # the reduced chi squared of each redshift bin's fit, set once the RLF is calculated and fitted
+        self.chi_sqr = None
+        # the evolving double power law fitted across all redshift bins at once (fit_rlf), once it has been fitted
+        self.evolution_fit_params = None
+
+
+    @property
+    def method(self) -> str:
+        """The name of this estimate: "vmax" for 1/Vmax, or "page_carrera" for Page & Carrera (2000)."""
+        return "vmax" if self.vmax_method else "page_carrera"
 
 
     # ---------- COMPLETENESS ----------
@@ -476,9 +482,10 @@ class RLF:
         """
         self.logger.info(f"Starting '{'1/Va' if self.vmax_method else 'P&C2000'}' RLF calculation")
 
-        # reset phi in case it's not our first time calling this
+        # reset phi in case it's not our first time calling this, and any evolution fit made to the previous phi
         self.phi = np.zeros((self.n_z_bins, self.n_lum_bins))
         self.counts = np.zeros((self.n_z_bins, self.n_lum_bins))
+        self.evolution_fit_params = None
 
         redshifts, luminosities, resolved = self._preprocess_sources()
 
@@ -487,10 +494,9 @@ class RLF:
         else:
             self._calculate_rlf_page_carrera(redshifts, luminosities, resolved)
 
-        # sky coverage completeness factor
-        # 5700 lotss dr2 area from hardcastle et al. 2023, 41253 deg^2 is solid angle of a sphere
-        self.phi /= 5700 / 41253
-        self.phi_err /= 5700 / 41253
+        # sky coverage completeness factor: the fraction of the sky the sample covers
+        self.phi /= self.settings.survey_area_deg2 / WHOLE_SKY_DEG2
+        self.phi_err /= self.settings.survey_area_deg2 / WHOLE_SKY_DEG2
 
         # fit parameters to the RLFs
         self.fit_rlf_individually()
@@ -704,7 +710,6 @@ class RLF:
 
         # fit a dual power law to each redshift RLF
         bin_centres = (self.l_bins[:-1] + self.l_bins[1:]) / 2
-        param_names = ['alpha', 'beta', 'Log10C', 'Log10Lstar']
 
         # (4,2) being 4 parameters, with [:, 0] being values and [:, 1] being errors
         self.rlf_fit_params = np.zeros((self.n_z_bins, 4, 2))
@@ -723,7 +728,7 @@ class RLF:
             popt, perr = self._fit_and_log_params(func.rlf_power_law, fit_bin_centres, fit_phi, fit_phi_err,
                                                    p0=[0.5, 1.5, -5.5, 26],
                                                    bounds=([0, 1, -10, 20], [1, 4, -1, 30]),
-                                                   param_names=param_names)
+                                                   param_names=FIT_PARAM_NAMES)
             self.rlf_fit_params[i_z] = np.array([popt, perr]).T
 
             model_values = func.rlf_power_law(bin_centres[self.phi[i_z] > 0], *popt)
@@ -739,7 +744,8 @@ class RLF:
         """
         Fit a dual power law to the RLFs across all redshift bins, using the function rlf_power_law_evolution. The
         parameters are fitted using scipy's curve_fit function, with initial guesses and bounds provided. The fitted
-        parameters and their errors are stored in self.rlf_fit_params, and the results are logged.
+        parameters and their errors are stored in self.evolution_fit_params, apart from the fits to each redshift bin
+        (self.rlf_fit_params, see fit_rlf_individually), and the results are logged.
         """
         self.logger.info('Fitting Parameters to RLFs')
 
@@ -763,7 +769,46 @@ class RLF:
         popt, perr = self._fit_and_log_params(func.rlf_power_law_evolution, xdata, ydata, yerr,
                                                p0=p0_powerlaw, bounds=bounds_powerlaw,
                                                param_names=param_names_powerlaw)
-        self.rlf_fit_params = np.array([popt, perr]).T
+        self.evolution_fit_params = np.array([popt, perr]).T
+
+
+    # ---------- RESULTS ----------
+    def result(self) -> dict:
+        """
+        This estimate of the RLF, as recorded in rlf.json (see write_rlf_json): the bias it was made with, the source
+        counts, phi and its error (per Mpc^3 per dex of luminosity, over the whole sky), and the double power law fitted
+        to each redshift bin with its reduced chi squared.
+
+        The counts, phi and its error are tables with a row per redshift bin and a column per luminosity bin. Values are
+        rounded (VALUE_SIG_FIGS, ERR_SIG_FIGS, CHI_SQR_SIG_FIGS), and values with no finite estimate, such as phi in a
+        bin with sources but a zero completeness-weighted volume, are None.
+
+        Returns
+        -------
+        dict
+            {"bias", "counts", "phi", "phi_err", "fit"}, where "fit" maps each of FIT_PARAM_NAMES, the same name with
+            "_err", and "reduced_chi_sqr" to a list with one value per redshift bin.
+
+        Raises
+        ------
+        RuntimeError
+            If the RLF has not been calculated yet (calculate_rlf).
+        """
+        if self.chi_sqr is None:
+            raise RuntimeError("The RLF has no result until it is calculated: call calculate_rlf first")
+
+        fit = {}
+        for i, name in enumerate(FIT_PARAM_NAMES):
+            fit[name] = _json_values(self.rlf_fit_params[:, i, 0], VALUE_SIG_FIGS)
+            fit[f"{name}_err"] = _json_values(self.rlf_fit_params[:, i, 1], ERR_SIG_FIGS)
+        fit["reduced_chi_sqr"] = _json_values(self.chi_sqr, CHI_SQR_SIG_FIGS)
+        return {
+            "bias": float(self.bias),
+            "counts": self.counts.astype(int).tolist(),
+            "phi": _json_values(self.phi, VALUE_SIG_FIGS),
+            "phi_err": _json_values(self.phi_err, ERR_SIG_FIGS),
+            "fit": fit,
+        }
 
 
     def plot_rlf(self,
@@ -775,7 +820,9 @@ class RLF:
                  output: str = 'rlf.png',
                  draw_ylabel: bool = True):
         """
-        Plot the Radio Luminosity Function (RLF) for each redshift bin, along with the fitted dual power law model.
+        Plot the Radio Luminosity Function (RLF) for each redshift bin, along with the fitted dual power law model: the
+        evolving model fitted across all redshift bins if fit_rlf has been run since the RLF was calculated, and
+        otherwise the model fitted to each redshift bin.
 
         Parameters
         ----------
@@ -805,13 +852,13 @@ class RLF:
         z_bin_centres = (self.z_bins[:-1] + self.z_bins[1:]) / 2
         for i_z in range(self.phi.shape[0]):
 
-            if self.rlf_fit_params.ndim == 3:
+            if self.evolution_fit_params is None:
                 fit_params = self.rlf_fit_params[i_z, :, 0]
                 fitted_rlf = func.rlf_power_law(luminosity_space, *fit_params)
             else:
                 redshift = bin_centres[i_z]
                 redshift_space = np.repeat(redshift, luminosity_space.shape[0])
-                fit_params = self.rlf_fit_params[:, 0]
+                fit_params = self.evolution_fit_params[:, 0]
                 #fn_powerlaw = func.rlf_pde if self.use_pde else func.rlf_ple
                 fn_powerlaw = func.rlf_power_law_evolution
                 fitted_rlf = fn_powerlaw((luminosity_space, z_bin_centres[i_z]), *fit_params)
@@ -843,3 +890,98 @@ class RLF:
         if self_contained:
             plt.savefig(output)
             self.logger.info(f"saved figure to {output}")
+
+
+def _json_values(values: np.ndarray | float, sig_figs: int) -> list | float | None:
+    """
+    Values as plain JSON numbers rounded to some significant figures, with each non-finite value (NaN or infinity,
+    which JSON cannot hold) as None.
+
+    Parameters
+    ----------
+    values : np.ndarray | float
+        The values, of any shape.
+    sig_figs : int
+        The significant figures to round to.
+
+    Returns
+    -------
+    list | float | None
+        The values as (nested) lists of floats and Nones, or a single float or None.
+    """
+    array = np.asarray(values, dtype=float)
+    rounded = [float(f"{value:.{sig_figs}g}") if np.isfinite(value) else None for value in array.ravel()]
+    return np.array(rounded, dtype=object).reshape(array.shape).tolist()
+
+
+# An array of only numbers and nulls, which json.dumps lays out one item per line. Text in JSON never holds a raw
+# newline, so matching only brackets followed or preceded by one leaves brackets inside strings alone.
+_NUMBER_ARRAY = re.compile(r"\[\n\s*([^\[\]{}\"]*?)\n\s*\]")
+
+
+def _dumps_in_rows(payload: dict) -> str:
+    """
+    A payload as indented JSON, with each array of numbers on one line, so that a table reads as one row per line.
+
+    Parameters
+    ----------
+    payload : dict
+        The payload, holding no NaN or infinity.
+
+    Returns
+    -------
+    str
+        The JSON text.
+    """
+    text = json.dumps(payload, indent=2, allow_nan=False)
+    return _NUMBER_ARRAY.sub(lambda match: "[" + ", ".join(item.strip() for item in match.group(1).split(",")) + "]",
+                             text)
+
+
+def write_rlf_json(path: str | Path, rlfs: Sequence[RLF]) -> Path:
+    """
+    Write calculated estimates of one RLF to a JSON file: the units, the redshift and luminosity bin edges the
+    estimates share, and each estimate's result (RLF.result), keyed by its method. Each table is written with one row
+    per redshift bin on one line.
+
+    Parameters
+    ----------
+    path : str | Path
+        The file to write, e.g. `paths.rlf_file(run, kind)`.
+    rlfs : Sequence[RLF]
+        The calculated estimates, each by a different method, with the same bins.
+
+    Returns
+    -------
+    Path
+        The file written.
+
+    Raises
+    ------
+    ValueError
+        If no estimates are given, two share a method, or their bins differ.
+    RuntimeError
+        If an estimate has not been calculated.
+    """
+    path = Path(path)
+    if not rlfs:
+        raise ValueError("No RLF estimates to write")
+    methods = [rlf.method for rlf in rlfs]
+    if len(set(methods)) != len(methods):
+        raise ValueError(f"Each estimate of an RLF must be by a different method, got {methods}")
+    first = rlfs[0]
+    for rlf in rlfs[1:]:
+        if not (np.array_equal(rlf.z_bins, first.z_bins) and np.array_equal(rlf.l_bins, first.l_bins)):
+            raise ValueError("The estimates of an RLF must share their redshift and luminosity bins")
+
+    payload = {
+        "units": {"phi": "Mpc^-3 dex^-1", "log_lum_edges": "log10(W/Hz)"},
+        "z_edges": first.z_bins.tolist(),
+        "log_lum_edges": _json_values(np.log10(first.l_bins), LOG_LUM_EDGE_SIG_FIGS),
+    }
+    for rlf in rlfs:
+        payload[rlf.method] = rlf.result()
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(_dumps_in_rows(payload))
+        f.write("\n")
+    return path

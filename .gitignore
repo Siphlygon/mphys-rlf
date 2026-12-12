@@ -20,6 +20,9 @@ galaxy_data/
 jobs/
 sky_maps
 
+# The workspace: every data file the pipeline reads or writes
+/workspace/
+
 # Certain req folders too large for repo
 analysis_results/
 image_data/

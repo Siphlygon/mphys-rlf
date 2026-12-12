@@ -177,11 +177,10 @@ class ImageDataArrays:
         """
         The directory a subdir's cached arrays are saved to and loaded from.
 
-        Arrays read from an HDF5 dataset are cached per HDF5 file, in a folder named after the file's stem inside the
-        dataset subdir's cache folder (`paths.cache_dir`). Configs share a dataset subdir but not a training set, so
-        caching on the subdir alone handed every config the arrays of whichever h5 file happened to be cached first.
-        Everything else is cached in the subdir's cache folder. This keys on the file name only: two different files
-        saved under the same name still share a cache.
+        Arrays read from an HDF5 dataset are cached per dataset, in the dataset's cache folder
+        (`paths.dataset_cache_dir`). Configs share a dataset subdir but not a training set, so caching on the subdir
+        alone would hand every config the arrays of whichever dataset happened to be cached first. Everything else is
+        cached in the subdir's cache folder (`paths.cache_dir`).
 
         Parameters
         ----------
@@ -193,10 +192,9 @@ class ImageDataArrays:
         Path
             The cache directory for the subdir.
         """
-        cache_dir = paths.cache_dir(subdir)
         if self._uses_dataset_h5(subdir):
-            cache_dir = cache_dir / Path(self.config['train_data_path']).stem
-        return cache_dir
+            return paths.dataset_cache_dir(paths.dataset_name(self.config['train_data_path']))
+        return paths.cache_dir(subdir)
 
 
     # ---------- DATA EXTRACTION ----------

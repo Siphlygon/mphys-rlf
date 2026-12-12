@@ -1,13 +1,13 @@
 """
 This module contains the ImageAnalyzer class, which is a general-purpose class to turn data into, and run PyBDSF
 analysis on, FITS images. This class supports both single-node multiprocessing and multi-node distributed processing
-through batching the images, and supports the use of a TOML configuration file to set PyBDSF parameters.
+through batching the images, and takes PyBDSF's options from the PyBDSF settings (pybdsf.toml), frozen into each run's
+PyBDSF folder.
 """
 import multiprocessing.pool
 import os
-from dataclasses import asdict, dataclass
 from pathlib import Path, PurePath
-from typing import Any, Mapping
+from typing import Any
 
 # PyBDSF is parallelised across images by a process Pool (see ImageAnalyzer.analyze_all_fits_in_input), so each worker
 # should run numpy/scipy/BLAS single-threaded: otherwise every one of the N pool workers spawns its own BLAS thread pool
@@ -19,13 +19,9 @@ for _thread_var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"
 import bdsf
 import bdsf.image
 import numpy as np
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # for Python <3.11
-    import tomli as tomllib
 from astropy.io import fits
 
+from ..settings.pybdsf import PyBDSFSettings
 from ..utils import paths
 from ..utils.distributed import DistributedUtils
 from ..utils.logger import LoggingLevels, get_logger
@@ -66,116 +62,6 @@ class NonDaemonPool(multiprocessing.pool.Pool):
 
 
 
-@dataclass(frozen=True)
-class ProcessArgs:
-    """
-    A dataclass to hold the arguments for the process_image function in PyBDSF.
-    """
-    # Default config
-    beam: tuple[float, float, float] = (0.00166667, 0.00166667, 0.0)
-    frequency: float = 144e6
-    mean_map: str = "zero"
-    rms_map: bool = True
-    rms_box: tuple[int, int] = (60, 15)
-    thresh: str = "hard"
-    thresh_isl: float = 4.0
-    thresh_pix: float = 5.0
-
-    # Adaptive box config
-    adaptive_rms_box: bool = True
-    adaptive_thresh: int = 150
-    rms_box_bright: tuple[int, int] = (60, 15)
-
-    # Advanced config
-    advanced_opts: bool = True
-    group_by_isl: bool = False
-    group_tol: int = 10
-    ini_method: str = "intensity"
-
-    # A trous config
-    atrous_do: bool = True
-    atrous_jmax: int = 4
-
-    # Parallelism config. `ncores` is how many cores PyBDSF uses within a *single* image (a-trous, fitting). We instead
-    # parallelise across images with a process Pool (see ImageAnalyzer.analyze_all_fits_in_input), so each image runs
-    # single-threaded to avoid nesting cores-within-workers oversubscription. Left out of the TOML deliberately (it is a
-    # runtime, not a science, choice); override for a specific run with process_ncores=N.
-    ncores: int = 1
-
-
-    @classmethod
-    def from_toml(cls, toml_path: str | Path) -> "ProcessArgs":
-        """
-        Create a ProcessArgs object from a TOML file.
-
-        Parameters
-        ----------
-        toml_path : str | Path
-            The path to the TOML file.
-
-        Returns
-        -------
-        ProcessArgs
-            A ProcessArgs object with the parameters from the TOML file.
-        """
-        toml_path = cast_to_path(toml_path)
-        if not toml_path.exists():
-            raise FileNotFoundError(f"TOML file {toml_path} does not exist")
-
-        with open(toml_path, 'rb') as f:
-            config = tomllib.load(f)
-
-        return cls.from_dict(config)
-
-    @classmethod
-    def from_dict(cls, raw: Mapping[str, Any] | None = None) -> "ProcessArgs":
-        """
-        Create a ProcessArgs object from a dictionary.
-
-        Parameters
-        ----------
-        raw : Mapping[str, Any] | None, optional
-            The dictionary representation of the configuration, by default None
-
-        Returns
-        -------
-        ProcessArgs
-            The initialized ProcessArgs instance
-
-        Raises
-        ------
-        ValueError
-            If there are unknown sections in the provided dictionary that do not correspond to any of the expected
-            configuration sections.
-        """
-        raw = raw or {}
-
-        valid_sections = {"default", "adaptivebox", "advanced", "atrous"}
-        unknown_sections = set(raw) - valid_sections
-
-        if unknown_sections:
-            raise ValueError(f"Unknown config sections: {sorted(unknown_sections)}")
-
-        return cls(
-            **raw.get("default", {}),
-            **raw.get("adaptivebox", {}),
-            **raw.get("advanced", {}),
-            **raw.get("atrous", {})
-        )
-
-
-    def to_dict(self) -> dict:
-        """
-        Convert the ProcessArgs object to a dictionary.
-
-        Returns
-        -------
-        dict
-            A dictionary representation of the ProcessArgs object.
-        """
-        return asdict(self)
-
-
 class ImageAnalyzer:
     """
     A class to analyze images of radio galaxies using PyBDSF, with LOFAR defaults
@@ -186,7 +72,7 @@ class ImageAnalyzer:
                  write_catalog: bool = True,
                  export_images: list[str] | None = None,
                  log_level: int = LoggingLevels.INFO.value,
-                 **kwargs: dict):
+                 pybdsf_ncores: int = 1):
         """
         Initialises an ImageAnalyzer object, which can be used to analyze images of radio galaxies using PyBDSF.
 
@@ -201,28 +87,17 @@ class ImageAnalyzer:
             The folder of FITS images to analyse, searched recursively. By default None, which uses the run's images
             folder, `paths.images_dir(run)`.
         write_catalog : bool = True
-            Whether or not to write a catalog. If true, arguments can be passed to bdsf.write_catalog
-            by prefixing them with 'catalog_' in kwargs. For example, the default args are "catalog_type='srl', 
-            catalog_clobber=True" which is the equivalent of passing "catalog_type='srl', clobber=True" to 
-            bdsf.write_catalog. Of note, the pybdsf argument 'catalog_type' is shortened here to simply 'type' 
-            for the avoidance of writing the argument 'catalog_catalog_type'. If 'catalog_catalog_type' is passed 
-            as an argument it will be ignored. If false, catalog_ args are ignored. Outfile cannot be specified - see
-            run for where catalogs are written.
-        export_images : list[str]
-            Types of pybdsf images to export. See pybdsf documentation for the types of images that can be exported.
-            Arguments can be passed to bdsf.export_image by prefixing them with the image type in export_images followed
-            by an underscore. For example, to write pybdsf's 'gaus_model' image, pass 'gaus_model' to export_images as
-            a free string parameter, then to overwrite if the file exists with pybdsf's 'clobber' parameter, pass
-            "gaus_model_clobber=True" in to kwargs. Outfile cannot be specified - see run for where images are
-            written.
-        **kwargs : dict
-            All arguments to pass to bdsf.export_catalog, bdsf.export_image, and bdsf.process_image. The method for
-            formatting arguments to export_catalog and export_image are explained above in write_catalog and
-            *export_images. To pass arguments to bdsf.process_image, pass the arguments with the prefix 'process_'. For
-            example, to process an image with the defaults used in this project, pass
-            "process_beam = (0.00166667, 0.00166667, 0.0), process_thresh_isl = 5, process_thresh_pix = 0.5,
-            process_mean_map = 'const', process_rms_map = True, process_thresh = 'hard', process_frequency = 144e6".
-            For PyBDSF, beam and frequency must be present.
+            Whether to write each image's catalog: its list of fitted Gaussians, as a FITS table.
+        export_images : list[str] | None, optional
+            The types of PyBDSF image to export as FITS files, e.g. 'gaus_model' and 'gaus_resid' (see bdsf's
+            export_image for every type). By default None, which exports none.
+        log_level : int, optional
+            The analyzer's logging level, by default INFO. PyBDSF prints its own progress to the console only at DEBUG;
+            it writes its log file either way.
+        pybdsf_ncores : int, optional
+            How many cores PyBDSF uses within a single image (a-trous, fitting), by default 1. Images are analysed in
+            parallel by a process pool (see analyze_all_fits_in_input), so each one runs single-threaded to avoid
+            nesting cores within workers; this does not change results.
         """
         self.logger = get_logger("ImageAnalyzer", log_level)
 
@@ -239,61 +114,29 @@ class ImageAnalyzer:
 
         self.rfa = RecursiveFileAnalyzer(self.input_dir, log_level)
 
-        self.process_args = {}
-        self.catalog_args = {}
-        self.export_img_args = {} #elements will be (str, img args dict)
-        for img_type in export_images:
-            self.export_img_args[img_type] = {"img_type": img_type}
+        # How PyBDSF runs, which does not change results. Its options are read when analysis starts (process_image_args)
+        self.pybdsf_ncores = pybdsf_ncores
+        self.quiet = log_level > LoggingLevels.DEBUG.value
+        self._process_image_args: dict[str, Any] | None = None
 
-        # Loop through kwargs and sort arguments into catalog, export_img, or process
-        # Catalog args are prefixed with 'catalog_' and export_img args are prefixed with '[img_type]_'
-        for key, val in kwargs.items():
-            arg_used = False
 
-            #  Handle catalog args first
-            if key.find('catalog_') > -1:
-                if write_catalog:
-                    new_key = key[len('catalog_'):]
+    def process_image_args(self) -> dict[str, Any]:
+        """
+        The keyword arguments for bdsf.process_image, apart from outdir: the run's PyBDSF settings, plus ncores and
+        quiet. The settings are frozen into `paths.pybdsf_root(run)` the first time they are needed, not when the
+        analyzer is made, since sampling makes an analyzer only to write FITS images.
 
-                    #expand type to catalog_type and skip if new_key is already catalog_type
-                    if new_key == 'type':
-                        new_key = 'catalog_type'
-                    elif new_key == 'catalog_type':
-                        self.logger.info('Skipping argument catalog_catalog_type: please refer to write_catalog in'
-                                         ' ImageAnalyzer docstring')
-                        continue
-
-                    self.catalog_args[new_key] = val
-                else:
-                    self.logger.warning('WARNING - argument %s passed with catalog prefix but write_catalog is false',
-                                        key)
-                arg_used = True
-
-            # Handle export_img args next
-            for img_type in export_images:
-                if key.find(f'{img_type}_') > -1:
-                    self.export_img_args[img_type][key[len(f'{img_type}_'):]] = val
-                    arg_used = True
-
-            # Handle process args last
-            if key.find('process_') > -1:
-                self.process_args[key[len('process_'):]] = val
-                arg_used = True
-
-            if not arg_used:
-                self.logger.warning('WARNING - argument %s passed but not used (are you passing all neccesary strings'
-                                    ' for export_images?)', key)
-
-        #Clobber by default if nothing passed
-        if write_catalog:
-            self.catalog_args['clobber'] = self.catalog_args.get('clobber', True)
-        for img_type in export_images:
-            self.export_img_args[img_type]['clobber'] = self.export_img_args[img_type].get('clobber', True)
-
-        #Set process arg defaults to project defaults if nothing passed
-        process_args_defaults = ProcessArgs.from_toml(paths.PYBDSF_CONFIG).to_dict()
-        for key, val in process_args_defaults.items():
-            self.process_args[key] = self.process_args.get(key, val)
+        Returns
+        -------
+        dict[str, Any]
+            The keyword arguments.
+        """
+        if self._process_image_args is None:
+            settings = PyBDSFSettings.load(paths.pybdsf_root(self.run, create=True))
+            # Kept as a plain dict: the analyzer is pickled for every image the pool hands out, and the settings'
+            # read-only mapping cannot be pickled
+            self._process_image_args = {**settings.options, "ncores": self.pybdsf_ncores, "quiet": self.quiet}
+        return dict(self._process_image_args)
 
 
     def get_postfix(self, path: Path) -> PurePath:
@@ -346,12 +189,15 @@ class ImageAnalyzer:
             n_cpus = int(env_n_cpus) if env_n_cpus else (os.cpu_count() or 1)
         self.logger.info("Using %i cpu" + ("s" if n_cpus != 1 else ""), n_cpus)
 
+        # Freeze the PyBDSF settings here, once, so every worker is handed the same options
+        self.process_image_args()
+
         # Sort first so every task partitions an identical, stable order (scandir order is not guaranteed consistent
         # across tasks), then interleave: each file's owning task is a fixed function of its rank
         files = sorted(self.rfa.get_unwrapped_list(path=self.input_dir, pattern=r'.*?\.fits$').paths)
         files = files[du.get_task_id() :: du.get_task_count()]
 
-        # One process per CPU, each running PyBDSF single-threaded (ProcessArgs.ncores), so the pool is the sole source
+        # One process per CPU, each running PyBDSF single-threaded (pybdsf_ncores), so the pool is the sole source
         # of parallelism.
         # imap_unordered with chunksize=1 hands out files one at a time, keeping workers load-balanced despite the wide
         # spread in per-image PyBDSF runtime; maxtasksperchild recycles workers so PyBDSF's per-image memory growth
@@ -417,7 +263,7 @@ class ImageAnalyzer:
             img: bdsf.image.Image = bdsf.process_image(
                 str(path),
                 outdir=outdir,
-                **self.process_args
+                **self.process_image_args()
            )
         except ValueError:
             self.logger.error(f'Image {str(path)} failed to process')
@@ -426,13 +272,13 @@ class ImageAnalyzer:
             self.logger.error(f'Image {str(path)} had unphysical RMS, couldn\'t process')
             failed_to_process = True
 
-        # Write the output files
+        # Write the output files, overwriting any left without their flag file by an interrupted run
         for img_type in export_images:
             image_outfile = self.export_img_dirs[img_type] / postfix
             image_outfile_flag = self.export_img_dirs[img_type] / flag_postfix
             image_outfile.parent.mkdir(parents=True, exist_ok=True)
             if not failed_to_process:
-                img.export_image(outfile=str(image_outfile), **self.export_img_args[img_type])
+                img.export_image(outfile=str(image_outfile), img_type=img_type, clobber=True)
             image_outfile_flag.touch()
 
         # Write the catalog if requested
@@ -441,7 +287,9 @@ class ImageAnalyzer:
             catalog_outfile_flag = self.catalog_dir / flag_postfix
             catalog_outfile.parent.mkdir(parents=True, exist_ok=True)
             if not failed_to_process:
-                img.write_catalog(outfile=str(catalog_outfile), **self.catalog_args)
+                # A FITS table of the fitted Gaussians, which is what the catalog readers (e.g. las.component_loading)
+                # expect
+                img.write_catalog(outfile=str(catalog_outfile), format='fits', catalog_type='gaul', clobber=True)
             catalog_outfile_flag.touch()
 
     # todo: make this static or extract it into a different program

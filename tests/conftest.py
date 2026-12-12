@@ -2,15 +2,18 @@
 Shared pytest fixtures for the diffracc test suite.
 
 Several classes in diffracc read a live config.ini and other on-disk files at construction time. Rather than depend on
-the real diffracc/config.ini (which is tuned for full-scale runs - e.g. N_MC_PTS = 100000 - and would make unit tests
-slow), these fixtures write small temp files and monkeypatch diffracc.utils.paths so the code under test believes it's
-reading the real thing.
+the real program config, paths.PROGRAM_CONFIG (which is tuned for full-scale runs - e.g. N_MC_PTS = 100000 - and would
+make unit tests slow), these fixtures write small temp files and monkeypatch diffracc.utils.paths so the code under test
+believes it's reading the real thing.
 """
+import dataclasses
+import itertools
+
 import astropy.cosmology
-import astropy.units as u
 import matplotlib
 import numpy as np
 import pytest
+import tomli_w
 
 # Force a non-interactive backend before any test creates a figure. matplotlib's default backend resolution picks
 # TkAgg whenever tkinter is importable, without verifying its Tcl/Tk data files actually work - on a broken Tcl/Tk
@@ -18,6 +21,11 @@ import pytest
 # moment a figure is actually created, rather than falling back gracefully.
 matplotlib.use("Agg")
 
+from diffracc.settings.completeness import CompletenessSettings
+from diffracc.settings.cosmology import CosmologySettings
+from diffracc.settings.preprocessing import PreprocessingSettings
+from diffracc.settings.pybdsf import PyBDSFSettings
+from diffracc.settings.rlf import RLFSettings
 from diffracc.utils import paths
 
 
@@ -51,35 +59,77 @@ def _reset_numpy_error_state():
 
 
 @pytest.fixture
-def flat_lcdm_cosmo() -> astropy.cosmology.FlatLambdaCDM:
-    """A small, fixed FlatLambdaCDM cosmology (matches diffracc/config.ini's h/Tcmb0/Om0) for reuse across tests."""
-    return astropy.cosmology.FlatLambdaCDM(H0=70 * u.km / u.s / u.Mpc, Tcmb0=2.725 * u.K, Om0=0.3)
+def cosmology_settings() -> CosmologySettings:
+    """
+    A fixed cosmology for reuse across tests. Its non-zero Tcmb0 adds a radiation term, so astropy takes its numerically
+    integrated distance path (see test_agn_selection).
+    """
+    return CosmologySettings(h=0.70, Tcmb0=2.725, Om0=0.3, alpha=0.7)
 
 
 @pytest.fixture
-def rlf_config_path(tmp_path):
+def flat_lcdm_cosmo(cosmology_settings) -> astropy.cosmology.FlatLambdaCDM:
+    """The test cosmology as an astropy object."""
+    return cosmology_settings.to_astropy()
+
+
+@pytest.fixture
+def cosmology_toml(workspace, cosmology_settings, monkeypatch):
     """
-    Write a minimal config.ini [DEFAULT] section containing only the keys RLF.__init__ reads, with a small
-    N_MC_PTS/LUM_BINS so tests run fast, and return its path.
+    Write the test cosmology as the temporary repo's top-level cosmology.toml, point paths.COSMOLOGY_CONFIG and
+    CosmologySettings (which keeps the path it was defined with) at it, and return its path.
     """
-    config_path = tmp_path / "config.ini"
-    config_path.write_text(
-        "[DEFAULT]\n"
-        "dz = 0.5\n"
-        "LUM_BINS = 9\n"
-        "N_INTERP_PTS = 1000\n"
-        "N_MC_PTS_PC = 20000\n"
-        "N_MC_PTS_VMAX = 2000\n"
-        "SPECTRAL_INDEX = -0.7\n"
-        "Z_MIN = 0.01\n"
-        "Z_MAX = 1.0\n"
-        "L_MIN = 21\n"
-        "L_MAX = 29\n"
-        "HARDCASTLE_Z_BINS = False\n"
-        "DEJONG_Z_BINS = False\n",
-        encoding="utf-8",
-    )
-    return config_path
+    path = paths.CONFIGS_PARENT / paths.COSMOLOGY_CONFIG.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(dataclasses.asdict(cosmology_settings)), encoding="utf-8")
+    monkeypatch.setattr(paths, "COSMOLOGY_CONFIG", path)
+    monkeypatch.setattr(CosmologySettings, "TOP_LEVEL", path)
+    return path
+
+
+@pytest.fixture
+def pybdsf_options() -> dict:
+    """A small set of valid PyBDSF options, including a switched group (atrous_do) with an option in it."""
+    return {"thresh_isl": 4.0, "thresh_pix": 5.0, "atrous_do": True, "atrous_jmax": 4}
+
+
+@pytest.fixture
+def pybdsf_toml(workspace, pybdsf_options, monkeypatch):
+    """
+    Write the test PyBDSF options as the temporary repo's top-level pybdsf.toml, point paths.PYBDSF_CONFIG and
+    PyBDSFSettings (which keeps the path it was defined with) at it, and return its path.
+    """
+    path = paths.CONFIGS_PARENT / paths.PYBDSF_CONFIG.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(pybdsf_options), encoding="utf-8")
+    monkeypatch.setattr(paths, "PYBDSF_CONFIG", path)
+    monkeypatch.setattr(PyBDSFSettings, "TOP_LEVEL", path)
+    return path
+
+
+@pytest.fixture
+def rlf_settings() -> RLFSettings:
+    """
+    Small RLF settings for reuse across tests: two redshift bins over 0.01-1.0, 8 luminosity bins over 1e21-1e29 W/Hz,
+    and few Monte Carlo points, so the estimates run fast.
+    """
+    return RLFSettings(z_edges=(0.01, 0.5, 1.0), n_lum_bins=8, min_log_lum=21.0, max_log_lum=29.0, n_interp_pts=1000,
+                       n_mc_pts_pc=20000, n_mc_pts_vmax=2000, unresolved_completeness="shimwell",
+                       survey_area_deg2=5700.0)
+
+
+@pytest.fixture
+def rlf_toml(workspace, rlf_settings, monkeypatch):
+    """
+    Write the test RLF settings as the temporary repo's top-level rlf.toml, point paths.RLF_CONFIG and RLFSettings
+    (which keeps the path it was defined with) at it, and return its path.
+    """
+    path = paths.CONFIGS_PARENT / paths.RLF_CONFIG.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(dataclasses.asdict(rlf_settings)), encoding="utf-8")
+    monkeypatch.setattr(paths, "RLF_CONFIG", path)
+    monkeypatch.setattr(RLFSettings, "TOP_LEVEL", path)
+    return path
 
 
 @pytest.fixture
@@ -106,15 +156,13 @@ def completeness_args_path(tmp_path):
 
 
 @pytest.fixture
-def rlf_factory(monkeypatch, rlf_config_path, completeness_args_path, flat_lcdm_cosmo):
+def rlf_factory(completeness_args_path, cosmology_settings, rlf_settings):
     """
-    Returns a factory function that builds an RLF instance against the temp config/completeness fixtures, so tests
-    only need to supply the source arrays (and any RLF.__init__ kwarg overrides) that matter for what they're
+    Returns a factory function that builds an RLF instance with the test cosmology, RLF settings and completeness fit,
+    so tests only need to supply the source arrays (and any RLF.__init__ kwarg overrides) that matter for what they're
     checking.
     """
     from diffracc.rlf.rlf import RLF
-
-    monkeypatch.setattr(paths, "PROGRAM_CONFIG", rlf_config_path)
 
     def _make_rlf(fluxes: np.ndarray,
                  redshifts: np.ndarray,
@@ -122,40 +170,32 @@ def rlf_factory(monkeypatch, rlf_config_path, completeness_args_path, flat_lcdm_
                  resolved: np.ndarray,
                  **kwargs) -> RLF:
         kwargs.setdefault("completeness_path", completeness_args_path)
-        kwargs.setdefault("cosmo", flat_lcdm_cosmo)
+        kwargs.setdefault("cosmology", cosmology_settings)
+        kwargs.setdefault("settings", rlf_settings)
         return RLF(fluxes, redshifts, luminosities, resolved, **kwargs)
 
     return _make_rlf
 
 
 @pytest.fixture
-def np_array_parent(tmp_path, monkeypatch):
-    """Fixture to set the NP_ARRAY_PARENT path to a temporary directory."""
-    monkeypatch.setattr(paths, "NP_ARRAY_PARENT", tmp_path)
-    return tmp_path
-
-
-@pytest.fixture
 def workspace(tmp_path, monkeypatch):
     """
-    Point every location that the location functions in diffracc/utils/paths.py read at a fresh temporary folder, laid
-    out the way paths.py lays out the real one (the storage root is the repo folder), and return that folder. Code that
-    reaches files through those functions then never touches real files.
+    Point every location that the location functions in diffracc/utils/paths.py read at a fresh temporary repo folder,
+    laid out the way paths.py lays out the real one (the storage root is the repo's workspace/ folder), and return the
+    storage root. Code that reaches files through those functions then never touches real files.
     """
-    root = tmp_path / "workspace"
+    repo = tmp_path / "repo"
+    root = repo / "workspace"
     locations = {
-        "BASE_PARENT": root,
-        "CONFIGS_PARENT": root / "diffracc" / "configs",
+        "BASE_PARENT": repo,
+        "CONFIGS_PARENT": repo / "diffracc" / "configs",
         "STORAGE_PARENT": root,
-        "MODEL_PARENT": root / "model_results",
-        "FITS_PARENT": root / "fits_images",
-        "PYBDSF_PARENT": root / "pybdsf",
-        "PYBDSF_LOG_PARENT": root / "pybdsf" / "logs",
-        "PYBDSF_CATALOG_PARENT": root / "pybdsf" / "catalogs",
-        "PYBDSF_EXPORT_IMAGE_PARENT": root / "pybdsf" / "images",
-        "NP_ARRAY_PARENT": root / "nparrays",
+        "SURVEY_PARENT": root / "surveys",
+        "DR2_PARENT": root / "surveys" / "dr2",
         "DATASET_PARENT": root / "datasets",
-        "PREPROCESSING_PARENT": root / "datasets" / "preprocessing",
+        "PREPROCESSING_PARENT": root / "datasets" / "preprocessing" / "dr2",
+        "MODEL_PARENT": root / "models",
+        "RUN_PARENT": root / "runs",
     }
     for name, location in locations.items():
         monkeypatch.setattr(paths, name, location)
@@ -165,21 +205,39 @@ def workspace(tmp_path, monkeypatch):
 @pytest.fixture
 def completeness_config_path(tmp_path):
     """
-    Write a minimal config.ini [DEFAULT] section containing only the keys CompletenessEstimator.__init__ reads
-    directly, and return its path. RMS_PERCENTAGE_THRESHOLD (read by RMSDistribution) is deliberately omitted -
-    RMSDistribution itself is monkeypatched out by fake_rms_distribution, so CompletenessEstimator never needs it.
+    Write a minimal config.ini [DEFAULT] section naming the run (GENERATED_SUBDIR, "completeness_run") and DR2
+    (DATASET_SUBDIR) whose images CompletenessEstimator uses, and return its path.
     """
     config_path = tmp_path / "completeness_config.ini"
     config_path.write_text(
         "[DEFAULT]\n"
-        "DETECTION_SIGMA_THRESHOLD = 5\n"
-        "COMPLETENESS_FLUX_BINS = 6\n"
-        "COMPLETENESS_MIN_LOG_FLUX = -1\n"
-        "COMPLETENESS_MAX_LOG_FLUX = 1\n"
-        "N_NOISE_PATCHES = 3\n",
+        "GENERATED_SUBDIR = completeness_run\n"
+        f"DATASET_SUBDIR = {paths.DR2}\n",
         encoding="utf-8",
     )
     return config_path
+
+
+@pytest.fixture
+def completeness_settings() -> CompletenessSettings:
+    """Small completeness settings for reuse across tests: 3 noise patches per image, and 5 flux bins over 0.1-10 mJy."""
+    return CompletenessSettings(sigma_threshold=5.0, n_noise_patches=3, rms_kept_fraction=0.95, n_flux_bins=5,
+                                min_log_flux=-1.0, max_log_flux=1.0)
+
+
+@pytest.fixture
+def completeness_toml(workspace, completeness_settings, monkeypatch):
+    """
+    Write the test completeness settings as the temporary repo's top-level completeness.toml, point
+    paths.COMPLETENESS_CONFIG and CompletenessSettings (which keeps the path it was defined with) at it, and return its
+    path.
+    """
+    path = paths.CONFIGS_PARENT / paths.COMPLETENESS_CONFIG.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(dataclasses.asdict(completeness_settings)), encoding="utf-8")
+    monkeypatch.setattr(paths, "COMPLETENESS_CONFIG", path)
+    monkeypatch.setattr(CompletenessSettings, "TOP_LEVEL", path)
+    return path
 
 
 class _FakeRMSDistribution:
@@ -203,11 +261,11 @@ def fake_rms_distribution(monkeypatch):
 
 
 @pytest.fixture
-def completeness_estimator_factory(monkeypatch, completeness_config_path, fake_rms_distribution):
+def completeness_estimator_factory(monkeypatch, completeness_config_path, completeness_toml, fake_rms_distribution):
     """
     Returns a factory function that builds a CompletenessEstimator with override_data=True (skipping
-    ImageDataArrays entirely) against the temp config and a fake RMSDistribution, so tests never touch the real
-    dataset or catalogue.
+    ImageDataArrays entirely) against the temp config, the test completeness settings (frozen into the temporary
+    workspace) and a fake RMSDistribution, so tests never touch the real dataset, catalogue or workspace.
     """
     from diffracc.completeness import completeness_estimator as ce_module
 
@@ -222,28 +280,45 @@ def completeness_estimator_factory(monkeypatch, completeness_config_path, fake_r
 
 
 @pytest.fixture
-def cutout_preprocessor_config_path(tmp_path):
-    """Write a minimal config.ini [DEFAULT] section with only the cosmology keys CutoutPreprocessor.__init__ reads."""
-    config_path = tmp_path / "cutout_preprocessor_config.ini"
-    config_path.write_text(
-        "[DEFAULT]\n"
-        "h = 0.70\n"
-        "Tcmb0 = 2.275\n"
-        "Om0 = 0.3\n",
-        encoding="utf-8",
-    )
-    return config_path
+def preprocessing_settings() -> PreprocessingSettings:
+    """
+    The default cuts for reuse across tests: S/N of at least 5, peak flux of at most 500 mJy/beam, the inclusive RLAGN
+    selection, and both cutout-quality drops at 5 sigma.
+    """
+    return PreprocessingSettings(snr_threshold=5.0, peak_flux_threshold=500.0, selection="rlagn_inclusive",
+                                 drop_foreign_contaminated=True, foreign_sigma_threshold=5.0, drop_cropped=True)
 
 
 @pytest.fixture
-def cutout_preprocessor_factory(monkeypatch, cutout_preprocessor_config_path):
-    """Returns a factory function that builds a CutoutPreprocessor against the temp cosmology-only config."""
+def preprocessing_toml(workspace, preprocessing_settings, monkeypatch):
+    """
+    Write the test cuts as the temporary repo's top-level preprocessing.toml, point paths.PREPROCESSING_CONFIG and
+    PreprocessingSettings (which keeps the path it was defined with) at it, and return its path.
+    """
+    path = paths.CONFIGS_PARENT / paths.PREPROCESSING_CONFIG.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(tomli_w.dumps(dataclasses.asdict(preprocessing_settings)), encoding="utf-8")
+    monkeypatch.setattr(paths, "PREPROCESSING_CONFIG", path)
+    monkeypatch.setattr(PreprocessingSettings, "TOP_LEVEL", path)
+    return path
+
+
+@pytest.fixture
+def cutout_preprocessor_factory(workspace, cosmology_toml, preprocessing_toml):
+    """
+    Returns a factory function that builds a CutoutPreprocessor for a dataset in the temporary workspace, with the test
+    cosmology and the test cuts, changing any cuts given. Changed cuts are frozen into the dataset's folder as
+    overrides, as they would be on a dataset's first build, so each call without a dataset name gets a fresh dataset.
+    """
     from diffracc.data.apply_preprocessing import CutoutPreprocessor
 
-    monkeypatch.setattr(paths, "PROGRAM_CONFIG", cutout_preprocessor_config_path)
+    names = (f"dataset{i}" for i in itertools.count())
 
-    def _make(**kwargs) -> CutoutPreprocessor:
-        return CutoutPreprocessor(**kwargs)
+    def _make(dataset: str | None = None, **changes) -> CutoutPreprocessor:
+        dataset = next(names) if dataset is None else dataset
+        if changes:
+            PreprocessingSettings.load(paths.dataset_dir(dataset), overrides=changes)
+        return CutoutPreprocessor(dataset)
 
     return _make
 
@@ -270,13 +345,14 @@ def cutout_downloader_factory(monkeypatch, cutout_downloader_config_path):
 
 
 @pytest.fixture
-def make_tiny_model_dir(tmp_path):
+def make_tiny_model_dir(workspace):
     """
-    Returns a factory that builds a real (but tiny) model directory on disk: config_<name>.json plus a real
-    EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint. init_channels=32/channel_mults=[1] is
-    the smallest configuration that satisfies ResidualLinearAttention's hardcoded GroupNorm(32, ...) in the U-Net's
-    (always-present) middle block, keeping a full forward pass fast enough for real end-to-end tests (~0.1-0.5s for
-    a handful of images/timesteps) without needing to fake diffusion.edm_sampling or the network itself.
+    Returns a factory that builds a real (but tiny) model folder in the workspace (paths.model_dir): its config file
+    (paths.model_config_file) plus a real EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint.
+    init_channels=32/channel_mults=[1] is the smallest configuration that satisfies ResidualLinearAttention's hardcoded
+    GroupNorm(32, ...) in the U-Net's (always-present) middle block, keeping a full forward pass fast enough for real
+    end-to-end tests (~0.1-0.5s for a handful of images/timesteps) without needing to fake diffusion.edm_sampling or
+    the network itself.
     """
     import json
 
@@ -284,8 +360,7 @@ def make_tiny_model_dir(tmp_path):
     from diffracc.model.unet import EDMPrecond
 
     def _make(model_name="tinymodel", context=None, flux_transform=None, **extra_config):
-        model_dir = tmp_path / model_name
-        model_dir.mkdir(parents=True, exist_ok=True)
+        model_dir = paths.model_dir(model_name, create=True)
 
         config_dict = {
             "init_channels": 32, "channel_mults": [1], "image_channels": 1,
@@ -297,7 +372,7 @@ def make_tiny_model_dir(tmp_path):
             config_dict["flux_transform"] = flux_transform
         config_dict.update(extra_config)
 
-        (model_dir / f"config_{model_name}.json").write_text(json.dumps(config_dict), encoding="utf-8")
+        paths.model_config_file(model_name).write_text(json.dumps(config_dict), encoding="utf-8")
 
         config = ModelConfig(**config_dict)
         model = EDMPrecond.from_config(config).eval()

@@ -55,15 +55,22 @@ class TestAnalyze:
         assert second.run == "run2"
         assert first.ran and second.ran
 
-    def test_passes_export_images_and_catalog_format(self, monkeypatch):
-        """Test that analyze() passes export_images and catalog_format to ImageAnalyzer."""
+    def test_exports_the_gaussian_model_and_residual_images(self, monkeypatch):
+        """Test that analyze() has ImageAnalyzer export each image's Gaussian model and residual."""
         monkeypatch.setattr(ra, "ImageAnalyzer", _FakeAnalyzer)
 
         ra.analyze(["run1"])
 
-        kwargs = _FakeAnalyzer.instances[0].kwargs
-        assert kwargs["export_images"] == ["gaus_model", "gaus_resid"]
-        assert kwargs["catalog_format"] == "fits"
+        assert _FakeAnalyzer.instances[0].kwargs["export_images"] == ["gaus_model", "gaus_resid"]
+
+    @pytest.mark.parametrize("given, passed", [({}, 1), ({"pybdsf_ncores": 4}, 4)])
+    def test_passes_the_cores_pybdsf_uses_per_image(self, monkeypatch, given, passed):
+        """Test that analyze() passes on how many cores PyBDSF uses within each image, by default 1."""
+        monkeypatch.setattr(ra, "ImageAnalyzer", _FakeAnalyzer)
+
+        ra.analyze(["run1"], **given)
+
+        assert _FakeAnalyzer.instances[0].kwargs["pybdsf_ncores"] == passed
 
     def test_given_input_dir_holds_a_folder_per_run(self, monkeypatch):
         """Test that a given input_dir is a folder holding each run's images, in a folder named after the run."""

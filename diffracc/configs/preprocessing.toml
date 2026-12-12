@@ -1,0 +1,26 @@
+# Which of DR2's resolved-source cutouts make a training dataset: the cuts on signal-to-noise and peak flux, which
+# sources are selected by their WISE colours, and which cutouts are dropped for a neighbour's emission or for cropping
+# the source. Broken, incomplete and oversized cutouts are always dropped.
+
+[flux]
+# The lowest signal-to-noise ratio kept: the cutout's brightest pixel over its island's rms (Isl_rms)
+snr_threshold = 5.0
+# The highest peak flux kept, in mJy/beam: the cutout's brightest pixel
+peak_flux_threshold = 500.0
+
+[selection]
+# Which sources are kept, by their WISE colours (diffracc.rlf.agn_selection):
+#   "rlagn_inclusive": sources in the Hardcastle et al. (2025) RLAGN sample, including those with too little W3 data to
+#                      classify as a star-forming galaxy or radio-quiet quasar
+#   "rlagn_exclusive": sources in the RLAGN sample with enough W3 data to classify
+#   "non_contaminant": every source except those positively identified as a star-forming galaxy or radio-quiet quasar,
+#                      keeping those it cannot classify, such as sources with no WISE cross-match or redshift
+selection = "rlagn_inclusive"
+
+[cutout_quality]
+# Drop cutouts holding a neighbouring source's component detected above foreign_sigma_threshold times its local island
+# rms, by the component catalogue's Parent_Source association
+drop_foreign_contaminated = true
+foreign_sigma_threshold = 5.0
+# Drop cutouts in which the source's own fitted emission crosses the frame edge
+drop_cropped = true

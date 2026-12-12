@@ -1,0 +1,14 @@
+# The physics every distance, volume and luminosity rests on: a flat Lambda-CDM cosmology, and the radio spectral
+# index of the k-correction.
+#
+# These are the values behind the L_144 luminosities in the LoTSS DR2 catalogue (Hardcastle et al. 2023), which the
+# RLAGN selection reads alongside WISE absolute magnitudes worked out from this file.
+
+# The dimensionless Hubble constant: H_0 = 100 h km/s/Mpc
+h = 0.70
+# The CMB temperature today, in kelvin; 0 leaves out radiation, so Omega_Lambda = 1 - Om0
+Tcmb0 = 0.0
+# The matter density today, as a fraction of the critical density
+Om0 = 0.3
+# The radio spectral index, with S ∝ ν^(-alpha): 0.7 for synchrotron emission
+alpha = 0.7

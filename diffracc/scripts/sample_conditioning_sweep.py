@@ -278,7 +278,7 @@ def sweep_conditioning(model_name: str,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model-name", required=True, help="Model directory name under model_results/.")
+    parser.add_argument("--model-name", required=True, help="The model's name, its folder's name (paths.model_dir).")
     parser.add_argument("--train-data-path", required=True,
                         help="Path to the training h5, used to refit the peak-flux/LAS standardisation transforms.")
     parser.add_argument("--sweep", choices=["las", "peak"], required=True, help="Which condition to vary.")

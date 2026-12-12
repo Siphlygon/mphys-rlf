@@ -1,11 +1,13 @@
 """
 Unit tests for diffracc/settings/base.py: reading, checking and freezing a stage's settings.
 
-FlatSettings stands in for a real stage. The workspace fixture points paths.CONFIGS_PARENT at a temporary folder.
+FlatSettings stands in for a real stage. Its top-level file is pointed into the temporary workspace's configs folder
+(see the top_level fixture), since a stage's top-level file is fixed when its class is defined.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import ClassVar, Literal
 
 import pytest
@@ -19,7 +21,7 @@ from diffracc.utils import paths
 @dataclass(frozen=True)
 class FlatSettings(StageSettings):
     """A stage with one field of each supported type."""
-    FILENAME: ClassVar[str] = "flat.toml"
+    TOP_LEVEL: ClassVar[Path] = paths.CONFIGS_PARENT / "flat.toml"
     n_bins: int
     threshold: float
     label: str
@@ -31,6 +33,20 @@ class FlatSettings(StageSettings):
     def validate(self):
         if self.n_bins <= 0:
             raise ValueError("n_bins must be > 0")
+
+
+@dataclass(frozen=True)
+class RecordedSettings(FlatSettings):
+    """FlatSettings for a stage whose results depend on a tool's version, frozen with a header of its own."""
+    tool_version: ClassVar[str] = "1.0"
+
+    @classmethod
+    def _record(cls):
+        return {"tool": cls.tool_version}
+
+    @classmethod
+    def _header(cls):
+        return "Notes on these settings,\nover two lines."
 
 
 FLAT = {"n_bins": 15, "threshold": 5, "label": "x", "enabled": True, "mode": "a", "edges": [0.1, 1.0], "box": [60, 15]}
@@ -62,6 +78,16 @@ def recorded(monkeypatch):
     logger = _RecordingLogger()
     monkeypatch.setattr(base, "logger", logger)
     return logger.records
+
+
+@pytest.fixture
+def top_level(workspace, monkeypatch):
+    """FlatSettings' top-level file, flat.toml, written into the workspace's configs folder."""
+    path = paths.CONFIGS_PARENT / "flat.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(tomli_w.dumps(FLAT))
+    monkeypatch.setattr(FlatSettings, "TOP_LEVEL", path)
+    return path
 
 
 class TestFromToml:
@@ -117,7 +143,7 @@ class TestFromToml:
         """Test that a field of a type settings do not support is an error, not silently accepted."""
         @dataclass(frozen=True)
         class ListSettings(StageSettings):
-            FILENAME: ClassVar[str] = "list.toml"
+            TOP_LEVEL: ClassVar[Path] = paths.CONFIGS_PARENT / "list.toml"
             values: list
 
         with pytest.raises(TypeError, match="settings must be"):
@@ -139,14 +165,6 @@ class TestSections:
 
 class TestLoad:
     """Tests for load: freezing on first use, then using the frozen copy."""
-
-    @pytest.fixture
-    def top_level(self, workspace):
-        """The top-level flat.toml, in the workspace's configs folder."""
-        path = paths.CONFIGS_PARENT / "flat.toml"
-        path.parent.mkdir(parents=True)
-        path.write_text(tomli_w.dumps(FLAT))
-        return path
 
     def test_first_use_freezes_a_copy_into_the_stage_folder(self, workspace, top_level):
         """Test that the first load writes the top-level settings into the stage folder and returns them."""
@@ -226,8 +244,9 @@ class TestLoad:
             FlatSettings.load(stage, overrides={"n_bins": 0})
         assert not (stage / "flat.toml").exists()
 
-    def test_nothing_to_load_is_an_error(self, workspace):
+    def test_nothing_to_load_is_an_error(self, workspace, monkeypatch):
         """Test that with neither a frozen copy nor a top-level file, load raises."""
+        monkeypatch.setattr(FlatSettings, "TOP_LEVEL", paths.CONFIGS_PARENT / "flat.toml")
         with pytest.raises(FileNotFoundError):
             FlatSettings.load(workspace / "stage")
 
@@ -238,3 +257,76 @@ class TestLoad:
         frozen = (stage / "flat.toml").read_text()
         assert "Edit diffracc/configs/flat.toml" in frozen
         assert str(workspace) not in frozen
+
+    def test_frozen_copy_takes_the_name_of_a_top_level_file_anywhere(self, workspace, monkeypatch, tmp_path):
+        """
+        Test that a top-level file outside the configs folder is frozen under its own name, and that the frozen copy
+        names it by its full path, since it has no path in the repo.
+        """
+        top_level = tmp_path / "elsewhere" / "other.toml"
+        top_level.parent.mkdir()
+        top_level.write_text(tomli_w.dumps(FLAT))
+        monkeypatch.setattr(FlatSettings, "TOP_LEVEL", top_level)
+        stage = workspace / "stage"
+
+        settings = FlatSettings.load(stage)
+
+        assert FlatSettings.from_toml(stage / "other.toml") == settings
+        assert f"Edit {top_level} to change" in (stage / "other.toml").read_text()
+
+
+class TestFrozenWith:
+    """Tests for the [frozen_with] record of the software a stage's settings were frozen with, and a stage's header."""
+
+    def test_the_record_is_written_into_the_frozen_copy_and_not_read_as_a_setting(self, workspace, top_level):
+        """Test that freezing writes the record as a [frozen_with] table, which reading the copy back sets aside."""
+        stage = workspace / "stage"
+        settings = RecordedSettings.load(stage)
+
+        assert base._read_toml(stage / "flat.toml")[base._RECORD_TABLE] == {"tool": "1.0"}
+        assert RecordedSettings.from_toml(stage / "flat.toml") == settings
+
+    def test_a_stage_with_nothing_to_record_writes_no_record(self, workspace, top_level):
+        """Test that a stage whose settings depend on no software version is frozen without a [frozen_with] table."""
+        stage = workspace / "stage"
+        FlatSettings.load(stage)
+        assert base._RECORD_TABLE not in base._read_toml(stage / "flat.toml")
+
+    @pytest.mark.parametrize("read", [
+        lambda stage: RecordedSettings.load(stage),
+        lambda stage: RecordedSettings.from_toml(stage / "flat.toml"),
+    ], ids=["load", "from_toml"])
+    def test_a_copy_frozen_with_other_software_is_used_and_warned_about(self, workspace, top_level, recorded,
+                                                                         monkeypatch, read):
+        """
+        Test that a frozen copy recorded with another version of the software is still used, with a warning naming
+        the version it was frozen with and the version in use now.
+        """
+        stage = workspace / "stage"
+        settings = RecordedSettings.load(stage)
+        monkeypatch.setattr(RecordedSettings, "tool_version", "2.0")
+        recorded.clear()
+
+        assert read(stage) == settings
+        assert recorded == [("warning", f"{stage / 'flat.toml'} was frozen with different software: tool 1.0 then, "
+                                        "2.0 now")]
+
+    def test_no_warning_when_the_software_matches(self, workspace, top_level, recorded):
+        """Test that reading a frozen copy recorded with the software in use now logs nothing."""
+        stage = workspace / "stage"
+        RecordedSettings.load(stage)
+        recorded.clear()
+        RecordedSettings.load(stage)
+        assert recorded == []
+
+    def test_a_top_level_file_with_a_record_is_refused(self, workspace, top_level):
+        """Test that a [frozen_with] table in the top-level file is refused, since only freezing writes one."""
+        top_level.write_text(tomli_w.dumps(FLAT | {base._RECORD_TABLE: {"tool": "1.0"}}))
+        with pytest.raises(ValueError, match=r"\[frozen_with\] is written into a frozen copy"):
+            RecordedSettings.load(workspace / "stage")
+
+    def test_the_stage_header_is_written_into_the_frozen_copy(self, workspace, top_level):
+        """Test that a stage's own header follows the standard one in the frozen copy, as comment lines."""
+        stage = workspace / "stage"
+        RecordedSettings.load(stage)
+        assert "# Notes on these settings,\n# over two lines.\n" in (stage / "flat.toml").read_text()

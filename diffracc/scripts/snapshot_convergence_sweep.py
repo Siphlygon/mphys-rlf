@@ -276,7 +276,7 @@ def sweep_snapshots(model_name: str,
     with training iteration.
 
     At training, a number of images and their related conditioning information (peak/LAS) are held-out from the training
-    set and recorded in a split file (split_<model_name>.npz) in the model directory. This function loads that split,
+    set and recorded in a split file (paths.model_split_file) in the model directory. This function loads that split,
     draws the held-out reference and its physical prompts, and samples each requested snapshot using those prompts. 
     This provides a test with fixed latents and fixed prompts, with the latter having never been seen during training,
     ensuring that differences between snapshots reflect the model's training progress rather than sampling or prompt
@@ -495,7 +495,7 @@ def _plot_contact_sheet(sampled: dict, reports: dict, model_name: str, path: Pat
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model-name", required=True, help="Model directory name under model_results/.")
+    parser.add_argument("--model-name", required=True, help="The model's name, its folder's name (paths.model_dir).")
     parser.add_argument("--snapshots", type=int, nargs="+", required=True,
                         help="Snapshot iterations to evaluate, chosen explicitly (e.g. 50000 70000 85000 100000).")
     parser.add_argument("--n", type=int, default=0,

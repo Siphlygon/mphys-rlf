@@ -10,56 +10,30 @@ The importorskip below means this whole module is cleanly SKIPPED (not errored) 
 without it, a bare `import bdsf` failure here would abort the entire pytest session's collection, not just this
 file, since pytest treats a collection ImportError as fatal unless --continue-on-collection-errors is passed.
 """
+import pickle
 from pathlib import PurePath
 
 import numpy as np
 import pytest
+import tomli_w
 from astropy.io import fits
 
 pytest.importorskip("bdsf", reason="bdsf (PyBDSF) is not installable on Windows; run this file under WSL/conda.")
 
 from diffracc.analysis import image_analyzer as ia
+from diffracc.settings.pybdsf import PyBDSFSettings
 from diffracc.utils import paths
+from diffracc.utils.logger import LoggingLevels
 
 RUN = "myrun"
 
 
-class TestProcessArgs:
-    """
-    Tests for the ProcessArgs dataclass in image_analyzer.py, which reads PyBDSF config from a TOML file and
-    allows overriding individual keys via kwargs.
-    """
-
-    def test_from_toml_reads_all_sections(self):
-        """
-        Test that ProcessArgs.from_toml() reads the TOML file and populates all expected fields with the correct values.
-        """
-        args = ia.ProcessArgs.from_toml(paths.PYBDSF_CONFIG)
-        assert args.beam == (0.00166667, 0.00166667, 0.0) or list(args.beam) == [0.00166667, 0.00166667, 0.0]
-        assert args.frequency == pytest.approx(144e6)
-        assert args.mean_map == "zero"
-        assert args.adaptive_thresh == 150
-        assert args.atrous_jmax == 4
-        assert args.ini_method == "intensity"
-
-    def test_from_toml_raises_on_missing_file(self, tmp_path):
-        """Test that ProcessArgs.from_toml() raises a FileNotFoundError when the specified TOML file does not exist."""
-        with pytest.raises(FileNotFoundError):
-            ia.ProcessArgs.from_toml(tmp_path / "does_not_exist.toml")
-
-    def test_to_dict_matches_dataclass_fields(self):
-        """Test that ProcessArgs.to_dict() returns a dictionary with keys matching the dataclass fields."""
-        args = ia.ProcessArgs(thresh_pix=3.0)
-        d = args.to_dict()
-        assert d["thresh_pix"] == 3.0
-        assert d["thresh_isl"] == 4.0  # untouched default
-
-
 @pytest.fixture
-def make_analyzer(workspace):
+def make_analyzer(workspace, pybdsf_toml):
     """
     A factory fixture that creates an ImageAnalyzer, by default for the run RUN, with every paths.py location pointed
-    at a temporary workspace (see the workspace fixture), and allows overriding any kwargs.
+    at a temporary workspace (see the workspace fixture) and the top-level PyBDSF settings at a small temporary
+    pybdsf.toml (see the pybdsf_toml fixture), and allows overriding any kwargs.
 
     Returns
     -------
@@ -71,58 +45,81 @@ def make_analyzer(workspace):
     return _make
 
 
-class TestImageAnalyzerInitKwargRouting:
+class TestProcessImageArgs:
     """
-    Tests that ImageAnalyzer correctly routes kwargs to the appropriate sub-objects (ProcessArgs, ExportImgArgs, and
-    CatalogArgs).
+    Tests for process_image_args: the run's PyBDSF settings, frozen into its PyBDSF folder on first use, plus how PyBDSF
+    runs.
     """
 
-    def test_catalog_type_kwarg_expands_to_catalog_type(self, make_analyzer):
-        """Test that a catalog_type kwarg passed to ImageAnalyzer is correctly routed to the CatalogArgs sub-object."""
-        analyzer = make_analyzer(catalog_type="srl")
-        assert analyzer.catalog_args["catalog_type"] == "srl"
+    def test_making_an_analyzer_freezes_nothing(self, make_analyzer, pybdsf_toml):
+        """Test that making an analyzer does not freeze the settings, since sampling makes one only to write images."""
+        make_analyzer()
+        assert not (paths.pybdsf_root(RUN) / pybdsf_toml.name).exists()
 
-    def test_catalog_catalog_type_kwarg_is_skipped(self, make_analyzer):
-        """
-        Test that a catalog_catalog_type kwarg passed to ImageAnalyzer is ignored and does not override catalog_type.
-        """
-        analyzer = make_analyzer(catalog_catalog_type="srl")
-        assert "catalog_type" not in analyzer.catalog_args or analyzer.catalog_args.get("catalog_type") != "srl"
+    @pytest.mark.parametrize("run", [RUN, paths.DR2])
+    def test_the_settings_are_frozen_into_the_pybdsf_folder(self, make_analyzer, pybdsf_toml, pybdsf_options, run):
+        """Test that the first call freezes the top-level settings into the run's (or DR2's) PyBDSF folder."""
+        args = make_analyzer(run=run).process_image_args()
 
-    def test_catalog_kwarg_ignored_when_write_catalog_false(self, make_analyzer):
-        """Test that a catalog kwarg passed to ImageAnalyzer is ignored when write_catalog is False."""
-        analyzer = make_analyzer(write_catalog=False, catalog_type="srl")
-        assert analyzer.catalog_args == {}
+        frozen = paths.pybdsf_root(run) / pybdsf_toml.name
+        assert PyBDSFSettings.from_toml(frozen).options == pybdsf_options
+        assert {name: args[name] for name in pybdsf_options} == pybdsf_options
 
-    def test_write_catalog_defaults_clobber_true(self, make_analyzer):
-        """Test that when write_catalog is True, the clobber kwarg defaults to True in CatalogArgs."""
+    def test_a_run_already_frozen_keeps_its_settings(self, make_analyzer, pybdsf_toml):
+        """Test that a run whose settings are frozen keeps them after the top-level file changes."""
+        make_analyzer().process_image_args()
+        pybdsf_toml.write_text(tomli_w.dumps({"thresh_isl": 3.0}))
+
+        assert make_analyzer().process_image_args()["thresh_isl"] == 4.0
+
+    @pytest.mark.parametrize("kwargs, ncores, quiet", [
+        ({}, 1, True),
+        ({"pybdsf_ncores": 4}, 4, True),
+        ({"log_level": LoggingLevels.DEBUG.value}, 1, False),
+    ])
+    def test_cores_and_console_output_follow_the_analyzer(self, make_analyzer, kwargs, ncores, quiet):
+        """Test that PyBDSF uses the analyzer's cores per image, and prints to the console only at DEBUG."""
+        args = make_analyzer(**kwargs).process_image_args()
+        assert args["ncores"] == ncores and args["quiet"] is quiet
+
+    def test_returns_a_copy(self, make_analyzer):
+        """Test that changing the returned arguments does not change what the analyzer passes to later images."""
         analyzer = make_analyzer()
-        assert analyzer.catalog_args["clobber"] is True
+        analyzer.process_image_args()["thresh_isl"] = 0.0
+        assert analyzer.process_image_args()["thresh_isl"] == 4.0
 
-    def test_export_img_kwarg_routes_to_correct_image_type(self, make_analyzer):
-        """Test that an export_img kwarg passed to ImageAnalyzer is correctly routed to the ExportImgArgs sub-object."""
-        analyzer = make_analyzer(export_images=["gaus_model", "gaus_resid"], gaus_model_clobber=False)
-        assert analyzer.export_img_args["gaus_model"] == {"img_type": "gaus_model", "clobber": False}
-        assert analyzer.export_img_args["gaus_resid"] == {"img_type": "gaus_resid", "clobber": True}
-
-    def test_process_kwarg_overrides_toml_default(self, make_analyzer):
-        """Test that a process kwarg passed to ImageAnalyzer overrides the default value from the TOML config."""
-        analyzer = make_analyzer(process_thresh_pix=3.0)
-        assert analyzer.process_args["thresh_pix"] == 3.0
-        assert analyzer.process_args["thresh_isl"] == 4.0  # untouched default from pybdsf_config.toml
-
-    def test_process_args_default_to_toml_when_not_overridden(self, make_analyzer):
-        """
-        Test that when no process kwarg is passed to ImageAnalyzer, the default values from the TOML config are used.
-        """
+    def test_the_analyzer_can_be_pickled_once_its_settings_are_read(self, make_analyzer):
+        """Test that the analyzer pickles after reading its settings, as the pool pickles it for every image."""
         analyzer = make_analyzer()
-        assert analyzer.process_args["mean_map"] == "zero"
-        assert analyzer.process_args["frequency"] == pytest.approx(144e6)
+        analyzer.process_image_args()
 
-    def test_unused_kwarg_does_not_raise(self, make_analyzer):
-        """Test that an unused kwarg passed to ImageAnalyzer does not raise an error."""
-        # Just needs to not error - the mismatch is only logged as a warning.
-        make_analyzer(totally_unrelated_kwarg=1)
+        assert pickle.loads(pickle.dumps(analyzer)).process_image_args() == analyzer.process_image_args()
+
+    def test_analysing_a_folder_freezes_the_settings_before_handing_out_images(self, make_analyzer, pybdsf_toml,
+                                                                                monkeypatch):
+        """Test that the settings are frozen before the pool starts, so every worker uses the same frozen copy."""
+        frozen_when_handed_out = []
+
+        class _FakePool:
+            def __init__(self, processes, maxtasksperchild):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc_info):
+                return False
+
+            def imap_unordered(self, func, files, chunksize):
+                frozen_when_handed_out.append((paths.pybdsf_root(RUN) / pybdsf_toml.name).exists())
+                return iter(())
+
+        monkeypatch.setattr(ia, "NonDaemonPool", _FakePool)
+        paths.images_dir(RUN).mkdir(parents=True)
+
+        make_analyzer().analyze_all_fits_in_input(n_cpus=1)
+
+        assert frozen_when_handed_out == [True]
 
 
 class TestInputFolder:
@@ -272,7 +269,8 @@ class TestAnalyzeFitsAtPath:
 
         analyzer.analyze_fits_at_path(fits_path)  # must not raise
 
-    def test_processes_and_writes_outputs_when_work_is_needed(self, make_analyzer, tmp_path, monkeypatch):
+    def test_processes_and_writes_outputs_when_work_is_needed(self, make_analyzer, tmp_path, monkeypatch,
+                                                              pybdsf_options):
         """
         Test that analyze_fits_at_path() calls bdsf.process_image and writes the expected outputs when work is needed.
         """
@@ -290,10 +288,17 @@ class TestAnalyzeFitsAtPath:
         # Each output lands in the run's PyBDSF folder for its kind, at the image's path within the input folder
         assert len(process_calls) == 1
         assert process_calls[0][1]["outdir"] == paths.pybdsf_dir(RUN, "logs") / "bin1"
-        assert [call[0] for call in fake_image.export_image_calls] == [
-            str(paths.pybdsf_dir(RUN, "gaus_model") / "bin1" / "image0.fits")]
-        assert [call[0] for call in fake_image.write_catalog_calls] == [
-            str(paths.pybdsf_dir(RUN, "catalogs") / "bin1" / "image0.fits")]
+        # PyBDSF is given the run's settings, plus how it runs
+        assert ({name: value for name, value in process_calls[0][1].items() if name != "outdir"}
+                == {**pybdsf_options, "ncores": 1, "quiet": True})
+        # Each image is exported by type, and the catalog is the FITS table of Gaussians the catalog readers expect,
+        # both overwriting anything an interrupted run left without its flag file
+        assert fake_image.export_image_calls == [
+            (str(paths.pybdsf_dir(RUN, "gaus_model") / "bin1" / "image0.fits"),
+             {"img_type": "gaus_model", "clobber": True})]
+        assert fake_image.write_catalog_calls == [
+            (str(paths.pybdsf_dir(RUN, "catalogs") / "bin1" / "image0.fits"),
+             {"format": "fits", "catalog_type": "gaul", "clobber": True})]
         assert (paths.pybdsf_dir(RUN, "gaus_model") / "bin1" / "image0.fits.flag").exists()
         assert (paths.pybdsf_dir(RUN, "catalogs") / "bin1" / "image0.fits.flag").exists()
 
