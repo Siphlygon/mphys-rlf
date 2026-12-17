@@ -229,13 +229,13 @@ class DiffusionTrainer:
 
         # Initialize data
         self.dataset = dataset
-        # Record the dataset's global flux transform (if any) in the config, so it is saved with the model and can be
+        # Record the dataset's global pixel transform (if any) in the config, so it is saved with the model and can be
         # inverted at sampling time to recover physical Jy/beam images.
-        if getattr(self.dataset, "flux_transform", None) is not None:
-            self.config.flux_transform = self.dataset.flux_transform.to_dict()
-            self.logger.info(f"Recording flux transform in config: {self.config.flux_transform}")
+        if getattr(self.dataset, "pixel_transform", None) is not None:
+            self.config.pixel_transform = self.dataset.pixel_transform.to_dict()
+            self.logger.info(f"Recording pixel transform in config: {self.config.pixel_transform}")
 
-        # EDM preconditioning assumes sigma_data ~ std of the training pixels; a large mismatch (e.g. a flux transform
+        # EDM preconditioning assumes sigma_data ~ std of the training pixels; a large mismatch (e.g. a pixel transform
         # that was expected but never applied) trains a model whose samples are pure noise. Checked independently of the
         # block above so it fires precisely in the dangerous case: no transform applied.
         if (sigma_data := getattr(self.config, "sigma_data", None)) is not None:

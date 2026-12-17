@@ -9,8 +9,8 @@ Three headline checks:
   range is it reliable?
 * :func:`memorisation_report` -- is the model generating, or reproducing training images?
 
-:func:`full_report` runs all three. All functions take image stacks in physical Jy/beam (invert any global flux
-transform before calling; see :mod:`diffracc.data.flux_transforms`).
+:func:`full_report` runs all three. All functions take image stacks in physical Jy/beam (invert any global pixel
+transform before calling; see :mod:`diffracc.data.pixel_transforms`).
 """
 from __future__ import annotations
 

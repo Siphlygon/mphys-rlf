@@ -3,7 +3,7 @@ Quick visual sanity check for a training run: load a model snapshot, sample a ha
 PNG grid so as to eyeball whether the model is producing structure (galaxies) or just static noise.
 
 This is deliberately lightweight - it bypasses the full FITS/PyBDSF pipeline. Images are shown in the model's own output
-space (the asinh-transformed space if flux transform was used at training time), NOT inverted back to Jy/beam -
+space (the asinh-transformed space if a pixel transform was used at training time), NOT inverted back to Jy/beam -
 structure vs noise is equally visible there, and skipping the inverse avoids the huge dynamic range of physical fluxes
 washing out faint structure.
 
@@ -17,7 +17,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from ..data import flux_transforms as ft
+from ..data import pixel_transforms as pxt
 from ..model import diffusion, unet
 from ..model.config import ModelConfig
 from ..utils import paths
@@ -130,8 +130,8 @@ def sample_grid(model_name: str,
     timesteps : int, optional
         Number of sampling steps, by default 25.
     invert : str, optional
-        Whether to invert the model's global flux transform back to Jy/beam before plotting: "auto" (default) inverts
-        iff the model config records a flux transform, "yes" forces it (errors if none recorded), "no" leaves samples
+        Whether to invert the model's global pixel transform back to Jy/beam before plotting: "auto" (default) inverts
+        iff the model config records a pixel transform, "yes" forces it (errors if none recorded), "no" leaves samples
         in the model's raw output space. Inverting puts a transform-trained model on the same Jy/beam axis as a
         raw-trained one for a fair side-by-side.
     out_path : Path or None, optional
@@ -160,14 +160,14 @@ def sample_grid(model_name: str,
         model, context_batch=context, latents=latents, batch_size=n, image_size=80, timesteps=timesteps)
     imgs = steps[-1][:, 0].cpu().numpy()  # (n, 80, 80), final denoised step
 
-    # Optionally invert the training-time flux transform so samples are back in physical Jy/beam. The trainer records
+    # Optionally invert the training-time pixel transform so samples are back in physical Jy/beam. The trainer records
     # the transform in the model config; a raw-trained model has none (its output is already Jy/beam).
-    recorded = getattr(config, "flux_transform", None)
+    recorded = getattr(config, "pixel_transform", None)
     do_invert = {"yes": True, "no": False, "auto": recorded is not None}[invert]
     if do_invert:
         if recorded is None:
-            raise ValueError("invert='yes' but this model's config records no flux transform to invert.")
-        transform = ft.load(recorded)
+            raise ValueError("invert='yes' but this model's config records no pixel transform to invert.")
+        transform = pxt.load(recorded)
         imgs = np.asarray(transform.inverse(imgs))
         space = "Jy/beam (transform inverted)"
     else:
@@ -214,7 +214,7 @@ if __name__ == "__main__":
                         help="Which weights to sample from (default: ema_model).")
     parser.add_argument("--timesteps", type=int, default=25, help="Sampling steps (default 25).")
     parser.add_argument("--invert", choices=["auto", "yes", "no"], default="auto",
-                        help="Invert the flux transform to Jy/beam: auto (if recorded), yes (force), no (raw output).")
+                        help="Invert the pixel transform to Jy/beam: auto (if recorded), yes (force), no (raw output).")
     parser.add_argument("--out", type=Path, default=None, help="Output PNG path (default: auto in model dir).")
     args = parser.parse_args()
 

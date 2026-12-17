@@ -1,12 +1,12 @@
-"""Unit tests for diffracc/dataset_prep/fit_flux_transform.py."""
+"""Unit tests for diffracc/dataset_prep/fit_pixel_transform.py."""
 from pathlib import Path
 
 import h5py
 import numpy as np
 import pytest
 
-from diffracc.data import flux_transforms as ft
-from diffracc.dataset_prep.fit_flux_transform import _build_argument_parser, _load_images, fit_and_report
+from diffracc.data import pixel_transforms as pxt
+from diffracc.dataset_prep.fit_pixel_transform import _build_argument_parser, _load_images, fit_and_report
 from diffracc.utils import paths
 
 
@@ -17,7 +17,7 @@ def _write_images_h5(path, images: np.ndarray, key: str = "images"):
 
 
 class TestLoadImages:
-    """Tests for the _load_images() function in fit_flux_transform.py."""
+    """Tests for the _load_images() function in fit_pixel_transform.py."""
 
     def test_loads_all_images_when_sample_size_is_zero(self, tmp_path):
         """Test that _load_images() loads all images when sample_images is set to 0 (no subsampling)."""
@@ -73,7 +73,7 @@ class TestLoadImages:
 
 
 class TestFitAndReport:
-    """Tests for the fit_and_report() function in fit_flux_transform.py."""
+    """Tests for the fit_and_report() function in fit_pixel_transform.py."""
 
     @pytest.fixture
     def dataset_path(self, tmp_path, workspace):
@@ -94,22 +94,22 @@ class TestFitAndReport:
         """Test that fit_and_report() fits an asinh transform and achieves the target sigma_data."""
         transform = fit_and_report(dataset_path, kind="asinh", sigma_data=0.5, sample_images=0)
 
-        assert isinstance(transform, ft.GlobalAsinhScale)
+        assert isinstance(transform, pxt.GlobalAsinhScale)
 
-    def test_saves_as_the_datasets_flux_transform_by_default(self, dataset_path):
+    def test_saves_as_the_datasets_pixel_transform_by_default(self, dataset_path):
         """
-        Test that with no output given, the transform is saved as the dataset's flux transform in paths.py, making its
+        Test that with no output given, the transform is saved as the dataset's pixel transform in paths.py, making its
         folder if needed, rather than beside the dataset file.
         """
         fit_and_report(dataset_path, kind="linear", sigma_data=0.5, sample_images=0)
 
-        assert paths.dataset_flux_transform(paths.dataset_name(dataset_path)).exists()
-        assert not (dataset_path.parent / ft.FLUX_TRANSFORM_FILE).exists()
+        assert paths.dataset_pixel_transform(paths.dataset_name(dataset_path)).exists()
+        assert [p.name for p in dataset_path.parent.iterdir() if p.suffix == ".json"] == []
 
     def test_fits_linear_transform(self, dataset_path):
         """Test that fit_and_report() fits a linear transform when requested."""
         transform = fit_and_report(dataset_path, kind="linear", sigma_data=0.5, sample_images=0)
-        assert isinstance(transform, ft.GlobalLinearScale)
+        assert isinstance(transform, pxt.GlobalLinearScale)
 
     def test_unknown_kind_raises_value_error(self, dataset_path):
         """Test that fit_and_report() raises a ValueError when an unknown kind is specified."""
@@ -118,13 +118,12 @@ class TestFitAndReport:
 
     def test_explicit_output_path_is_used(self, dataset_path, tmp_path):
         """Test that fit_and_report() saves the transform to the explicitly specified output path."""
-        out_dir = tmp_path / "somewhere_else"
-        out_dir.mkdir()
+        output = tmp_path / "somewhere_else.json"
 
-        fit_and_report(dataset_path, kind="asinh", sample_images=0, output=out_dir)
+        fit_and_report(dataset_path, kind="asinh", sample_images=0, output=output)
 
-        assert (out_dir / ft.FLUX_TRANSFORM_FILE).exists()
-        assert not paths.dataset_flux_transform(paths.dataset_name(dataset_path)).exists()
+        assert output.exists()
+        assert not paths.dataset_pixel_transform(paths.dataset_name(dataset_path)).exists()
 
     def test_explicit_beta_is_respected_over_computed_noise(self, dataset_path):
         """Test that fit_and_report() respects an explicitly provided beta value over the computed noise."""
@@ -134,12 +133,12 @@ class TestFitAndReport:
     def test_saved_transform_round_trips_via_load(self, dataset_path):
         """Test that the transform saved by fit_and_report() can be loaded back and is of the correct type."""
         fit_and_report(dataset_path, kind="linear", sigma_data=0.5, sample_images=0)
-        loaded = ft.load(paths.dataset_flux_transform(paths.dataset_name(dataset_path)))
-        assert isinstance(loaded, ft.GlobalLinearScale)
+        loaded = pxt.load(paths.dataset_pixel_transform(paths.dataset_name(dataset_path)))
+        assert isinstance(loaded, pxt.GlobalLinearScale)
 
 
 class TestBuildArgumentParser:
-    """Tests for the _build_argument_parser() function in fit_flux_transform.py."""
+    """Tests for the _build_argument_parser() function in fit_pixel_transform.py."""
 
     def test_parses_required_dataset_argument(self):
         """Test that the argument parser correctly parses the required --dataset argument and its defaults."""

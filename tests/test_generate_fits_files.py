@@ -46,9 +46,9 @@ class _FakeSampler:
     """Stand-in for diffracc.model.sampler.Sampler - no real model loading or diffusion sampling."""
     instances = []
 
-    def __init__(self, n_samples, timesteps, flux_transform=None):
+    def __init__(self, n_samples, timesteps, pixel_transform=None):
         self.init_args = (n_samples, timesteps)
-        self.flux_transform = flux_transform
+        self.pixel_transform = pixel_transform
         self.get_fpeak_calls = []
         self.quick_sample_calls = []
         # read by _load_sampling_model when placing the model on a GPU
@@ -287,25 +287,25 @@ class TestSample:
         with pytest.raises(AssertionError, match="train_data_path"):
             gff.sample(_base_args(n_samples=1, batch_size=1, las_conditioning_enabled=True, train_data_path=None))
 
-    def test_flux_transform_from_model_config_reaches_sampler(self, patched_sample_deps):
+    def test_pixel_transform_from_model_config_reaches_sampler(self, patched_sample_deps):
         """
-        Test that a flux transform recorded in the trained model's saved config is passed to the Sampler, so samples are
-        inverted back to physical Jy/beam.
+        Test that a pixel transform recorded in the trained model's saved config is passed to the Sampler, so samples
+        are inverted back to physical Jy/beam.
         """
         transform_dict = {"name": "GlobalAsinhScale", "beta": 3.36e-4, "k": 0.658}
         paths.model_config_file("LOFAR_model", create=True).write_text(
-            '{"model_name": "LOFAR_model", "flux_transform": '
+            '{"model_name": "LOFAR_model", "pixel_transform": '
             '{"name": "GlobalAsinhScale", "beta": 3.36e-4, "k": 0.658}}',
             encoding="utf-8",
         )
 
         gff.sample(_base_args(n_samples=1, batch_size=1))
-        assert _FakeSampler.instances[0].flux_transform == transform_dict
+        assert _FakeSampler.instances[0].pixel_transform == transform_dict
 
-    def test_no_model_config_means_no_flux_transform(self, patched_sample_deps):
-        """Test that a missing saved model config falls back to no flux transform instead of erroring."""
+    def test_no_model_config_means_no_pixel_transform(self, patched_sample_deps):
+        """Test that a missing saved model config falls back to no pixel transform instead of erroring."""
         gff.sample(_base_args(n_samples=1, batch_size=1))
-        assert _FakeSampler.instances[0].flux_transform is None
+        assert _FakeSampler.instances[0].pixel_transform is None
 
     def test_no_las_conditioning_omits_lasize_kwarg(self, patched_sample_deps):
         """Test that sample() omits the LASIZE keyword argument when las_conditioning_enabled is False."""

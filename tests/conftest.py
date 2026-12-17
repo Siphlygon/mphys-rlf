@@ -359,7 +359,7 @@ def make_tiny_model_dir(workspace):
     from diffracc.model.config import ModelConfig
     from diffracc.model.unet import EDMPrecond
 
-    def _make(model_name="tinymodel", context=None, flux_transform=None, **extra_config):
+    def _make(model_name="tinymodel", context=None, pixel_transform=None, **extra_config):
         model_dir = paths.model_dir(model_name, create=True)
 
         config_dict = {
@@ -368,8 +368,8 @@ def make_tiny_model_dir(workspace):
         }
         if context is not None:
             config_dict["context"] = context
-        if flux_transform is not None:
-            config_dict["flux_transform"] = flux_transform
+        if pixel_transform is not None:
+            config_dict["pixel_transform"] = pixel_transform
         config_dict.update(extra_config)
 
         paths.model_config_file(model_name).write_text(json.dumps(config_dict), encoding="utf-8")

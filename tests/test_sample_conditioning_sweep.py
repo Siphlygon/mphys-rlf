@@ -268,7 +268,7 @@ class TestSweepConditioning:
                                                                    tmp_path):
         """Test that setting invert="auto" applies the recorded transform without raising an error."""
         model_dir, model = make_tiny_model_dir("tinymodel", context=["max_values_tr", "las_values_tr"],
-                                               flux_transform={"name": "linear", "k": 2.0})
+                                               pixel_transform={"name": "linear", "k": 2.0})
         _save_snapshot(model_dir, model)
         train_path = tmp_path / "train.h5"
         _write_train_h5(train_path)

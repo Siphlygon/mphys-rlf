@@ -39,7 +39,7 @@ class TestInit:
         """Test that the settings_not_save list contains the expected keys."""
         s = Sampler()
         assert set(s.settings_not_save) == {
-            "n_samples", "n_devices", "samples_per_device", "flux_transform", "compile_model"
+            "n_samples", "n_devices", "samples_per_device", "pixel_transform", "compile_model"
         }
 
 
@@ -372,25 +372,25 @@ class TestQuickSample:
         s.quick_sample("mymodel", latents=latents)
         assert _fake_edm_sampling.calls[0]["latents"] is not None
 
-    def test_flux_transform_inverse_is_applied(self, patched_sampling_deps, monkeypatch):
+    def test_pixel_transform_inverse_is_applied(self, patched_sampling_deps, monkeypatch):
         """
-        Test that quick_sample applies the inverse of the flux_transform to the sampled images before returning them.
+        Test that quick_sample applies the inverse of the pixel_transform to the sampled images before returning them.
         """
-        from diffracc.data import flux_transforms
+        from diffracc.data import pixel_transforms
 
         class _FakeTransform:
-            """Fake flux transform that multiplies images by 1000 in its inverse method."""
+            """Fake pixel transform that multiplies images by 1000 in its inverse method."""
             def to_dict(self):
                 return {"name": "fake"}
 
             def inverse(self, imgs):
                 return imgs * 1000.0
 
-        monkeypatch.setattr(flux_transforms, "load", lambda spec: _FakeTransform())
+        monkeypatch.setattr(pixel_transforms, "load", lambda spec: _FakeTransform())
         s = Sampler(n_samples=2, samples_per_device=2, n_devices=1, timesteps=2, image_size=8,
-                    flux_transform="fake_spec")
+                    pixel_transform="fake_spec")
         imgs = s.quick_sample("mymodel")
-        # fake edm_sampling fills every step with float(i); the flux_transform should multiply everything by 1000
+        # fake edm_sampling fills every step with float(i); the pixel_transform should multiply everything by 1000
         assert imgs.max() == pytest.approx((imgs.shape[1] - 1) * 1000.0)
 
 

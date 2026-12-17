@@ -34,7 +34,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from ..data import flux_transforms as ft
+from ..data import pixel_transforms as pxt
 from ..model import diffusion
 from ..utils import paths
 from ..utils.power_transform import PowerTransform
@@ -145,7 +145,7 @@ def sweep_conditioning(model_name: str,
     timesteps : int, optional
         Number of sampling steps, by default 25.
     invert : str, optional
-        Whether to invert the model's flux transform to Jy/beam before plotting/measuring: "auto" (default), "yes",
+        Whether to invert the model's pixel transform to Jy/beam before plotting/measuring: "auto" (default), "yes",
         or "no". See sample_snapshot_grid.sample_grid for the same option.
     las_bounds : tuple[float, float], optional
         Physical LAS range (arcsec) to sweep, by default (6, 120) - the same range used at generation time.
@@ -226,12 +226,12 @@ def sweep_conditioning(model_name: str,
         model, context_batch=context, latents=latents, batch_size=n, image_size=80, timesteps=timesteps)
     imgs = steps[-1][:, 0].cpu().numpy()
 
-    recorded = getattr(config, "flux_transform", None)
+    recorded = getattr(config, "pixel_transform", None)
     do_invert = {"yes": True, "no": False, "auto": recorded is not None}[invert]
     if do_invert:
         if recorded is None:
-            raise ValueError("invert='yes' but this model's config records no flux transform to invert.")
-        imgs = np.asarray(ft.load(recorded).inverse(imgs))
+            raise ValueError("invert='yes' but this model's config records no pixel transform to invert.")
+        imgs = np.asarray(pxt.load(recorded).inverse(imgs))
         space = "Jy/beam"
     else:
         space = "Jy/beam" if recorded is None else "model output space (asinh)"
@@ -281,7 +281,7 @@ if __name__ == "__main__":
                         help="Which weights to sample from (default: ema_model).")
     parser.add_argument("--timesteps", type=int, default=25, help="Sampling steps (default 25).")
     parser.add_argument("--invert", choices=["auto", "yes", "no"], default="auto",
-                        help="Invert the flux transform to Jy/beam: auto (if recorded), yes (force), no (raw output).")
+                        help="Invert the pixel transform to Jy/beam: auto (if recorded), yes (force), no (raw output).")
     parser.add_argument("--las-min", type=float, default=_LAS_LOWER_BOUND, help="LAS sweep lower bound (arcsec).")
     parser.add_argument("--las-max", type=float, default=_LAS_UPPER_BOUND, help="LAS sweep upper bound (arcsec).")
     parser.add_argument("--peak-min", type=float, default=None,

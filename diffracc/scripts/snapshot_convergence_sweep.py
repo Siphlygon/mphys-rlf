@@ -13,7 +13,7 @@ Note:
 other by construction and will look near-identical regardless of real progress. Compare e.g. 50k/70k/85k/100k, not
 96k/98k/100k.
 * everything is in physical units (Jy/beam) - the evaluation suite requires it, and it is the only way a
-transform-trained and a raw-trained model can be put on the same axis. Inversion is handled automatically via the flux
+transform-trained and a raw-trained model can be put on the same axis. Inversion is handled automatically via the pixel
 transform recorded in each model's config (see sample_snapshot_grid's --invert).
 """
 import argparse
@@ -27,7 +27,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import torch
 
-from ..data import flux_transforms as ft
+from ..data import pixel_transforms as pxt
 from ..data.datasets import ImagePathDataset
 from ..data.splits import load_split
 from ..evaluation.evaluate import full_report
@@ -259,9 +259,9 @@ def _sample_snapshot(model_name: str,
 
     # The evaluation suite requires physical Jy/beam, so always invert a recorded transform here (unlike
     # sample_snapshot_grid, where leaving samples in model space is a valid viewing choice).
-    recorded = getattr(config, "flux_transform", None)
+    recorded = getattr(config, "pixel_transform", None)
     if recorded is not None:
-        imgs = np.asarray(ft.load(recorded).inverse(imgs))
+        imgs = np.asarray(pxt.load(recorded).inverse(imgs))
     return imgs
 
 

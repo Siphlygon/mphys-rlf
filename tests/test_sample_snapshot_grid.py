@@ -185,7 +185,7 @@ class TestSampleGrid:
     def test_invert_yes_without_recorded_transform_raises_value_error(self, make_tiny_model_dir,
                                                                        patched_sample_grid_env):
         """Test that when invert="yes" but no recorded transform is present, a ValueError is raised."""
-        model_dir, model = make_tiny_model_dir("tinymodel")  # no flux_transform recorded
+        model_dir, model = make_tiny_model_dir("tinymodel")  # no pixel_transform recorded
         _save_snapshot(model_dir, model)
 
         with pytest.raises(ValueError):
@@ -197,7 +197,7 @@ class TestSampleGrid:
         printed.
         """
         transform_dict = {"name": "linear", "k": 2.0}
-        model_dir, model = make_tiny_model_dir("tinymodel", flux_transform=transform_dict)
+        model_dir, model = make_tiny_model_dir("tinymodel", pixel_transform=transform_dict)
         _save_snapshot(model_dir, model)
 
         ssg.sample_grid("tinymodel", n=2, timesteps=2, invert="auto")

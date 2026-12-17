@@ -544,7 +544,7 @@ def maxvals_file(run: str, create: bool = False) -> Path:
 def dataset_dir(name: str, create: bool = False) -> Path:
     """
     A training dataset's folder: its HDF5 file, its cuts summary, the preprocessing and cosmology settings frozen for
-    it, its flux transform and its cache.
+    it, its pixel transform and its cache.
 
     Parameters
     ----------
@@ -626,9 +626,9 @@ def dataset_cuts(name: str, create: bool = False) -> Path:
     return _file(dataset_dir(name) / "cuts.txt", create)
 
 
-def dataset_flux_transform(name: str, create: bool = False) -> Path:
+def dataset_pixel_transform(name: str, create: bool = False) -> Path:
     """
-    The flux transform fitted on a training dataset.
+    The pixel transform fitted on a training dataset.
 
     Parameters
     ----------
@@ -640,9 +640,9 @@ def dataset_flux_transform(name: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The flux transform JSON file path: ``DATASET_PARENT/<name>/flux_transform.json``.
+        The pixel transform JSON file path: ``DATASET_PARENT/<name>/pixel_transform.json``.
     """
-    return _file(dataset_dir(name) / "flux_transform.json", create)
+    return _file(dataset_dir(name) / "pixel_transform.json", create)
 
 
 def dataset_cache_dir(name: str, create: bool = False) -> Path:

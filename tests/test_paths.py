@@ -291,13 +291,13 @@ class TestDatasetsAndModels:
     """Tests for the dataset file functions and the model folder and file functions."""
 
     def test_dataset_files(self, workspace):
-        """Test that a dataset's HDF5, cuts summary, flux transform and cache all sit in its folder under datasets/."""
+        """Test that a dataset's HDF5, cuts summary, pixel transform and cache all sit in its folder under datasets/."""
         name = "snr5_peak500_inclusive_clean"
         folder = workspace / "datasets" / name
         assert paths.dataset_dir(name) == folder
         assert paths.dataset_h5(name) == folder / "dataset.h5"
         assert paths.dataset_cuts(name) == folder / "cuts.txt"
-        assert paths.dataset_flux_transform(name) == folder / "flux_transform.json"
+        assert paths.dataset_pixel_transform(name) == folder / "pixel_transform.json"
         assert paths.dataset_cache_dir(name) == folder / "cache"
 
     def test_dataset_name_inverts_dataset_h5(self, workspace):

@@ -58,10 +58,10 @@ class Sampler:
             # Output setup
             "comment": "",
             "return_steps": True,
-            # Optional global flux transform (instance, param dict, or path to flux_transform.json). If set, its inverse
-            # is applied to the generated images to map them back to physical Jy/beam. None leaves the model's output
-            # space untouched.
-            "flux_transform": None,
+            # Optional global pixel transform (instance, param dict, or path to its JSON file). If set, its
+            # inverse is applied to the generated images to map them back to physical Jy/beam. None leaves the model's
+            # output space untouched.
+            "pixel_transform": None,
             # Solver setup
             "timesteps": 25,
             "guidance_strength": 0.1,
@@ -80,7 +80,7 @@ class Sampler:
             "compile_model": True,
         }
         self.settings_not_save = [
-            "n_samples", "n_devices", "samples_per_device", "flux_transform", "compile_model"
+            "n_samples", "n_devices", "samples_per_device", "pixel_transform", "compile_model"
         ]
 
         # Update settings with user input
@@ -392,12 +392,12 @@ class Sampler:
         else:
             imgs = torch.concat(batch_list).cpu().numpy()
 
-        # Invert the global flux transform (if any) to map samples back to physical Jy/beam.
+        # Invert the global pixel transform (if any) to map samples back to physical Jy/beam.
         # Applied to every step, since the transform is a monotonic bijection.
-        if self.settings.get("flux_transform") is not None:
-            from ..data.flux_transforms import load as load_flux_transform  # import if necessary
-            transform = load_flux_transform(self.settings["flux_transform"])
-            self.logger.info(f"Inverting flux transform on samples: {transform.to_dict()}")
+        if self.settings.get("pixel_transform") is not None:
+            from ..data.pixel_transforms import load as load_pixel_transform  # import if necessary
+            transform = load_pixel_transform(self.settings["pixel_transform"])
+            self.logger.info(f"Inverting pixel transform on samples: {transform.to_dict()}")
             imgs = transform.inverse(imgs)
 
         # Release GPU memory

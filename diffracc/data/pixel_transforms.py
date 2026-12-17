@@ -1,5 +1,5 @@
 """
-Global, invertible flux-space transforms for radio images.
+Global, invertible pixel transforms for radio images.
 
 Standard per-image min-max normalisation applies a different affine map to every image and therefore destroys absolute
 flux calibration and cross-image relative-noise information. The transforms in this module instead apply a single,
@@ -39,9 +39,6 @@ from ..utils.logger import get_logger
 logger = get_logger(__name__)
 
 Arrayish = Union[torch.Tensor, np.ndarray]
-
-# Name of the JSON file the fitted transform is persisted to, alongside a model or dataset.
-FLUX_TRANSFORM_FILE = "flux_transform.json"
 
 
 def _to_tensor(x: Arrayish) -> tuple[torch.Tensor, bool]:
@@ -118,9 +115,9 @@ def robust_noise(pixels: np.ndarray) -> float:
     return float(1.4826 * np.median(np.abs(pixels - med)))
 
 
-class _GlobalFluxTransform:
+class _GlobalPixelTransform:
     """
-    Shared interface for the global, invertible flux transforms.
+    Shared interface for the global, invertible pixel transforms.
     
     For a transform ``T`` with forward and inverse methods, the following should hold for all finite inputs ``x``:
     .. code-block:: python
@@ -151,25 +148,21 @@ class _GlobalFluxTransform:
 
     def save(self, path: Path | str) -> Path:
         """
-        Save the transform parameters to ``path`` (a file, or a directory in which the standard
-        :data:`FLUX_TRANSFORM_FILE` is written). Returns the file path written.
-        
+        Save the transform parameters to a JSON file.
+
         Parameters
         ----------
         path : Path | str
-            The file path or directory where the transform parameters should be saved. If a directory is provided, the
-            parameters will be saved to a file named ``flux_transform.json`` within that directory.
-        
+            The file to write, such as a dataset's pixel transform, ``paths.dataset_pixel_transform(name)``.
+
         Returns
         -------
         Path
-            The file path where the transform parameters were saved.
+            The file written.
         """
         path = Path(path)
-        if path.is_dir():
-            path = path / FLUX_TRANSFORM_FILE
         path.write_text(json.dumps(self.to_dict(), indent=4), encoding="utf-8")
-        logger.info(f"Saved flux transform to {path}: {self.to_dict()}")
+        logger.info(f"Saved pixel transform to {path}: {self.to_dict()}")
         return path
 
 
@@ -198,7 +191,7 @@ class _GlobalFluxTransform:
 
 
 
-class GlobalLinearScale(_GlobalFluxTransform):
+class GlobalLinearScale(_GlobalPixelTransform):
     """
     Global linear rescale``y = k * x`` (exact inverse ``x = y / k``).
     """
@@ -312,7 +305,7 @@ class GlobalLinearScale(_GlobalFluxTransform):
 
 
 
-class GlobalAsinhScale(_GlobalFluxTransform):
+class GlobalAsinhScale(_GlobalPixelTransform):
     r"""Global asinh flux compression ``y = k * asinh(x / beta)``.
 
     Exact inverse: ``x = beta * sinh(y / k)``.
@@ -449,66 +442,63 @@ class GlobalAsinhScale(_GlobalFluxTransform):
 _REGISTRY = {cls.name: cls for cls in (GlobalLinearScale, GlobalAsinhScale)}
 
 
-def from_dict(params: dict) -> _GlobalFluxTransform:
+def from_dict(params: dict) -> _GlobalPixelTransform:
     """
-    Reconstruct a flux transform from its :meth:`to_dict` representation.
+    Reconstruct a pixel transform from its :meth:`to_dict` representation.
     
     Parameters
     ----------
     params : dict
-        A dictionary containing the parameters of a flux transform, including the key ``"name"`` that specifies the type
-        of transform.
+        A dictionary containing the parameters of a pixel transform, including the key ``"name"`` that specifies the
+        type of transform.
     
     Returns
     -------
-    _GlobalFluxTransform
-        An instance of the corresponding flux transform class.
+    _GlobalPixelTransform
+        An instance of the corresponding pixel transform class.
 
     Raises
     ------
     ValueError
-        If the ``"name"`` key in ``params`` does not correspond to a known flux transform.
+        If the ``"name"`` key in ``params`` does not correspond to a known pixel transform.
     """
     params = dict(params)
     name = params.pop("name")
     if name not in _REGISTRY:
-        raise ValueError(f"Unknown flux transform '{name}'. Known: {list(_REGISTRY)}.")
+        raise ValueError(f"Unknown pixel transform '{name}'. Known: {list(_REGISTRY)}.")
     return _REGISTRY[name](**params)
 
 
-def load(source: Path | str | dict | _GlobalFluxTransform | None) -> _GlobalFluxTransform | None:
+def load(source: Path | str | dict | _GlobalPixelTransform | None) -> _GlobalPixelTransform | None:
     """
-    Flexibly load a flux transform from an instance, a parameter dict, a JSON file, or a directory containing
-    :data:`FLUX_TRANSFORM_FILE`. Returns ``None`` for ``None`` input.
+    Flexibly load a pixel transform from an instance, a parameter dict, or a JSON file. Returns ``None`` for ``None``
+    input.
     
     Parameters
     ----------
-    source : Path | str | dict | _GlobalFluxTransform | None
-        The source from which to load the flux transform. It can be:
-        - An instance of a flux transform (returned as-is).
-        - A dictionary containing the parameters of a flux transform (reconstructed using :func:`from_dict`).
-        - A path to a JSON file containing the parameters of a flux transform.
-        - A path to a directory containing a file named ``flux_transform.json`` with the parameters of a flux transform.
+    source : Path | str | dict | _GlobalPixelTransform | None
+        The source from which to load the pixel transform. It can be:
+        - An instance of a pixel transform (returned as-is).
+        - A dictionary containing the parameters of a pixel transform (reconstructed using :func:`from_dict`).
+        - A path to a JSON file containing the parameters of a pixel transform, as ``save`` writes it.
         - ``None``, in which case ``None`` is returned.
     
     Returns
     -------
-    _GlobalFluxTransform | None
-        The loaded flux transform instance, or ``None`` if the input was ``None``.
+    _GlobalPixelTransform | None
+        The loaded pixel transform instance, or ``None`` if the input was ``None``.
     
     Raises
     ------
     FileNotFoundError
-        If the specified file or directory does not exist or does not contain a valid flux transform file.
+        If the file does not exist.
     """
-    if source is None or isinstance(source, _GlobalFluxTransform):
+    if source is None or isinstance(source, _GlobalPixelTransform):
         return source
     if isinstance(source, dict):
         return from_dict(source)
 
     path = Path(source)
-    if path.is_dir():
-        path = path / FLUX_TRANSFORM_FILE
     if not path.exists():
-        raise FileNotFoundError(f"No flux transform file at {path}.")
+        raise FileNotFoundError(f"No pixel transform file at {path}.")
     return from_dict(json.loads(path.read_text(encoding="utf-8")))

@@ -243,9 +243,9 @@ def _get_las_transformer(train_data_path: str) -> PowerTransform:
     return pt
 
 
-def _get_model_flux_transform(model_name: str) -> dict | None:
+def _get_model_pixel_transform(model_name: str) -> dict | None:
     """
-    Read the global flux transform recorded in a trained model's saved config, if any. The trainer records the
+    Read the global pixel transform recorded in a trained model's saved config, if any. The trainer records the
     transform that was applied to the training pixels, and the Sampler inverts it to map generated images back to
     physical Jy/beam.
 
@@ -257,19 +257,19 @@ def _get_model_flux_transform(model_name: str) -> dict | None:
     Returns
     -------
     dict | None
-        The flux transform parameter dict, or None if the config records no transform (raw-pixel models)
+        The pixel transform parameter dict, or None if the config records no transform (raw-pixel models)
     """
     logger = get_logger(__name__)
     config_file = paths.model_config_file(model_name)
     if not config_file.exists():
-        logger.warning(f'No saved model config found at {config_file}; assuming no flux transform to invert.')
+        logger.warning(f'No saved model config found at {config_file}; assuming no pixel transform to invert.')
         return None
     with open(config_file, "r", encoding="utf-8") as f:
-        flux_transform = json.load(f).get("flux_transform")
-    if flux_transform is None:
+        pixel_transform = json.load(f).get("pixel_transform")
+    if pixel_transform is None:
         logger.warning(
-            f'No flux transform recorded in {config_file}; samples will be saved in the model\'s raw output space.')
-    return flux_transform
+            f'No pixel transform recorded in {config_file}; samples will be saved in the model\'s raw output space.')
+    return pixel_transform
 
 
 def _check_context_matches_model(model_config, args: SampleArgs) -> None:
@@ -421,9 +421,9 @@ def sample(args: SampleArgs):
     """
     logger = get_logger(__name__, LoggingLevels.DEBUG.value)
 
-    #The flux transform recorded at training time (if any) is inverted by the Sampler, so images land in Jy/beam
+    #The pixel transform recorded at training time (if any) is inverted by the Sampler, so images land in Jy/beam
     model_sampler = sampler.Sampler(n_samples=args.batch_size, timesteps=args.timesteps,
-                                    flux_transform=_get_model_flux_transform(args.model_name))
+                                    pixel_transform=_get_model_pixel_transform(args.model_name))
 
     # Split the work by INTERLEAVING indices rather than handing each worker a contiguous block. Worker w of W owns
     # every index i with i % W == w, then skips the ones already on disk. Any contiguous run of missing indices (e.g. a
