@@ -5,7 +5,7 @@ import numpy as np
 from astropy.io import fits
 
 from ..utils import paths
-from ..utils.power_transform import PeakFluxPowerTransformer
+from ..utils.power_transform import PowerTransform
 
 
 def main(args):
@@ -18,7 +18,7 @@ def main(args):
         Command-line arguments containing the subdirectory path.
     """
     img_directory = paths.images_dir(args.subdir)
-    power_transformer = PeakFluxPowerTransformer(args.subdir)
+    power_transformer = PowerTransform.fit(np.load(paths.maxvals_file(args.subdir)))
 
     peak_fluxes_conditioned = []
     peak_fluxes_from_imgs = []

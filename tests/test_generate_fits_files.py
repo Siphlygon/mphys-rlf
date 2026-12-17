@@ -132,12 +132,12 @@ def _clear_fake_instances():
 def patched_sample_deps(monkeypatch, tmp_path, workspace):
     """
     Monkeypatch out the heavy dependencies of sample() with fakes, point every paths.py location at a temporary
-    workspace (see the workspace fixture), and set up a valid maxvals file for PeakFluxPowerTransformer.
+    workspace (see the workspace fixture), and set up a valid maxvals file for the peak-flux transform to be fitted to.
     """
     monkeypatch.setattr(gff, "ImageAnalyzer", _FakeImageAnalyzer)
     monkeypatch.setattr(gff.sampler, "Sampler", _FakeSampler)
     monkeypatch.setattr(gff.model_utils, "load_model", _FakeModel.load)
-    # a valid, strictly-positive maxvals file so PeakFluxPowerTransformer's box-cox fit succeeds
+    # a valid, strictly-positive maxvals file so the peak-flux transform's Box-Cox fit succeeds
     np.save(paths.maxvals_file("generated", create=True),
             np.abs(np.random.default_rng(0).normal(10, 2, 50)) + 1.0)
     return tmp_path

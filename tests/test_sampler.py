@@ -118,8 +118,8 @@ class TestGetLasModelDist:
     Tests for Sampler.get_las_model_dist(), which returns a callable distribution function for generating LAS values.
     """
 
-    def test_uses_box_cox_for_strictly_positive_values(self):
-        """Test that the distribution uses a Box-Cox transformation when all LAS values are strictly positive."""
+    def test_from_las_values_array(self):
+        """Test that the distribution can be created from a numpy array of LAS values."""
         s = Sampler()
         rng = np.random.default_rng(0)
         las = np.abs(rng.normal(10, 2, 100)) + 1.0
@@ -127,13 +127,12 @@ class TestGetLasModelDist:
         samples = dist(10)
         assert samples.shape == (10,)
 
-    def test_uses_yeo_johnson_when_non_positive_values_present(self):
-        """Test that the distribution uses a Yeo-Johnson transformation when any LAS values are non-positive."""
+    def test_non_positive_values_are_refused(self):
+        """Test that LAS values of zero or below, which no physical size has, are refused rather than transformed."""
         s = Sampler()
-        las = np.array([-1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
-        dist = s.get_las_model_dist(train_set_path=None, las_values=las)
-        samples = dist(5)
-        assert samples.shape == (5,)
+        las = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+        with pytest.raises(ValueError, match="positive, finite values"):
+            s.get_las_model_dist(train_set_path=None, las_values=las)
 
     def test_from_train_set_h5_file(self, tmp_path):
         """Test that the distribution can be created from a path to an HDF5 file containing LAS values."""

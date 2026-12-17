@@ -1,99 +1,122 @@
+"""
+The power transform that standardises a conditioning value, such as peak flux or LAS, for the model.
+
+Context such as flux and LAS information is passed to the model with the training images in order to perform
+classifier-free guidance. However, the absolute values of this context can vary, especially for flux, giving values
+across several magnitudes. This especially harms the learned embedding representations of low-flux values which appear
+to be very close together on this scale.
+
+This module therefore allows for Box-Cox transformations to turn a set of context into a vaguely Gaussian shape.
+"""
+from __future__ import annotations
+
+import dataclasses
+
 import numpy as np
-from sklearn.preprocessing import PowerTransformer
-
-from . import paths
-from .distributed import DistributedUtils
-from .logger import get_logger
-
-# DEPENDENCIES
-# make_folders_and_copy_config
-# download_dataset
-# maxvals
+import scipy.special
+import scipy.stats
 
 
-class PeakFluxPowerTransformer:
+def _positive(values) -> np.ndarray:
     """
-    A utility class to easily power transform peak flux values based on the max values in the dataset, without having to
-    constantly validate files exist
+    Values as a float64 array, checked to be positive and finite, as Box-Cox requires and as physical conditioning
+    values (fluxes, sizes) are.
+
+    Raises
+    ------
+    ValueError
+        If any value is not finite, or is zero or negative.
     """
-    def __init__(self, subdir: str, maxvals: np.ndarray | None = None):
+    values = np.asarray(values, dtype=np.float64)
+    bad = ~np.isfinite(values) | (values <= 0)
+    if bad.any():
+        raise ValueError(f"A power transform takes only positive, finite values; got {int(bad.sum())} of {values.size} "
+                         f"that are not (e.g. {values[bad].ravel()[0]!r})")
+    return values
+
+
+@dataclasses.dataclass(frozen=True)
+class PowerTransform:
+    """
+    A Box-Cox transform fitted to one conditioning value of a training set, such as its peak fluxes or LAS, that
+    standardises it to roughly N(0, 1).
+
+    Conditioning values are physical measurements, so only positive values are taken. Box-Cox is unchanged by a change
+    of units up to the standardisation, so the transform is the same whether fluxes are given in Jy or mJy.
+
+    A model is trained on the standardised values, so a physical prompt must go through the same fitted transform at
+    sampling time, and a standardised value back through its inverse to be read in physical units.
+
+    Attributes
+    ----------
+    lmbda : float
+        The fitted Box-Cox power: the maximum-likelihood value for the training values.
+    mean : float
+        The mean of the Box-Cox-transformed training values.
+    scale : float
+        The standard deviation of the Box-Cox-transformed training values.
+    """
+    lmbda: float
+    mean: floatfrom_dict
+    scale: float
+
+    @classmethod
+    def fit(cls, values) -> PowerTransform:
         """
-        Initialises the PeakFluxPowerTransformer by loading the maxvals from a numpy file, fitting a PowerTransformer to
-        them, and providing methods to transform and inverse transform peak flux values.
+        Fit the transform to a training set's values.
 
         Parameters
         ----------
-        subdir : str
-            The subdirectory to use for the maxvals file
-        maxvals : np.ndarray | None, optional
-            The maxvals to fit to if the file is not found, by default None. These are used in memory only and are
-            never written to the maxvals file: that file must describe the training set, and caching whatever a caller
-            happened to pass would make every later transform for this subdir silently fit the wrong distribution.
+        values : array-like
+            The values, in physical units, of any shape. Fitted in float64.
+
+        Returns
+        -------
+        PowerTransform
+            The fitted transform.
 
         Raises
         ------
-        FileNotFoundError
-            If the maxvals file is not found and no maxvals are provided
+        ValueError
+            If any value is not finite, or is zero or negative.
         """
-        # Get a distribution of scaled max fluxes from the lofar data
-        self.logger = get_logger(__name__)
-        self.logger.info('Init PeakFluxPowerTransformer for subdir ' + subdir)
-        self.du = DistributedUtils()
+        powered, lmbda = scipy.stats.boxcox(_positive(values).ravel())
+        return cls(float(lmbda), float(powered.mean()), float(powered.std()))
 
-        self.subdir = subdir
-        self.maxvals_path = paths.maxvals_file(subdir)
-
-        if self.maxvals_path.exists():
-            values = np.load(self.maxvals_path)
-        elif maxvals is not None:
-            self.logger.warning(f'Maxvals not found at {self.maxvals_path}; fitting to the maxvals argument in memory '
-                                '(not saved)')
-            values = np.asarray(maxvals)
-        else:
-            raise FileNotFoundError(
-                f'Could not find {self.maxvals_path}. It must hold the peak fluxes of the training set the model was '
-                'trained on; write it with `python -m diffracc.dataset_prep.save_dataset_maxvals --config <section>`.')
-
-        # Method selection must mirror ImagePathDataset._power_transform exactly, or the standardised context space
-        # here differs from the one the model was trained on and every peak-flux prompt is silently miscalibrated.
-        # Box-Cox requires strictly-positive input, so both sides fall back to Yeo-Johnson when any value is <= 0.
-        values = values.reshape(-1, 1)
-        method = "yeo-johnson" if bool((values <= 0).any()) else "box-cox"
-        self.pt = PowerTransformer(method=method)
-        self.pt.fit(values)
-        self.logger.info(f'PeakFluxPowerTransformer for subdir {subdir} fit successfully (method={method})')
-
-
-    def transform(self, array: np.ndarray) -> np.ndarray:
+    def transform(self, values) -> np.ndarray:
         """
-        Transforms the given array of peak flux values using the fitted PowerTransformer.
+        Map values in physical units into the standardised space.
 
         Parameters
         ----------
-        array : np.ndarray
-            The array of peak flux values to transform
+        values : array-like
+            The values, of any shape.
 
         Returns
         -------
         np.ndarray
-            The transformed array of peak flux values
-        """
-        return self.pt.transform(array.reshape(-1, 1))[:, 0]
+            The standardised values, in float64, with the shape of the input.
 
-
-    def inverse_transform(self, array: np.ndarray) -> np.ndarray:
+        Raises
+        ------
+        ValueError
+            If any value is not finite, or is zero or negative.
         """
-        Inverse transforms the given array of transformed peak flux values back to the original scale using the fitted
-        PowerTransformer.
+        return (scipy.special.boxcox(_positive(values), self.lmbda) - self.mean) / self.scale
+
+    def inverse_transform(self, values) -> np.ndarray:
+        """
+        Map standardised values back into physical units.
 
         Parameters
         ----------
-        array : np.ndarray
-            The array of transformed peak flux values to inverse transform
+        values : array-like
+            The standardised values, of any shape.
 
         Returns
         -------
         np.ndarray
-            The inverse transformed array of peak flux values
+            The values in physical units, in float64, with the shape of the input.
         """
-        return self.pt.inverse_transform(array.reshape(-1, 1))[:, 0]
+        powered = np.asarray(values, dtype=np.float64) * self.scale + self.mean
+        return scipy.special.inv_boxcox(powered, self.lmbda)

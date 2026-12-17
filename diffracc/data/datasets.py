@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING
 import h5py
 import numpy as np
 import torch
-from sklearn.preprocessing import PowerTransformer
 
 from ..plotting.image_plots import plot_image_grid
 from ..utils.logger import get_logger
+from ..utils.power_transform import PowerTransform
 from .transforms import TrainTransformNoScale
 
 if TYPE_CHECKING:
@@ -76,8 +76,8 @@ class ImagePathDataset(torch.utils.data.Dataset):
         # Documenting future attributes for type checking and clarity
         self.data : torch.Tensor
         self.max_values : torch.Tensor
-        self.max_values_tr : torch.Tensor
-        self.box_cox_lambda : np.ndarray
+        self.max_values_tr : np.ndarray
+        self.max_power_transformer : PowerTransform
         self.las_values : torch.Tensor
 
         self._load_images_h5py(n_subset,
@@ -241,10 +241,8 @@ class ImagePathDataset(torch.utils.data.Dataset):
     @staticmethod
     def _power_transform(values):
         """
-        Fit a sklearn PowerTransformer to a 1-D context quantity and standardise it to ~N(0, 1).
-
-        Uses Box-Cox for strictly-positive data (matching the original peak-flux treatment) and falls back to
-        Yeo-Johnson if any value is <= 0 (Box-Cox requires positivity).
+        Fit a power transform to a 1-D context quantity and standardise it to ~N(0, 1) (see
+        :class:`~diffracc.utils.power_transform.PowerTransform`).
 
         Parameters
         ----------
@@ -253,14 +251,12 @@ class ImagePathDataset(torch.utils.data.Dataset):
 
         Returns
         -------
-        tuple[np.ndarray, PowerTransformer]
-            The standardised values (numpy, same shape as ``values``) and the fitted transformer (kept so a physical
+        tuple[np.ndarray, PowerTransform]
+            The standardised values (numpy, same shape as ``values``) and the fitted transform (kept so a physical
             prompt can be mapped into the same standardised space at sampling time).
         """
-        method = "yeo-johnson" if bool((values <= 0).any()) else "box-cox"
-        pt = PowerTransformer(method=method)
-        transformed = pt.fit_transform(values.view(-1, 1))
-        return transformed.reshape(tuple(values.shape)), pt
+        transform = PowerTransform.fit(values)
+        return transform.transform(values), transform
 
 
     def transform_max_vals(self):
@@ -274,8 +270,7 @@ class ImagePathDataset(torch.utils.data.Dataset):
         if not hasattr(self, "max_values"):
             self.set_max_values()
         self.max_values_tr, self.max_power_transformer = self._power_transform(self.max_values)
-        self.box_cox_lambda = self.max_power_transformer.lambdas_
-        print(f"Max values transformed with power transform ({self.max_power_transformer.lambdas_}).")
+        print(f"Max values transformed with power transform ({self.max_power_transformer}).")
 
 
     def transform_las_vals(self):
@@ -291,8 +286,7 @@ class ImagePathDataset(torch.utils.data.Dataset):
         """
         assert hasattr(self, "las_values"), "LAS values not set; call set_las_values before transform_las_vals."
         self.las_values_tr, self.las_power_transformer = self._power_transform(self.las_values)
-        self.las_box_cox_lambda = self.las_power_transformer.lambdas_
-        print(f"LAS values transformed with power transform ({self.las_power_transformer.lambdas_}).")
+        print(f"LAS values transformed with power transform ({self.las_power_transformer}).")
 
 
     def apply_flux_transform(self, transform: _GlobalFluxTransform) -> None:

@@ -11,7 +11,7 @@ from ..completeness.completeness_estimator import CompletenessEstimator
 from ..completeness.size_binned_completeness import SizeBinnedCompleteness
 from ..utils import paths
 from ..utils.functions import erf01, richards01, sigmoid, sigmoid01
-from ..utils.power_transform import PeakFluxPowerTransformer
+from ..utils.power_transform import PowerTransform
 from ..utils.recursive_file_analyzer import RecursiveFileAnalyzer, get_fits_primaryhdu_header
 
 RMS_LOFAR = 95e-6 * 1e3
@@ -187,7 +187,7 @@ def plot_completeness(config_str: str,
                                                 file_paths_override=image_files_pt2,
                                                 show_progress=True).results
 
-            pt = PeakFluxPowerTransformer( 'nobody_cares', maxvals=maxvals )
+            pt = PowerTransform.fit( maxvals )
             peak_fluxes_pt1 = pt.inverse_transform( peak_fluxes_tr_pt1 )
             peak_fluxes_pt2 = pt.inverse_transform( peak_fluxes_tr_pt2 )
 

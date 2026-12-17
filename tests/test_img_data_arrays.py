@@ -142,14 +142,14 @@ class TestComputePeakFluxes:
 
     def test_fits_path_inverts_the_power_transform(self, workspace):
         """Test that when use_dataset_h5=False, the peak fluxes are computed by inverting the power transform."""
-        from diffracc.utils.power_transform import PeakFluxPowerTransformer
+        from diffracc.utils.power_transform import PowerTransform
 
         paths.cache_dir("gen", create=True)
         rng = np.random.default_rng(0)
         maxvals = np.abs(rng.normal(5, 1, 30)) + 1.0
         images = np.stack([np.full((4, 4), v) for v in maxvals])
         np.save(paths.maxvals_file("gen"), maxvals)
-        pt = PeakFluxPowerTransformer("gen")
+        pt = PowerTransform.fit(maxvals)
         true_peak_mjy = maxvals[:5]
         transformed = pt.transform(true_peak_mjy / 1000)
         aligned = {"images": images[:5], "peak_fluxes_transformed": transformed}
@@ -182,14 +182,14 @@ class TestGetDatasetArraysFromFiles:
         Test that the arrays read from FITS files carry the key _compute_peak_fluxes reads, so the generated-images
         path recovers the prompted peak fluxes end to end (FITS -> align -> invert).
         """
-        from diffracc.utils.power_transform import PeakFluxPowerTransformer
+        from diffracc.utils.power_transform import PowerTransform
 
         images_dir = paths.images_dir("gen", create=True)
 
         paths.cache_dir("gen", create=True)
         maxvals = np.abs(np.random.default_rng(1).normal(5, 1, 30)) + 1.0
         np.save(paths.maxvals_file("gen"), maxvals)
-        pt = PeakFluxPowerTransformer("gen")
+        pt = PowerTransform.fit(maxvals)
 
         true_peak_mjy = np.array([4.0, 5.0, 6.0])
         for i, (peak, fxscld) in enumerate(zip(true_peak_mjy, pt.transform(true_peak_mjy / 1000))):

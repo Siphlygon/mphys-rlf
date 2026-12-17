@@ -14,6 +14,7 @@ import torch
 from diffracc.model import diffusion
 from diffracc.scripts import sample_conditioning_sweep as scs
 from diffracc.utils import paths
+from diffracc.utils.power_transform import PowerTransform
 
 
 class TestFitPeakFluxTransformer:
@@ -65,24 +66,27 @@ class TestFitLasTransformer:
         with h5py.File(path, "w") as f:
             f.create_dataset("cat_info", data=np.array([(v,) for v in las_values], dtype=[("LAS", "f4")]))
 
-    def test_uses_box_cox_when_all_values_positive(self, tmp_path):
-        """Test that _fit_las_transformer uses Box-Cox transformation when all LAS values are positive."""
+    def test_fits_the_transform_training_fits(self, tmp_path):
+        """
+        Test that _fit_las_transformer gives the transform training fits to the same LAS values, which it holds as
+        float32 (ImagePathDataset.set_las_values).
+        """
         path = tmp_path / "train.h5"
-        self._write_las(path, np.abs(np.random.default_rng(0).normal(20, 5, 30)) + 1.0)
+        las = np.abs(np.random.default_rng(0).normal(20, 5, 30)) + 1.0
+        self._write_las(path, las)
 
         pt = scs._fit_las_transformer(str(path))
 
-        assert pt.method == "box-cox"
+        assert pt == PowerTransform.fit(las.astype(np.float32))
 
-    def test_uses_yeo_johnson_when_non_positive_values_present(self, tmp_path):
-        """Test that _fit_las_transformer uses Yeo-Johnson transformation when non-positive LAS values are present."""
+    def test_non_positive_values_are_refused(self, tmp_path):
+        """Test that _fit_las_transformer refuses a training set holding a LAS of zero or below."""
         path = tmp_path / "train.h5"
-        values = np.concatenate([np.abs(np.random.default_rng(0).normal(20, 5, 29)), [-1.0]])
+        values = np.concatenate([np.abs(np.random.default_rng(0).normal(20, 5, 29)) + 1.0, [0.0]])
         self._write_las(path, values)
 
-        pt = scs._fit_las_transformer(str(path))
-
-        assert pt.method == "yeo-johnson"
+        with pytest.raises(ValueError, match="positive, finite values"):
+            scs._fit_las_transformer(str(path))
 
 
 class TestExtentProxy:

@@ -6,7 +6,7 @@ import numpy as np
 from ..utils import paths
 from ..utils.img_data_arrays import ImageDataArrays
 from ..utils.logger import get_logger
-from ..utils.power_transform import PeakFluxPowerTransformer
+from ..utils.power_transform import PowerTransform
 
 logger = get_logger( __name__ )
 
@@ -26,7 +26,10 @@ def plot_flux_vs_residuals( config_name: str ):
     for subdir, color, data_arrays in zip( [ config[ 'generated_subdir' ], config[ 'dataset_subdir' ] ],
                                           [ 'g', 'b' ],
                                           [ config_data_arrays.generated_data, config_data_arrays.dataset_data ] ):
-        pt = PeakFluxPowerTransformer( subdir, maxvals=np.max( data_arrays.images, axis=(1,2) ) )
+        # Fitted to the training set's peak fluxes if the run has them, else to these images' own
+        maxvals_file = paths.maxvals_file( subdir )
+        pt = PowerTransform.fit( np.load( maxvals_file ) if maxvals_file.exists()
+                                 else np.max( data_arrays.images, axis=(1,2) ) )
 
         #Select for peak flux >0.5 mJy
         valid = data_arrays.peak_fluxes > 0.5

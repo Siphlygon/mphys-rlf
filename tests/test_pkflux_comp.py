@@ -7,7 +7,7 @@ from astropy.io import fits
 
 from diffracc.scripts import pkflux_comp
 from diffracc.utils import paths
-from diffracc.utils.power_transform import PeakFluxPowerTransformer
+from diffracc.utils.power_transform import PowerTransform
 
 
 @pytest.fixture
@@ -22,14 +22,12 @@ def fits_subdir(workspace):
 @pytest.fixture
 def fitted_transformer(workspace):
     """
-    Write known maxvals to 'generated's maxvals.npy and fit a real PeakFluxPowerTransformer from that file, the same way
-    main()'s own (no-maxvals-argument) construction of PeakFluxPowerTransformer('generated') will. The transformer never
-    writes the file itself.
+    Write known maxvals to 'generated's maxvals.npy and fit a PowerTransform to that file, as main() does.
     """
     rng = np.random.default_rng(0)
     maxvals = np.abs(rng.normal(5, 1, 30)) + 1.0
     np.save(paths.maxvals_file("generated", create=True), maxvals)
-    return PeakFluxPowerTransformer("generated")
+    return PowerTransform.fit(np.load(paths.maxvals_file("generated")))
 
 
 def _write_fits_file(subdir, name, pixel_max, fxscld):

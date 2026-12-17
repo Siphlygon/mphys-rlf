@@ -18,7 +18,7 @@ from ..las.angular_size_estimator import AngularSizeEstimator
 from ..utils import paths
 from .distributed import DistributedUtils
 from .logger import get_logger
-from .power_transform import PeakFluxPowerTransformer
+from .power_transform import PowerTransform
 from .recursive_file_analyzer import (
     RecursiveFileAnalyzer,
     get_fits_primaryhdu_data,
@@ -345,10 +345,10 @@ class ImageDataArrays:
         Compute the peak flux (mJy) for the aligned images, together with each image's raw maximum pixel value. The
         two data sources encode peak flux differently: HDF5 dataset images are already in physical units, so the
         peak flux is just the image max; images from individual FITS files store peak flux as a power-transformed,
-        normalised value that must be inverted via PeakFluxPowerTransformer. That inversion needs the training set's
-        maxvals file in the subdir's cache folder (see `diffracc.dataset_prep.save_dataset_maxvals`); without it this
-        raises rather than fitting the transform to these images' own maxima, which would silently mis-scale every peak
-        flux.
+        normalised value that must be inverted through the peak-flux power transform the model was trained with. That
+        transform is fitted to the training set's peak fluxes, in the run's maxvals file (`paths.maxvals_file`, written
+        by `diffracc.dataset_prep.save_dataset_maxvals`); without it this raises rather than fitting the transform to
+        these images' own maxima, which would silently mis-scale every peak flux.
 
         Parameters
         ----------
@@ -374,7 +374,7 @@ class ImageDataArrays:
         if use_dataset_h5:
             peak_fluxes_mjy = image_max * 1000
         else:
-            pt = PeakFluxPowerTransformer(subdir)
+            pt = PowerTransform.fit(np.load(paths.maxvals_file(subdir)))
             peak_fluxes_mjy = pt.inverse_transform(aligned['peak_fluxes_transformed']) * 1000
 
         return peak_fluxes_mjy, image_max

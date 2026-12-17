@@ -16,14 +16,13 @@ import h5py
 import numpy as np
 import scipy.stats
 import torch
-from sklearn.preprocessing import PowerTransformer
 
 from ..analysis.image_analyzer import ImageAnalyzer
 from ..model import model_utils, sampler
 from ..utils import device_utils, paths
 from ..utils.distributed import DistributedUtils
 from ..utils.logger import LoggingLevels, get_logger
-from ..utils.power_transform import PeakFluxPowerTransformer
+from ..utils.power_transform import PowerTransform
 from ..utils.recursive_file_analyzer import RecursiveFileAnalyzer
 
 # scipy distribution used for each non-'dataset' value of SampleArgs.distribution
@@ -180,7 +179,7 @@ def _existing_sample_indices(generated_subdir: str, n_samples: int) -> set[int]:
 
 def _get_fpeak_dist(args: SampleArgs,
                      model_sampler: sampler.Sampler,
-                     pt: PeakFluxPowerTransformer) -> Callable[[int], np.ndarray]:
+                     pt: PowerTransform) -> Callable[[int], np.ndarray]:
     """
     Get the peak-flux sampling function for args.distribution, mapping raw values through the power transform.
     
@@ -190,8 +189,8 @@ def _get_fpeak_dist(args: SampleArgs,
         The arguments controlling sampling
     model_sampler : sampler.Sampler
         The model sampler to use for 'dataset' distribution
-    pt : PeakFluxPowerTransformer
-        The power transformer to use for mapping raw values to the transformed space
+    pt : PowerTransform
+        The peak-flux transform the model was trained with, mapping raw values to the transformed space
     
     Returns
     -------
@@ -214,14 +213,13 @@ def _get_fpeak_dist(args: SampleArgs,
     return fpeak_model_dist
 
 
-def _get_las_transformer(train_data_path: str) -> PowerTransformer:
+def _get_las_transformer(train_data_path: str) -> PowerTransform:
     """
     Fit the LAS standardisation transform the model was trained with, so physical LAS prompts (arcsec) can be mapped
     into the standardised (~N(0,1)) space the model expects as context.
 
-    Mirrors ``TrainDatasetNoScale.transform_las_vals``: fit on the training set's ``cat_info['LAS']`` column with
-    Box-Cox (Yeo-Johnson fallback for non-positive values). Fitting on the same values training used makes the fit
-    deterministic, so the resulting transform is identical to the training-time one.
+    Mirrors ``TrainDatasetNoScale.transform_las_vals``: the same transform, fitted to the same values (the training
+    set's ``cat_info['LAS']`` column, as float32), so it is identical to the training-time one.
 
     Parameters
     ----------
@@ -230,21 +228,18 @@ def _get_las_transformer(train_data_path: str) -> PowerTransformer:
 
     Returns
     -------
-    PowerTransformer
-        The fitted transformer; use ``.transform`` to map physical LAS values into the model's context space
+    PowerTransform
+        The fitted transform; use ``.transform`` to map physical LAS values into the model's context space
     """
     # Logged either side of the open: on NFS without HDF5_USE_FILE_LOCKING=FALSE this call blocks on the file lock
-    # indefinitely, and without these lines the run just stops silently after the PeakFluxPowerTransformer fit.
+    # indefinitely, and without these lines the run just stops silently after the peak-flux transform is fitted.
     logger = get_logger(__name__)
     logger.info(f'Fitting LAS standardisation transform from {train_data_path} ...')
     with h5py.File(train_data_path, "r") as f:
-        # float32 first to match the values training saw (set_las_values), then float64 so sklearn fits at the same
-        # precision it uses for training's torch-tensor input - this makes the fitted lambdas identical
-        las_values = np.ascontiguousarray(f["cat_info"][:]["LAS"], dtype=np.float32).astype(np.float64)
-    method = "yeo-johnson" if (las_values <= 0).any() else "box-cox"
-    pt = PowerTransformer(method=method)
-    pt.fit(las_values.reshape(-1, 1))
-    logger.info(f'Fitted LAS standardisation transform on {las_values.size} values (method={method})')
+        # float32, as training holds them (set_las_values)
+        las_values = np.ascontiguousarray(f["cat_info"][:]["LAS"], dtype=np.float32)
+    pt = PowerTransform.fit(las_values)
+    logger.info(f'Fitted LAS standardisation transform on {las_values.size} values ({pt})')
     return pt
 
 
@@ -444,8 +439,9 @@ def sample(args: SampleArgs):
         logger.info(f'Worker {worker_num}/{n_workers} has nothing to do')
         return
 
-    # Get the power transformer for the peak fluxes and the appropriate distribution function
-    pt = PeakFluxPowerTransformer(args.generated_subdir)
+    # Get the power transform for the peak fluxes, fitted to the training set's peak fluxes, and the appropriate
+    # distribution function
+    pt = PowerTransform.fit(np.load(paths.maxvals_file(args.generated_subdir)))
     fpeak_model_dist = _get_fpeak_dist(args, model_sampler, pt)
 
     # LAS prompts must be standardised with the same power transform used at training time - the model was trained on
