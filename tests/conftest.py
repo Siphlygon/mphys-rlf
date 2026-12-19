@@ -348,7 +348,8 @@ def cutout_downloader_factory(monkeypatch, cutout_downloader_config_path):
 def make_tiny_model_dir(workspace):
     """
     Returns a factory that builds a real (but tiny) model folder in the workspace (paths.model_dir): its config file
-    (paths.model_config_file) plus a real EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint.
+    (paths.model_config_file), a training record holding the given pixel transform (paths.model_training_file), plus a
+    real EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint.
     init_channels=32/channel_mults=[1] is the smallest configuration that satisfies ResidualLinearAttention's hardcoded
     GroupNorm(32, ...) in the U-Net's (always-present) middle block, keeping a full forward pass fast enough for real
     end-to-end tests (~0.1-0.5s for a handful of images/timesteps) without needing to fake diffusion.edm_sampling or
@@ -357,6 +358,7 @@ def make_tiny_model_dir(workspace):
     import json
 
     from diffracc.model.config import ModelConfig
+    from diffracc.model.training_record import TrainingRecord
     from diffracc.model.unet import EDMPrecond
 
     def _make(model_name="tinymodel", context=None, pixel_transform=None, **extra_config):
@@ -368,11 +370,11 @@ def make_tiny_model_dir(workspace):
         }
         if context is not None:
             config_dict["context"] = context
-        if pixel_transform is not None:
-            config_dict["pixel_transform"] = pixel_transform
         config_dict.update(extra_config)
 
         paths.model_config_file(model_name).write_text(json.dumps(config_dict), encoding="utf-8")
+        TrainingRecord(dataset="tiny_dataset", n_images=10, pixel_transform=pixel_transform,
+                       context_transforms={}).save(model_name)
 
         config = ModelConfig(**config_dict)
         model = EDMPrecond.from_config(config).eval()

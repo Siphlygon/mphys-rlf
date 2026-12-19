@@ -120,3 +120,24 @@ class PowerTransform:
         """
         powered = np.asarray(values, dtype=np.float64) * self.scale + self.mean
         return scipy.special.inv_boxcox(powered, self.lmbda)
+
+    def to_dict(self) -> dict:
+        """The transform's parameters, as a model's training record keeps them."""
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, params: dict) -> PowerTransform:
+        """
+        Rebuild a transform from its parameters, as ``to_dict`` gives them.
+
+        Parameters
+        ----------
+        params : dict
+            The parameters: lmbda, mean and scale.
+
+        Returns
+        -------
+        PowerTransform
+            The transform.
+        """
+        return cls(**params)

@@ -14,7 +14,7 @@ other by construction and will look near-identical regardless of real progress. 
 96k/98k/100k.
 * everything is in physical units (Jy/beam) - the evaluation suite requires it, and it is the only way a
 transform-trained and a raw-trained model can be put on the same axis. Inversion is handled automatically via the pixel
-transform recorded in each model's config (see sample_snapshot_grid's --invert).
+transform recorded in each model's training record (see sample_snapshot_grid's --invert).
 """
 import argparse
 import csv
@@ -33,6 +33,7 @@ from ..data.splits import load_split
 from ..evaluation.evaluate import full_report
 from ..model import diffusion
 from ..model.config import ModelConfig
+from ..model.training_record import TrainingRecord
 from ..utils import paths
 from ..utils.logger import get_logger
 from .sample_snapshot_grid import _find_snapshot, _load_model
@@ -259,7 +260,7 @@ def _sample_snapshot(model_name: str,
 
     # The evaluation suite requires physical Jy/beam, so always invert a recorded transform here (unlike
     # sample_snapshot_grid, where leaving samples in model space is a valid viewing choice).
-    recorded = getattr(config, "pixel_transform", None)
+    recorded = TrainingRecord.load(model_name).pixel_transform
     if recorded is not None:
         imgs = np.asarray(pxt.load(recorded).inverse(imgs))
     return imgs

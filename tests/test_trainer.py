@@ -3,20 +3,25 @@ Unit tests for the pure, CPU-testable logic of diffracc/training/trainer.py.
 
 A full DiffusionTrainer.__init__ builds a UNet, picks CUDA devices and (under DDP) joins a process group, none of
 which is available on a CPU-only box. So these tests target the self-contained methods - effective-batch-size
-arithmetic, batch unpacking, the primary-process flag, and the module-level EMA update function - by instantiating a
-bare trainer via __new__ and setting only the attributes each method reads. The training loop itself (training_step,
-validation_loss, batch_loss) needs a GPU/DDP and is verified on the cluster, not here.
+arithmetic, batch unpacking, the primary-process flag, the split and training record, and the module-level EMA update
+function - by instantiating a bare trainer via __new__ and setting only the attributes each method reads. The training
+loop itself (training_step, validation_loss, batch_loss) needs a GPU/DDP and is verified on the cluster, not here.
 """
+import logging
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
+from diffracc.data.pixel_transforms import GlobalAsinhScale
 from diffracc.data.splits import load_split
 from diffracc.model.config import ModelConfig
+from diffracc.model.training_record import TrainingRecord
 from diffracc.training.trainer import DiffusionTrainer, get_ema_avg_fn
 from diffracc.utils import paths
+from diffracc.utils.power_transform import PowerTransform
 
 
 def _fake_om(**attrs):
@@ -363,3 +368,101 @@ class TestSplitFile:
         """Testing only the primary rank writes the split file."""
         self._trainer("mymodel", primary=False).init_data_sets()
         assert not paths.model_split_file("mymodel").exists()
+
+
+class _ContextDataset:
+    """A stand-in for a training dataset holding what save_training_record() reads: its path, its length, its pixel
+    transform, and the transforms fitted to its peak fluxes and LAS."""
+
+    def __init__(self, pixel_transform=None):
+        rng = np.random.default_rng(0)
+        self.path = paths.dataset_h5("tiny")
+        self.pixel_transform = pixel_transform
+        self.max_power_transformer = PowerTransform.fit(rng.lognormal(-5, 1, 20))
+        self.las_power_transformer = PowerTransform.fit(rng.uniform(6, 120, 20))
+
+    def __len__(self):
+        return 20
+
+
+class TestSaveTrainingRecord:
+    """
+    Tests for save_training_record(), which records what a model is trained on in its training record. Every paths.py
+    location points at a temporary workspace (the workspace fixture).
+    """
+
+    def _trainer(self, context=("max_values_tr", "las_values_tr"), primary=True, dataset=None):
+        """A bare trainer holding just what save_training_record() reads."""
+        return _bare_trainer(
+            dataset=dataset or _ContextDataset(),
+            config=types.SimpleNamespace(context=list(context)),
+            OM=types.SimpleNamespace(model_name="mymodel"),
+            primary=primary,
+            logger=logging.getLogger(__name__),
+        )
+
+    def test_records_the_dataset_and_its_context_transforms(self, workspace):
+        """
+        Testing the record names the dataset, counts its images, and keeps the dataset's fitted transform for each
+        context value under its quantity's name, in the preset's order.
+        """
+        dataset = _ContextDataset()
+        self._trainer(context=["las_values_tr", "max_values_tr"], dataset=dataset).save_training_record()
+
+        record = TrainingRecord.load("mymodel")
+        assert record.dataset == "tiny"
+        assert record.n_images == 20
+        assert record.pixel_transform is None
+        assert record.context_transforms == {"las": dataset.las_power_transformer,
+                                             "peak_flux": dataset.max_power_transformer}
+        assert list(record.context_transforms) == ["las", "peak_flux"]
+
+    def test_records_only_the_context_the_model_takes(self, workspace):
+        """Testing a model conditioned on peak flux alone records no LAS transform, and an unconditional one none."""
+        self._trainer(context=["max_values_tr"]).save_training_record()
+        assert list(TrainingRecord.load("mymodel").context_transforms) == ["peak_flux"]
+
+        self._trainer(context=[]).save_training_record()
+        assert TrainingRecord.load("mymodel").context_transforms == {}
+
+    def test_records_the_pixel_transform(self, workspace):
+        """Testing the dataset's pixel transform is recorded as its parameters, for sampling to invert."""
+        transform = GlobalAsinhScale(beta=3.36e-4, k=0.658)
+        self._trainer(dataset=_ContextDataset(pixel_transform=transform)).save_training_record()
+
+        assert TrainingRecord.load("mymodel").pixel_transform == transform.to_dict()
+
+    def test_non_primary_rank_writes_no_record(self, workspace):
+        """Testing only the primary rank writes the training record."""
+        self._trainer(primary=False).save_training_record()
+        assert not paths.model_training_file("mymodel").exists()
+
+    def test_context_without_a_transform_is_refused(self, workspace):
+        """Testing a preset conditioning on a value with no fitted transform stops training before any record is
+        written, rather than recording a model whose prompt can't be mapped."""
+        with pytest.raises(ValueError, match="int_flux_tr"):
+            self._trainer(context=["max_values_tr", "int_flux_tr"]).save_training_record()
+        assert not paths.model_training_file("mymodel").exists()
+
+    def test_pickup_with_the_same_record_continues(self, workspace):
+        """Testing a resumed model trained on what it was trained on before keeps its record."""
+        self._trainer().save_training_record()
+        self._trainer().save_training_record(pickup=True)
+
+        assert TrainingRecord.load("mymodel").dataset == "tiny"
+
+    def test_pickup_that_changes_the_record_is_refused(self, workspace):
+        """Testing resuming a model on different terms stops training, names what changed, and keeps the old record."""
+        self._trainer().save_training_record()
+        before = paths.model_training_file("mymodel").read_text(encoding="utf-8")
+
+        transform = GlobalAsinhScale(beta=3.36e-4, k=0.658)
+        trainer = self._trainer(context=["max_values_tr"], dataset=_ContextDataset(pixel_transform=transform))
+        with pytest.raises(ValueError, match="pixel_transform, context_transforms"):
+            trainer.save_training_record(pickup=True)
+        assert paths.model_training_file("mymodel").read_text(encoding="utf-8") == before
+
+    def test_pickup_without_a_record_writes_one(self, workspace):
+        """Testing a resumed model that has no record yet gets one, with nothing to compare against."""
+        self._trainer().save_training_record(pickup=True)
+        assert paths.model_training_file("mymodel").exists()

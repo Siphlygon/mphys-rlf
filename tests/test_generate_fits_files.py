@@ -18,6 +18,7 @@ import torch
 
 pytest.importorskip("bdsf", reason="bdsf (PyBDSF) is not installable on Windows; run this file under WSL/conda.")
 
+from diffracc.model.training_record import TrainingRecord
 from diffracc.sampling import generate_fits_files as gff
 from diffracc.utils import paths
 
@@ -132,15 +133,24 @@ def _clear_fake_instances():
 def patched_sample_deps(monkeypatch, tmp_path, workspace):
     """
     Monkeypatch out the heavy dependencies of sample() with fakes, point every paths.py location at a temporary
-    workspace (see the workspace fixture), and set up a valid maxvals file for the peak-flux transform to be fitted to.
+    workspace (see the workspace fixture), give the model a training record of a model trained on raw pixels, and set up
+    a valid maxvals file for the peak-flux transform to be fitted to.
     """
     monkeypatch.setattr(gff, "ImageAnalyzer", _FakeImageAnalyzer)
     monkeypatch.setattr(gff.sampler, "Sampler", _FakeSampler)
     monkeypatch.setattr(gff.model_utils, "load_model", _FakeModel.load)
+    _raw_pixel_record().save("LOFAR_model")
     # a valid, strictly-positive maxvals file so the peak-flux transform's Box-Cox fit succeeds
     np.save(paths.maxvals_file("generated", create=True),
             np.abs(np.random.default_rng(0).normal(10, 2, 50)) + 1.0)
     return tmp_path
+
+
+def _raw_pixel_record(**overrides) -> TrainingRecord:
+    """The training record of a model trained on raw Jy/beam pixels, with any field overridden."""
+    fields = dict(dataset="tiny_dataset", n_images=10, pixel_transform=None, context_transforms={})
+    fields.update(overrides)
+    return TrainingRecord(**fields)
 
 
 def _base_args(**overrides) -> gff.SampleArgs:
@@ -287,25 +297,31 @@ class TestSample:
         with pytest.raises(AssertionError, match="train_data_path"):
             gff.sample(_base_args(n_samples=1, batch_size=1, las_conditioning_enabled=True, train_data_path=None))
 
-    def test_pixel_transform_from_model_config_reaches_sampler(self, patched_sample_deps):
+    def test_pixel_transform_from_training_record_reaches_sampler(self, patched_sample_deps):
         """
-        Test that a pixel transform recorded in the trained model's saved config is passed to the Sampler, so samples
-        are inverted back to physical Jy/beam.
+        Test that the pixel transform in the model's training record is passed to the Sampler, so samples are inverted
+        back to physical Jy/beam.
         """
-        transform_dict = {"name": "GlobalAsinhScale", "beta": 3.36e-4, "k": 0.658}
-        paths.model_config_file("LOFAR_model", create=True).write_text(
-            '{"model_name": "LOFAR_model", "pixel_transform": '
-            '{"name": "GlobalAsinhScale", "beta": 3.36e-4, "k": 0.658}}',
-            encoding="utf-8",
-        )
+        transform_dict = {"name": "asinh", "beta": 3.36e-4, "k": 0.658}
+        _raw_pixel_record(pixel_transform=transform_dict).save("LOFAR_model")
 
         gff.sample(_base_args(n_samples=1, batch_size=1))
         assert _FakeSampler.instances[0].pixel_transform == transform_dict
 
-    def test_no_model_config_means_no_pixel_transform(self, patched_sample_deps):
-        """Test that a missing saved model config falls back to no pixel transform instead of erroring."""
+    def test_raw_pixel_model_passes_no_pixel_transform(self, patched_sample_deps):
+        """Test that a model trained on raw Jy/beam pixels gives the Sampler no pixel transform to invert."""
         gff.sample(_base_args(n_samples=1, batch_size=1))
         assert _FakeSampler.instances[0].pixel_transform is None
+
+    def test_model_without_training_record_is_refused(self, patched_sample_deps):
+        """
+        Test that a model with no training record is refused, rather than its samples being saved untransformed as if
+        it had been trained on raw pixels.
+        """
+        paths.model_training_file("LOFAR_model").unlink()
+
+        with pytest.raises(FileNotFoundError, match="no training record"):
+            gff.sample(_base_args(n_samples=1, batch_size=1))
 
     def test_no_las_conditioning_omits_lasize_kwarg(self, patched_sample_deps):
         """Test that sample() omits the LASIZE keyword argument when las_conditioning_enabled is False."""

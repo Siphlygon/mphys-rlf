@@ -20,6 +20,7 @@ import torch
 from ..data import pixel_transforms as pxt
 from ..model import diffusion, unet
 from ..model.config import ModelConfig
+from ..model.training_record import TrainingRecord
 from ..utils import paths
 
 
@@ -131,8 +132,8 @@ def sample_grid(model_name: str,
         Number of sampling steps, by default 25.
     invert : str, optional
         Whether to invert the model's global pixel transform back to Jy/beam before plotting: "auto" (default) inverts
-        iff the model config records a pixel transform, "yes" forces it (errors if none recorded), "no" leaves samples
-        in the model's raw output space. Inverting puts a transform-trained model on the same Jy/beam axis as a
+        iff the model's training record has a pixel transform, "yes" forces it (errors if none recorded), "no" leaves
+        samples in the model's raw output space. Inverting puts a transform-trained model on the same Jy/beam axis as a
         raw-trained one for a fair side-by-side.
     out_path : Path or None, optional
         Where to write the PNG, or None to auto-name it in the model directory.
@@ -161,12 +162,12 @@ def sample_grid(model_name: str,
     imgs = steps[-1][:, 0].cpu().numpy()  # (n, 80, 80), final denoised step
 
     # Optionally invert the training-time pixel transform so samples are back in physical Jy/beam. The trainer records
-    # the transform in the model config; a raw-trained model has none (its output is already Jy/beam).
-    recorded = getattr(config, "pixel_transform", None)
+    # the transform in the model's training record; a raw-trained model has none (its output is already Jy/beam).
+    recorded = TrainingRecord.load(model_name).pixel_transform
     do_invert = {"yes": True, "no": False, "auto": recorded is not None}[invert]
     if do_invert:
         if recorded is None:
-            raise ValueError("invert='yes' but this model's config records no pixel transform to invert.")
+            raise ValueError("invert='yes' but this model's training record has no pixel transform to invert.")
         transform = pxt.load(recorded)
         imgs = np.asarray(transform.inverse(imgs))
         space = "Jy/beam (transform inverted)"

@@ -36,6 +36,7 @@ import torch
 
 from ..data import pixel_transforms as pxt
 from ..model import diffusion
+from ..model.training_record import TrainingRecord
 from ..utils import paths
 from ..utils.power_transform import PowerTransform
 from .sample_snapshot_grid import _find_snapshot, _load_model
@@ -226,11 +227,11 @@ def sweep_conditioning(model_name: str,
         model, context_batch=context, latents=latents, batch_size=n, image_size=80, timesteps=timesteps)
     imgs = steps[-1][:, 0].cpu().numpy()
 
-    recorded = getattr(config, "pixel_transform", None)
+    recorded = TrainingRecord.load(model_name).pixel_transform
     do_invert = {"yes": True, "no": False, "auto": recorded is not None}[invert]
     if do_invert:
         if recorded is None:
-            raise ValueError("invert='yes' but this model's config records no pixel transform to invert.")
+            raise ValueError("invert='yes' but this model's training record has no pixel transform to invert.")
         imgs = np.asarray(pxt.load(recorded).inverse(imgs))
         space = "Jy/beam"
     else:

@@ -761,6 +761,26 @@ def model_split_file(name: str, create: bool = False) -> Path:
     return _file(model_dir(name) / "split.npz", create)
 
 
+def model_training_file(name: str, create: bool = False) -> Path:
+    """
+    The record of what a model was trained on and the transforms fitted to it (see ``model.training_record``), which
+    sampling reads to prompt the model and to return its images in physical units.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The training record path: ``MODEL_PARENT/<name>/training.json``.
+    """
+    return _file(model_dir(name) / "training.json", create)
+
+
 def model_train_losses_file(name: str, create: bool = False) -> Path:
     """
     A trained model's training losses, one row per logged iteration, appended to as training runs.

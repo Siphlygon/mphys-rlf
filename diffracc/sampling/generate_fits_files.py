@@ -7,7 +7,6 @@ through other files. This application can be distributed across multiple nodes.
 import argparse
 import configparser
 import dataclasses
-import json
 import math
 from collections.abc import Callable
 from pathlib import Path, PurePath
@@ -19,6 +18,7 @@ import torch
 
 from ..analysis.image_analyzer import ImageAnalyzer
 from ..model import model_utils, sampler
+from ..model.training_record import TrainingRecord
 from ..utils import device_utils, paths
 from ..utils.distributed import DistributedUtils
 from ..utils.logger import LoggingLevels, get_logger
@@ -245,31 +245,20 @@ def _get_las_transformer(train_data_path: str) -> PowerTransform:
 
 def _get_model_pixel_transform(model_name: str) -> dict | None:
     """
-    Read the global pixel transform recorded in a trained model's saved config, if any. The trainer records the
-    transform that was applied to the training pixels, and the Sampler inverts it to map generated images back to
-    physical Jy/beam.
+    The global pixel transform applied to a trained model's training images, from its training record. The Sampler
+    inverts it to return generated images in physical Jy/beam.
 
     Parameters
     ----------
     model_name : str
-        The model name; its config is `paths.model_config_file(model_name)`
+        The model name
 
     Returns
     -------
     dict | None
-        The pixel transform parameter dict, or None if the config records no transform (raw-pixel models)
+        The pixel transform parameter dict, or None for a model trained on raw Jy/beam pixels
     """
-    logger = get_logger(__name__)
-    config_file = paths.model_config_file(model_name)
-    if not config_file.exists():
-        logger.warning(f'No saved model config found at {config_file}; assuming no pixel transform to invert.')
-        return None
-    with open(config_file, "r", encoding="utf-8") as f:
-        pixel_transform = json.load(f).get("pixel_transform")
-    if pixel_transform is None:
-        logger.warning(
-            f'No pixel transform recorded in {config_file}; samples will be saved in the model\'s raw output space.')
-    return pixel_transform
+    return TrainingRecord.load(model_name).pixel_transform
 
 
 def _check_context_matches_model(model_config, args: SampleArgs) -> None:

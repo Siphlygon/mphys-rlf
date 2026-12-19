@@ -2,6 +2,8 @@
 Unit tests for diffracc/utils/power_transform.py's PowerTransform, the Box-Cox transform that standardises a
 conditioning value (peak flux, LAS) for the model. Only small synthetic arrays are used.
 """
+import json
+
 import numpy as np
 import pytest
 from sklearn.preprocessing import PowerTransformer
@@ -100,3 +102,26 @@ class TestTransform:
         """Test that a prompt of zero, a negative value or NaN is refused rather than mapped to NaN or a wrong value."""
         with pytest.raises(ValueError, match="positive, finite values"):
             transform.transform(np.array([0.01, bad]))
+
+
+class TestToFromDict:
+    """Tests for writing a transform out as its parameters, as a model's training record keeps it, and back."""
+
+    def test_to_dict_gives_the_parameters_as_json_numbers(self, transform):
+        """Test that to_dict gives exactly lmbda, mean and scale, as plain numbers JSON can hold."""
+        params = transform.to_dict()
+
+        assert params == {"lmbda": transform.lmbda, "mean": transform.mean, "scale": transform.scale}
+        assert json.loads(json.dumps(params)) == params
+
+    def test_round_trips(self, transform, values):
+        """Test that a transform rebuilt from its parameters is the same transform and maps values identically."""
+        rebuilt = PowerTransform.from_dict(json.loads(json.dumps(transform.to_dict())))
+
+        assert rebuilt == transform
+        np.testing.assert_array_equal(rebuilt.transform(values), transform.transform(values))
+
+    def test_from_dict_refuses_unknown_parameters(self, transform):
+        """Test that a parameter PowerTransform doesn't have is refused rather than ignored."""
+        with pytest.raises(TypeError, match="shift"):
+            PowerTransform.from_dict({**transform.to_dict(), "shift": 1.0})

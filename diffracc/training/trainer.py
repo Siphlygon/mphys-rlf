@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import logging
 import os
 from datetime import datetime
@@ -17,10 +18,18 @@ from ..data.splits import save_split
 from ..model import unet
 from ..model.config import ModelConfig
 from ..model.model_utils import load_parameters
+from ..model.training_record import TrainingRecord
 from ..utils import paths
 from ..utils.device_utils import visible_gpus_by_space
 from .output_manager import OutputManager
 from .train_utils import UseEMA, edm_loss, get_power_ema_avg_fn, load_data
+
+# Each value a preset's "context" can condition the model on, as the dataset attribute holding it: the name the training
+# record keeps its transform under, and the dataset attribute holding that transform
+_CONTEXT_TRANSFORMS = {
+    "max_values_tr": ("peak_flux", "max_power_transformer"),
+    "las_values_tr": ("las", "las_power_transformer"),
+}
 
 # Module-level logger, for the code paths that must not depend on instance state (self.logger is only bound once
 # __init__ has run, and load_state is reachable on partially-constructed trainers).
@@ -120,8 +129,9 @@ class DiffusionTrainer:
         no model name is specified, the model will not be loaded and no training will happen.
 
         If pickup is False, the model will be initialized from the config and training will start from the beginning.
-        The output directory is the model's folder, `paths.model_dir(model_name)`. The training data path
-        will be added to the config and the training data will be split into training and validation sets.
+        The output directory is the model's folder, `paths.model_dir(model_name)`. The training data will be split into
+        training and validation sets, and what the model is trained on recorded in its training record (see
+        `save_training_record`).
 
         The EMA model will be initialized after 500 iterations in the training loop.
         """
@@ -137,8 +147,6 @@ class DiffusionTrainer:
             config.iterations = iterations
         self.config = config
         self.validate_ema = self.config.validate_ema
-        # Add training data path to config so it is recorded in the output files
-        self.config.training_data = str(dataset.path)
 
         # Initialize output manager
         self.OM = OutputManager(
@@ -229,15 +237,9 @@ class DiffusionTrainer:
 
         # Initialize data
         self.dataset = dataset
-        # Record the dataset's global pixel transform (if any) in the config, so it is saved with the model and can be
-        # inverted at sampling time to recover physical Jy/beam images.
-        if getattr(self.dataset, "pixel_transform", None) is not None:
-            self.config.pixel_transform = self.dataset.pixel_transform.to_dict()
-            self.logger.info(f"Recording pixel transform in config: {self.config.pixel_transform}")
 
         # EDM preconditioning assumes sigma_data ~ std of the training pixels; a large mismatch (e.g. a pixel transform
-        # that was expected but never applied) trains a model whose samples are pure noise. Checked independently of the
-        # block above so it fires precisely in the dangerous case: no transform applied.
+        # that was expected but never applied) trains a model whose samples are pure noise.
         if (sigma_data := getattr(self.config, "sigma_data", None)) is not None:
             data_std = float(self.dataset.data.std())
             if not 1 / 5 <= data_std / float(sigma_data) <= 5:
@@ -268,6 +270,7 @@ class DiffusionTrainer:
                           else self.config.log_interval
         )
         self.init_data_sets(split=bool(self.val_every))
+        self.save_training_record(pickup)
 
         # Initialize optimizer
         self.optimizer: torch.optim.Optimizer
@@ -393,6 +396,52 @@ class DiffusionTrainer:
             num_workers=num_workers,
             sampler=train_sampler,
         )
+
+
+    def save_training_record(self, pickup: bool = False):
+        """
+        Record what the model is trained on, and the transforms fitted to it, in the model's training record
+        (`paths.model_training_file`), from the primary process only. Sampling reads the record to prompt the model and
+        to return its images in physical units.
+
+        The transforms are fitted to the whole dataset, validation images included. A resumed model must be trained on
+        what it was trained on before, so on pickup a record that differs from the one already written stops training.
+
+        Parameters
+        ----------
+        pickup : bool, optional
+            Whether training is resuming a model, by default False.
+
+        Raises
+        ------
+        ValueError
+            If the model is conditioned on a value with no fitted transform, or a resumed model's existing record
+            differs from this run's.
+        """
+        if not self.is_primary():
+            return
+        context = getattr(self.config, "context", ())
+        unknown = [column for column in context if column not in _CONTEXT_TRANSFORMS]
+        if unknown:
+            raise ValueError(f"Context {unknown} has no fitted transform to record; a model can be conditioned on "
+                             f"{list(_CONTEXT_TRANSFORMS)}.")
+        pixel_transform = getattr(self.dataset, "pixel_transform", None)
+        record = TrainingRecord(
+            dataset=paths.dataset_name(self.dataset.path),
+            n_images=len(self.dataset),
+            pixel_transform=None if pixel_transform is None else pixel_transform.to_dict(),
+            context_transforms={_CONTEXT_TRANSFORMS[column][0]: getattr(self.dataset, _CONTEXT_TRANSFORMS[column][1])
+                                for column in context},
+        )
+        if pickup and paths.model_training_file(self.OM.model_name).exists():
+            existing = TrainingRecord.load(self.OM.model_name)
+            changed = [field.name for field in dataclasses.fields(record)
+                       if getattr(existing, field.name) != getattr(record, field.name)]
+            if changed:
+                raise ValueError(f"Resuming model {self.OM.model_name!r} would change what it is trained on: its "
+                                 f"training record's {', '.join(changed)}.")
+        path = record.save(self.OM.model_name)
+        self.logger.info(f"Recorded what the model is trained on in {path}: {record}")
 
 
     def compute_effective_batch_size(self) -> int:
