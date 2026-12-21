@@ -433,7 +433,7 @@ class TestSaveTrainingRecord:
     def test_records_the_dataset_and_its_context_transforms(self, workspace):
         """
         Testing the record names the dataset, counts its images, holds the effective batch size, and keeps the
-        dataset's fitted transform for each context value under its quantity's name, in the preset's order.
+        dataset's fitted transform for each context value under its name in the preset, in the preset's order.
         """
         dataset = _ContextDataset()
         self._trainer(context=["las_values_tr", "max_values_tr"], dataset=dataset).save_training_record()
@@ -443,14 +443,14 @@ class TestSaveTrainingRecord:
         assert record.n_images == 20
         assert record.effective_batch_size == 256
         assert record.pixel_transform is None
-        assert record.context_transforms == {"las": dataset.las_power_transformer,
-                                             "peak_flux": dataset.max_power_transformer}
-        assert list(record.context_transforms) == ["las", "peak_flux"]
+        assert record.context_transforms == {"las_values_tr": dataset.las_power_transformer,
+                                             "max_values_tr": dataset.max_power_transformer}
+        assert list(record.context_transforms) == ["las_values_tr", "max_values_tr"]
 
     def test_records_only_the_context_the_model_takes(self, workspace):
         """Testing a model conditioned on peak flux alone records no LAS transform, and an unconditional one none."""
         self._trainer(context=["max_values_tr"]).save_training_record()
-        assert list(TrainingRecord.load("mymodel").context_transforms) == ["peak_flux"]
+        assert list(TrainingRecord.load("mymodel").context_transforms) == ["max_values_tr"]
 
         self._trainer(context=[]).save_training_record()
         assert TrainingRecord.load("mymodel").context_transforms == {}

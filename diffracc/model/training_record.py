@@ -31,9 +31,10 @@ class TrainingRecord:
         The global pixel transform applied to every training image, as ``data.pixel_transforms`` writes it, or None if
         the model was trained on raw Jy/beam pixels.
     context_transforms : dict[str, PowerTransform]
-        The transform fitted to each value the model is conditioned on, by its name: "peak_flux" for the images' peak
-        fluxes (Jy/beam) and "las" for the sources' largest angular sizes (arcsec). It maps a physical prompt to the
-        standardised value the model takes. Empty for a model conditioned on nothing.
+        The transform fitted to each value the model is conditioned on, by its name in the model's context:
+        "max_values_tr" for the images' peak fluxes (Jy/beam) and "las_values_tr" for the sources' largest angular sizes
+        (arcsec). It maps a physical prompt to the standardised value the model takes. Empty for a model conditioned on
+        nothing.
     """
     dataset: str
     n_images: int

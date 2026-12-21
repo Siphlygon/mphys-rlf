@@ -21,8 +21,8 @@ def record():
         n_images=100,
         effective_batch_size=256,
         pixel_transform={"name": "asinh", "beta": 3.36e-4, "k": 0.658},
-        context_transforms={"peak_flux": PowerTransform.fit(rng.lognormal(-5, 1, 100)),
-                            "las": PowerTransform.fit(rng.uniform(6, 120, 100))},
+        context_transforms={"max_values_tr": PowerTransform.fit(rng.lognormal(-5, 1, 100)),
+                            "las_values_tr": PowerTransform.fit(rng.uniform(6, 120, 100))},
     )
 
 
@@ -48,7 +48,7 @@ class TestSaveLoad:
     def test_keeps_the_order_of_context_transforms(self, workspace, record):
         """Test that the context transforms come back in the order they were recorded, which is the preset's."""
         record.save("mymodel")
-        assert list(TrainingRecord.load("mymodel").context_transforms) == ["peak_flux", "las"]
+        assert list(TrainingRecord.load("mymodel").context_transforms) == ["max_values_tr", "las_values_tr"]
 
     def test_round_trips_a_raw_pixel_unconditional_model(self, workspace):
         """Test that a model with no pixel transform and no context keeps None and an empty mapping."""

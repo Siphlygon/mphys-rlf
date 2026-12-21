@@ -24,11 +24,11 @@ from ..utils.device_utils import visible_gpus_by_space
 from .output_manager import OutputManager
 from .train_utils import UseEMA, edm_loss, get_power_ema_avg_fn, load_data
 
-# Each value a preset's "context" can condition the model on, as the dataset attribute holding it: the name the training
-# record keeps its transform under, and the dataset attribute holding that transform
+# Each value a preset's "context" can condition the model on, and the dataset attribute holding the transform fitted to
+# it, which the training record keeps under the same name
 _CONTEXT_TRANSFORMS = {
-    "max_values_tr": ("peak_flux", "max_power_transformer"),
-    "las_values_tr": ("las", "las_power_transformer"),
+    "max_values_tr": "max_power_transformer",
+    "las_values_tr": "las_power_transformer",
 }
 
 # Module-level logger, for the code paths that must not depend on instance state (self.logger is only bound once
@@ -429,8 +429,7 @@ class DiffusionTrainer:
             n_images=len(self.dataset),
             effective_batch_size=self.effective_batch_size,
             pixel_transform=None if pixel_transform is None else pixel_transform.to_dict(),
-            context_transforms={_CONTEXT_TRANSFORMS[column][0]: getattr(self.dataset, _CONTEXT_TRANSFORMS[column][1])
-                                for column in context},
+            context_transforms={column: getattr(self.dataset, _CONTEXT_TRANSFORMS[column]) for column in context},
         )
         if pickup and paths.model_training_file(self.OM.model_name).exists():
             existing = TrainingRecord.load(self.OM.model_name)
