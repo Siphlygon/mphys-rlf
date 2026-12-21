@@ -43,26 +43,21 @@ if __name__ == "__main__":
     # Limit visible GPUs if you want:
     #device_utils.set_visible_devices(1)
 
-    # Set model preset:
-    # (i.e. name of the json file in paths.MODEL_CONFIG_PARENT; override with the MODEL_PRESET env var)
-    MODEL_PRESET = os.environ.get("MODEL_PRESET")
-    conf = ModelConfig.from_preset(MODEL_PRESET)
-
-    # Change the name if you want: (otherwise default name is used)
-    if "MODEL_NAME" in os.environ:
-        setattr(conf, "model_name", os.environ["MODEL_NAME"])
-
     # Whether to resume ("pick up") a crashed/interrupted run instead of starting fresh, continuing from
     # paths.model_parameters_file(MODEL_NAME) (the rolling main checkpoint, not a specific snapshot).
-    #
-    # `conf` is deliberately still loaded from the static MODEL_PRESET file above rather than the run's own saved
-    # config, paths.model_config_file(MODEL_NAME): OutputManager overwrites that file's "iterations" field with the
-    # *elapsed* iteration count on every log interval, so loading it as the main config here would silently replace
-    # the true target iteration count with wherever training had gotten to - making the training loop's range empty
-    # and exiting immediately as if already done. The static preset's "iterations" is never touched, so it stays a
-    # reliable target; per-run state (elapsed iterations, model/EMA/optimizer weights) is restored separately by
-    # pickup=True.
     pickup = os.environ.get("RESUME", "").lower() == "true"
+
+    if pickup:
+        # A resumed model keeps the config it was first trained with, saved in its folder, whatever its preset now says
+        model_name = os.environ["MODEL_NAME"]
+        conf = ModelConfig.from_preset(paths.model_config_file(model_name))
+        conf.model_name = model_name
+    else:
+        # The model preset: the name of a json file in paths.MODEL_CONFIG_PARENT. MODEL_NAME names the model, if it
+        # isn't to be named after the preset.
+        conf = ModelConfig.from_preset(os.environ.get("MODEL_PRESET"))
+        if "MODEL_NAME" in os.environ:
+            conf.model_name = os.environ["MODEL_NAME"]
 
     # Load dataset:
     if "DATASET_PATH" in os.environ:

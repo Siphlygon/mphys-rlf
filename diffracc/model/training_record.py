@@ -1,7 +1,7 @@
 """
-The record of what a model was trained on, kept in the model's folder (``paths.model_training_file``): the dataset, and
-the transforms fitted to it. Training writes it; sampling reads it to prompt the model in the space it was trained in,
-and to return the model's images in physical units.
+The record of what a model was trained on, kept in the model's folder (``paths.model_training_file``): the dataset, the
+effective batch size, and the transforms fitted to the dataset. Training writes it; sampling reads it to prompt the
+model in the space it was trained in, and to return the model's images in physical units.
 """
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from ..utils.power_transform import PowerTransform
 @dataclasses.dataclass(frozen=True)
 class TrainingRecord:
     """
-    What a model was trained on, and the transforms fitted to it.
+    What a model was trained on, its effective batch size, and the transforms fitted to its dataset.
 
     Attributes
     ----------
@@ -24,6 +24,9 @@ class TrainingRecord:
         The name of the training dataset (``paths.dataset_dir``).
     n_images : int
         How many of the dataset's images training used, validation included.
+    effective_batch_size : int
+        How many images each optimiser step averages over: the per-GPU batch size, times the number of GPUs, times the
+        gradient accumulation steps. The config gives only the first and last.
     pixel_transform : dict | None
         The global pixel transform applied to every training image, as ``data.pixel_transforms`` writes it, or None if
         the model was trained on raw Jy/beam pixels.
@@ -34,6 +37,7 @@ class TrainingRecord:
     """
     dataset: str
     n_images: int
+    effective_batch_size: int
     pixel_transform: dict | None
     context_transforms: dict[str, PowerTransform]
 

@@ -148,7 +148,8 @@ def patched_sample_deps(monkeypatch, tmp_path, workspace):
 
 def _raw_pixel_record(**overrides) -> TrainingRecord:
     """The training record of a model trained on raw Jy/beam pixels, with any field overridden."""
-    fields = dict(dataset="tiny_dataset", n_images=10, pixel_transform=None, context_transforms={})
+    fields = dict(dataset="tiny_dataset", n_images=10, effective_batch_size=4, pixel_transform=None,
+                  context_transforms={})
     fields.update(overrides)
     return TrainingRecord(**fields)
 

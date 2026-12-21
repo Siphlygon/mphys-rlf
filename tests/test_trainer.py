@@ -242,7 +242,8 @@ class TestLoadState:
 
         checkpoint_path = tmp_path / "parameters_mymodel.pt"
         torch.save(
-            {"model": model.state_dict(), "ema_model": ema_model.state_dict(), "optimizer": optimizer.state_dict()},
+            {"model": model.state_dict(), "ema_model": ema_model.state_dict(), "optimizer": optimizer.state_dict(),
+             "iteration": 100},
             checkpoint_path,
         )
 
@@ -261,13 +262,17 @@ class TestLoadState:
         assert fresh_optimizer.state_dict()["state"].keys() == optimizer.state_dict()["state"].keys()
 
     def _checkpoint_with(self, tmp_path, model, **extra) -> Path:
-        """Write a minimal pickup checkpoint, optionally carrying extra keys (e.g. a saved scaler state)."""
+        """
+        Write a minimal pickup checkpoint, 100 iterations in, with extra keys (e.g. a saved scaler state) added or
+        replacing the defaults.
+        """
         checkpoint_path = tmp_path / "parameters_mymodel.pt"
         torch.save(
             {
                 "model": model.state_dict(),
                 "ema_model": model.state_dict(),
                 "optimizer": torch.optim.Adam(model.parameters()).state_dict(),
+                "iteration": 100,
                 **extra,
             },
             checkpoint_path,
@@ -315,6 +320,28 @@ class TestLoadState:
         self._trainer_for(checkpoint_path, stub_scaler).load_state()
 
         assert loaded == []
+
+    def test_resumes_from_the_checkpoints_iteration_count(self, tmp_path):
+        """Testing a resumed run starts at the iteration count saved with the checkpoint it resumes from."""
+        checkpoint_path = self._checkpoint_with(tmp_path, torch.nn.Linear(2, 2), iteration=34_000)
+        trainer = self._trainer_for(checkpoint_path, types.SimpleNamespace(load_state_dict=lambda state: None))
+
+        trainer.load_state()
+
+        assert trainer.iter_start == 34_000
+
+    def test_checkpoint_without_an_iteration_count_is_refused(self, tmp_path):
+        """
+        Testing a checkpoint holding no iteration count stops the resume, rather than restarting the count (and the
+        learning-rate and EMA schedules keyed to it) at zero on trained weights.
+        """
+        checkpoint_path = tmp_path / "parameters_mymodel.pt"
+        model = torch.nn.Linear(2, 2)
+        torch.save({"model": model.state_dict(), "ema_model": model.state_dict(),
+                    "optimizer": torch.optim.Adam(model.parameters()).state_dict()}, checkpoint_path)
+
+        with pytest.raises(KeyError, match="iteration"):
+            self._trainer_for(checkpoint_path, types.SimpleNamespace(load_state_dict=lambda state: None)).load_state()
 
 
 class _TinyDataset(torch.utils.data.Dataset):
@@ -391,10 +418,12 @@ class TestSaveTrainingRecord:
     location points at a temporary workspace (the workspace fixture).
     """
 
-    def _trainer(self, context=("max_values_tr", "las_values_tr"), primary=True, dataset=None):
+    def _trainer(self, context=("max_values_tr", "las_values_tr"), primary=True, dataset=None,
+                 effective_batch_size=256):
         """A bare trainer holding just what save_training_record() reads."""
         return _bare_trainer(
             dataset=dataset or _ContextDataset(),
+            effective_batch_size=effective_batch_size,
             config=types.SimpleNamespace(context=list(context)),
             OM=types.SimpleNamespace(model_name="mymodel"),
             primary=primary,
@@ -403,8 +432,8 @@ class TestSaveTrainingRecord:
 
     def test_records_the_dataset_and_its_context_transforms(self, workspace):
         """
-        Testing the record names the dataset, counts its images, and keeps the dataset's fitted transform for each
-        context value under its quantity's name, in the preset's order.
+        Testing the record names the dataset, counts its images, holds the effective batch size, and keeps the
+        dataset's fitted transform for each context value under its quantity's name, in the preset's order.
         """
         dataset = _ContextDataset()
         self._trainer(context=["las_values_tr", "max_values_tr"], dataset=dataset).save_training_record()
@@ -412,6 +441,7 @@ class TestSaveTrainingRecord:
         record = TrainingRecord.load("mymodel")
         assert record.dataset == "tiny"
         assert record.n_images == 20
+        assert record.effective_batch_size == 256
         assert record.pixel_transform is None
         assert record.context_transforms == {"las": dataset.las_power_transformer,
                                              "peak_flux": dataset.max_power_transformer}
@@ -461,6 +491,17 @@ class TestSaveTrainingRecord:
         with pytest.raises(ValueError, match="pixel_transform, context_transforms"):
             trainer.save_training_record(pickup=True)
         assert paths.model_training_file("mymodel").read_text(encoding="utf-8") == before
+
+    def test_pickup_on_a_different_effective_batch_size_is_refused(self, workspace):
+        """
+        Testing resuming a model on a number of GPUs that changes its effective batch size stops training, since the
+        optimisation would no longer be the one the model was trained with.
+        """
+        self._trainer(effective_batch_size=256).save_training_record()
+
+        with pytest.raises(ValueError, match="effective_batch_size"):
+            self._trainer(effective_batch_size=128).save_training_record(pickup=True)
+        assert TrainingRecord.load("mymodel").effective_batch_size == 256
 
     def test_pickup_without_a_record_writes_one(self, workspace):
         """Testing a resumed model that has no record yet gets one, with nothing to compare against."""

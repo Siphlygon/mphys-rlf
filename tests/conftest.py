@@ -373,7 +373,7 @@ def make_tiny_model_dir(workspace):
         config_dict.update(extra_config)
 
         paths.model_config_file(model_name).write_text(json.dumps(config_dict), encoding="utf-8")
-        TrainingRecord(dataset="tiny_dataset", n_images=10, pixel_transform=pixel_transform,
+        TrainingRecord(dataset="tiny_dataset", n_images=10, effective_batch_size=4, pixel_transform=pixel_transform,
                        context_transforms={}).save(model_name)
 
         config = ModelConfig(**config_dict)

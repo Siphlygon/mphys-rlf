@@ -191,11 +191,8 @@ class DiffusionTrainer:
         if self.primary:
             self.OM.set_writing_status(True)
 
-        # Initialize iteration count
+        # Initialize iteration count; a resumed run takes it from the checkpoint (see load_state)
         self.iter_start = 0
-        if pickup:
-            self.iter_start = self.OM.read_iter_count()
-            self.logger.info(f"Starting training at iteration {self.iter_start}.")
 
         # Initialize Model
         self.model = unet.EDMPrecond.from_config(self.config)
@@ -257,11 +254,11 @@ class DiffusionTrainer:
                 self.dataset.transform_las_vals()
             self.dataset.set_context(*self.config.context)
         self.config.batch_size = int(self.config.batch_size)
-        # Record the effective (global) batch size - the optimization-relevant quantity - so it is logged once and
-        # saved to the run config, rather than left implicit in the product of three separate fields.
-        self.config.effective_batch_size = self.compute_effective_batch_size()
+        # The effective (global) batch size - the optimization-relevant quantity - depends on how many GPUs this run
+        # has, which the config doesn't say, so it is kept in the training record (see save_training_record).
+        self.effective_batch_size = self.compute_effective_batch_size()
         self.logger.info(
-            f"Effective batch size: {self.config.effective_batch_size} "
+            f"Effective batch size: {self.effective_batch_size} "
             f"(= per-GPU batch {self.config.batch_size} x {self.n_gpus} GPU(s) x "
             f"{int(getattr(self.config, 'accumulation_steps', 1))} accumulation step(s))."
         )
@@ -400,12 +397,13 @@ class DiffusionTrainer:
 
     def save_training_record(self, pickup: bool = False):
         """
-        Record what the model is trained on, and the transforms fitted to it, in the model's training record
-        (`paths.model_training_file`), from the primary process only. Sampling reads the record to prompt the model and
-        to return its images in physical units.
+        Record what the model is trained on, its effective batch size, and the transforms fitted to its dataset, in
+        the model's training record (`paths.model_training_file`), from the primary process only. Sampling reads the
+        record to prompt the model and to return its images in physical units.
 
-        The transforms are fitted to the whole dataset, validation images included. A resumed model must be trained on
-        what it was trained on before, so on pickup a record that differs from the one already written stops training.
+        The transforms are fitted to the whole dataset, validation images included. A resumed model must be trained as
+        it was trained before, so on pickup a record that differs from the one already written stops training: on a
+        different dataset, say, or on a number of GPUs that changes the effective batch size.
 
         Parameters
         ----------
@@ -429,6 +427,7 @@ class DiffusionTrainer:
         record = TrainingRecord(
             dataset=paths.dataset_name(self.dataset.path),
             n_images=len(self.dataset),
+            effective_batch_size=self.effective_batch_size,
             pixel_transform=None if pixel_transform is None else pixel_transform.to_dict(),
             context_transforms={_CONTEXT_TRANSFORMS[column][0]: getattr(self.dataset, _CONTEXT_TRANSFORMS[column][1])
                                 for column in context},
@@ -526,7 +525,8 @@ class DiffusionTrainer:
 
     def load_state(self):
         """
-        Load the model, EMA model, optimizer and PowerEMA models (if used) from the output directory.
+        Load the model, EMA model, optimizer and PowerEMA models (if used) from the output directory, and the number
+        of iterations already trained, which training resumes from.
 
         Uses ``self.OM.expected_parameters_file()`` rather than ``self.OM.parameters_file``: the latter is only set
         once ``_setup_files()`` has run, which requires ``write_output=True`` - restricted to the primary rank under
@@ -542,6 +542,8 @@ class DiffusionTrainer:
         self.inner_model.load_state_dict(checkpoint["model"])
         self.ema_model.load_state_dict(checkpoint["ema_model"])
         self.optimizer.load_state_dict(checkpoint["optimizer"])
+        self.iter_start = checkpoint["iteration"]
+        logger.info(f"Starting training at iteration {self.iter_start}.")
 
         # .get(): checkpoints written before the scaler was persisted have no "scaler" key. Falling back to the
         # freshly-constructed scaler reproduces the old resume behaviour rather than failing the pickup.
@@ -657,6 +659,8 @@ class DiffusionTrainer:
         if write_output:
             OM = OM or self.OM
             OM.init_training_loop()
+            if not OM.pickup:
+                OM.save_config(self.config.param_dict)
         else:
             self.logger.warning("No output files will be written.\n")
 
@@ -701,12 +705,13 @@ class DiffusionTrainer:
                 # A plain dict (not the ModelConfig object) so every key round-trips through wandb's config exactly
                 # as written - both the model hyperparameters and job metadata (SLURM job/node, file locations) end
                 # up queryable via the wandb API (e.g. api.run(path).config["slurm_job_id"]).
-                config={**self.config.param_dict, **self._wandb_job_metadata()},
+                config={**self.config.param_dict, "effective_batch_size": self.effective_batch_size,
+                        **self._wandb_job_metadata()},
             )
 
             if write_output and self.OM.ready_to_write and run_id is None:
                 # First time this model has initialised wandb - persist the new run id so a future pickup can
-                # reattach to it. Written eagerly (not gated on log_interval, unlike the config JSON), so it's
+                # reattach to it. Written eagerly (not gated on log_interval), so it's
                 # available even if training crashes shortly after starting.
                 self._wandb_run_id_file().write_text(wandb.run.id, encoding="utf-8")
 
@@ -755,7 +760,8 @@ class DiffusionTrainer:
             ):
                 self.logger.info(f"Saving snapshot at iteration {i+1}...")
                 OM.save_snapshot(
-                    f"iter_{i+1:08d}", self.inner_model, self.ema_model, self.optimizer, scaler=self.scaler
+                    f"iter_{i+1:08d}", self.inner_model, self.ema_model, self.optimizer, scaler=self.scaler,
+                    iteration=i+1,
                 )
 
             # Save power ema models at power ema interval if desired
@@ -1029,8 +1035,8 @@ class DiffusionTrainer:
                 self.power_ema_models if self.power_ema else [],
                 self.power_ema_gammas if self.power_ema else [],
                 scaler=self.scaler,
+                iteration=i+1,
             )
-        OM.save_config(self.config.param_dict, iterations=i+1)
         loss_buffer.clear()
 
 

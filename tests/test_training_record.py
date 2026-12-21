@@ -19,6 +19,7 @@ def record():
     return TrainingRecord(
         dataset="snr5_clean",
         n_images=100,
+        effective_batch_size=256,
         pixel_transform={"name": "asinh", "beta": 3.36e-4, "k": 0.658},
         context_transforms={"peak_flux": PowerTransform.fit(rng.lognormal(-5, 1, 100)),
                             "las": PowerTransform.fit(rng.uniform(6, 120, 100))},
@@ -51,14 +52,16 @@ class TestSaveLoad:
 
     def test_round_trips_a_raw_pixel_unconditional_model(self, workspace):
         """Test that a model with no pixel transform and no context keeps None and an empty mapping."""
-        record = TrainingRecord(dataset="snr5_clean", n_images=10, pixel_transform=None, context_transforms={})
+        record = TrainingRecord(dataset="snr5_clean", n_images=10, effective_batch_size=4, pixel_transform=None,
+                                context_transforms={})
         record.save("mymodel")
 
         assert TrainingRecord.load("mymodel") == record
 
     def test_save_replaces_an_existing_record(self, workspace, record):
         """Test that saving over an existing record replaces it."""
-        TrainingRecord(dataset="other", n_images=1, pixel_transform=None, context_transforms={}).save("mymodel")
+        TrainingRecord(dataset="other", n_images=1, effective_batch_size=1, pixel_transform=None,
+                       context_transforms={}).save("mymodel")
         record.save("mymodel")
 
         assert TrainingRecord.load("mymodel") == record
