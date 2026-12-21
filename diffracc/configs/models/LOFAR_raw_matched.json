@@ -20,6 +20,7 @@
     "iterations": 100000,
     "learning_rate": 2e-05,
     "ema_rate": 0.9999,
+    "pixel_transform": null,
     "sigma_data": 0.0040715,
     "sigma_min": 1.63e-05,
     "sigma_max": 8.0,

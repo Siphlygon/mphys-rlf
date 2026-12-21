@@ -242,8 +242,8 @@ class DiffusionTrainer:
             if not 1 / 5 <= data_std / float(sigma_data) <= 5:
                 self.logger.warning(
                     f"Training data pixel std ({data_std:.3g}) is more than 5x away from config sigma_data "
-                    f"({float(sigma_data):.3g}). EDM preconditioning assumes sigma_data ~ data std - if a flux "
-                    "transform was intended, it has not been applied to this dataset."
+                    f"({float(sigma_data):.3g}). EDM preconditioning assumes sigma_data ~ data std - if a pixel "
+                    "transform was intended, the config's pixel_transform does not name one."
                 )
 
         if hasattr(self.config, "context"):

@@ -2,6 +2,16 @@
 A script to train a diffusion model for generating radio galaxy images. The script sets up the training environment,
 loads the model configuration and dataset, initializes wandb logging, and launches the training loop. It also handles
 distributed training using PyTorch's Distributed Data Parallel (DDP) framework.
+
+What a model is trained on comes from its preset and its dataset. The environment gives only names, and settings that
+don't change the model:
+
+- MODEL_PRESET: the preset, a json file in paths.MODEL_CONFIG_PARENT
+- MODEL_NAME: the model's name, if it isn't to be named after the preset (required to resume)
+- DATASET: the training dataset's name (paths.dataset_dir)
+- RESUME: "true" to resume the model's training from its last checkpoint
+- WANDB_API_PATH: a file holding the wandb API key, if WANDB_API_KEY isn't set
+- DATALOADER_WORKERS, CUDNN_BENCHMARK: see DiffusionTrainer
 """
 import os
 
@@ -9,7 +19,7 @@ import h5py
 import torch
 import torch.distributed as dist
 
-from ..data import datasets
+from ..data import datasets, pixel_transforms
 from ..model.config import ModelConfig
 from ..utils import paths
 from .trainer import DiffusionTrainer
@@ -55,42 +65,31 @@ if __name__ == "__main__":
     else:
         # The model preset: the name of a json file in paths.MODEL_CONFIG_PARENT. MODEL_NAME names the model, if it
         # isn't to be named after the preset.
-        conf = ModelConfig.from_preset(os.environ.get("MODEL_PRESET"))
+        conf = ModelConfig.from_preset(os.environ["MODEL_PRESET"])
         if "MODEL_NAME" in os.environ:
             conf.model_name = os.environ["MODEL_NAME"]
 
     # Load dataset:
-    if "DATASET_PATH" in os.environ:
-        dataset_path = os.environ["DATASET_PATH"]
-    else:
-        dataset_path = paths.DATASET_PATH_H5
+    dataset_name = os.environ["DATASET"]
+    dataset_path = paths.dataset_h5(dataset_name)
 
-    # Optional global pixel transform: path to its JSON file, such as a dataset's (paths.dataset_pixel_transform), as
-    # produced by `python -m diffracc.dataset_prep.fit_pixel_transform`. Required to train the LOFAR_asinh config,
-    # which assumes the data has been brought to sigma_data ~ 0.5; without it the raw Jy data (std ~1e-2) is mismatched
-    # to sigma_data.
-    pixel_transform_path = os.environ.get("FLUX_TRANSFORM_PATH", None)
-    use_transforms = os.environ.get("USE_TRANSFORMS", "").lower() == "true"
-    if use_transforms:
-        if not pixel_transform_path:
-            raise ValueError(
-                "USE_TRANSFORMS=true requires FLUX_TRANSFORM_PATH to point to a pixel transform's JSON file; "
-                "training would otherwise silently run on raw Jy/beam pixels, mismatched to the config's sigma_data."
-            )
-        dataset = datasets.TrainDatasetScaled(dataset_path, pixel_transform=pixel_transform_path)
-    else:
-        if pixel_transform_path:
-            raise ValueError(
-                "FLUX_TRANSFORM_PATH is set but USE_TRANSFORMS is not 'true'. Set USE_TRANSFORMS=true to apply it; "
-                "refusing to silently ignore the transform."
-            )
+    # The config's pixel_transform names the kind of global pixel transform the model trains on ("asinh" or "linear"),
+    # or is null for raw Jy/beam pixels. The transform's parameters are the ones fitted to the dataset, by
+    # `python -m diffracc.dataset_prep.fit_pixel_transform`.
+    if conf.pixel_transform is None:
         dataset = datasets.TrainDatasetNoScale(dataset_path)
+    else:
+        pixel_transform_file = paths.dataset_pixel_transform(dataset_name)
+        pixel_transform = pixel_transforms.load(pixel_transform_file)
+        if pixel_transform.name != conf.pixel_transform:
+            raise ValueError(f"The model trains on {conf.pixel_transform}-scaled pixels, but the transform fitted to "
+                             f"dataset {dataset_name!r} is {pixel_transform.name}: {pixel_transform_file}.")
+        dataset = datasets.TrainDatasetScaled(dataset_path, pixel_transform=pixel_transform)
 
-    # Get LAS values for the dataset context
-    if "USE_LAS_VALUES" in os.environ and os.environ["USE_LAS_VALUES"].lower() == "true":
+    # A model conditioned on LAS takes its sources' catalogue LAS
+    if "las_values_tr" in getattr(conf, "context", []):
         with h5py.File(dataset_path, "r") as f:
-            las_values = f["cat_info"][:]["LAS"]
-            dataset.set_las_values(las_values)
+            dataset.set_las_values(f["cat_info"][:]["LAS"])
 
     # Initialize wandb logging:
     if "WANDB_API_PATH" in os.environ and os.environ["WANDB_API_PATH"]:

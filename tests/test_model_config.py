@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from diffracc.data.pixel_transforms import GlobalAsinhScale, GlobalLinearScale
 from diffracc.model.config import ModelConfig
 from diffracc.utils import paths
 
@@ -141,3 +142,16 @@ class TestConstruct:
         cfg = ModelConfig(b=99)
         obj = cfg.construct(self._Target, a=1, b=2)
         assert obj.b == 99
+
+
+class TestPresets:
+    """Tests of the model presets themselves, the json files in paths.MODEL_CONFIG_PARENT."""
+
+    @pytest.mark.parametrize("preset", list(paths.MODEL_CONFIGS))
+    def test_names_the_kind_of_pixel_transform_it_trains_on(self, preset):
+        """
+        Test that every preset names the kind of pixel transform its model trains on, or null for raw Jy/beam pixels,
+        so training never has to guess which pixels a model expects.
+        """
+        config = ModelConfig.from_preset(preset)
+        assert config.pixel_transform in {None, GlobalAsinhScale.name, GlobalLinearScale.name}
