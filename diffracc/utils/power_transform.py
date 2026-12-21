@@ -57,7 +57,7 @@ class PowerTransform:
         The standard deviation of the Box-Cox-transformed training values.
     """
     lmbda: float
-    mean: floatfrom_dict
+    mean: float
     scale: float
 
     @classmethod

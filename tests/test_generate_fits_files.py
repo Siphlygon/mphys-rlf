@@ -7,20 +7,26 @@ tests/test_image_analyzer.py's docstring for how to run this file under WSL/cond
 sample()'s heavy dependencies (the diffusion Sampler, ImageAnalyzer) are always monkeypatched out with fakes below
 - no real model loading, diffusion sampling, or PyBDSF processing runs in these tests. Only get_path_from_index's
 pure path logic and sample()'s own orchestration logic (distribution selection, skip-if-nothing-to-do, image
-scaling, LAS conditioning, index-collision avoidance) are under test.
+scaling, prompts and headers from the model's training record, index-collision avoidance) are under test.
 """
 from pathlib import PurePath
 
-import h5py
 import numpy as np
 import pytest
 import torch
+from astropy.io import fits
 
 pytest.importorskip("bdsf", reason="bdsf (PyBDSF) is not installable on Windows; run this file under WSL/conda.")
 
 from diffracc.model.training_record import TrainingRecord
 from diffracc.sampling import generate_fits_files as gff
 from diffracc.utils import paths
+from diffracc.utils.power_transform import PowerTransform
+
+# The transforms a model's training record holds for its peak-flux and LAS context values: Box-Cox fits to values like
+# the training set's, in Jy/beam and arcsec
+_PEAK_TRANSFORM = PowerTransform(lmbda=-0.06, mean=-5.9, scale=2.6)
+_LAS_TRANSFORM = PowerTransform(lmbda=0.2, mean=4.5, scale=1.3)
 
 
 class TestGetPathFromIndex:
@@ -73,28 +79,18 @@ class _FakeSampler:
         return np.stack([np.arange(64, dtype=np.float32).reshape(1, 1, 8, 8) + i * 1000 for i in range(batch)])
 
 
-class _FakeModelConfig:
-    """Stand-in for ModelConfig - sample() only reads the trained model's `context` column list off it."""
-
-    def __init__(self, context):
-        self.context = context
-
-
 class _FakeModel:
     """
     Stand-in for the loaded torch model - sample() only loads it, calls .eval(), and hands it to quick_sample.
-    `load_calls` records every load so the once-per-run hoist can be asserted, and `context` sets the context columns
-    the fake model reports having been trained on.
+    `load_calls` records every load so the once-per-run hoist can be asserted.
     """
     load_calls = []
-    context = ["max_values_tr"]
 
     @classmethod
-    def load(cls, model_name, *args, return_config=False, **kwargs):
-        """Stand-in for model_utils.load_model, including its (model, config) return_config form."""
+    def load(cls, model_name, *args, **kwargs):
+        """Stand-in for model_utils.load_model."""
         cls.load_calls.append(model_name)
-        model = cls()
-        return (model, _FakeModelConfig(cls.context)) if return_config else model
+        return cls()
 
     def eval(self):
         """nn.Module.eval() returns self, so mirror that - _load_sampling_model returns the result directly."""
@@ -121,59 +117,63 @@ def _clear_fake_instances():
     _FakeSampler.instances = []
     _FakeImageAnalyzer.instances = []
     _FakeModel.load_calls = []
-    _FakeModel.context = ["max_values_tr"]
     yield
     _FakeSampler.instances = []
     _FakeImageAnalyzer.instances = []
     _FakeModel.load_calls = []
-    _FakeModel.context = ["max_values_tr"]
 
 
 @pytest.fixture
 def patched_sample_deps(monkeypatch, tmp_path, workspace):
     """
     Monkeypatch out the heavy dependencies of sample() with fakes, point every paths.py location at a temporary
-    workspace (see the workspace fixture), give the model a training record of a model trained on raw pixels, and set up
-    a valid maxvals file for the peak-flux transform to be fitted to.
+    workspace (see the workspace fixture), and give the model the training record of a model trained on raw pixels and
+    conditioned on peak flux alone.
     """
     monkeypatch.setattr(gff, "ImageAnalyzer", _FakeImageAnalyzer)
     monkeypatch.setattr(gff.sampler, "Sampler", _FakeSampler)
     monkeypatch.setattr(gff.model_utils, "load_model", _FakeModel.load)
     _raw_pixel_record().save("LOFAR_model")
-    # a valid, strictly-positive maxvals file so the peak-flux transform's Box-Cox fit succeeds
-    np.save(paths.maxvals_file("generated", create=True),
-            np.abs(np.random.default_rng(0).normal(10, 2, 50)) + 1.0)
     return tmp_path
 
 
 def _raw_pixel_record(**overrides) -> TrainingRecord:
-    """The training record of a model trained on raw Jy/beam pixels, with any field overridden."""
+    """
+    The training record of a model trained on raw Jy/beam pixels and conditioned on peak flux alone, with any field
+    overridden.
+    """
     fields = dict(dataset="tiny_dataset", n_images=10, effective_batch_size=4, pixel_transform=None,
-                  context_transforms={})
+                  context_transforms={"max_values_tr": _PEAK_TRANSFORM})
     fields.update(overrides)
     return TrainingRecord(**fields)
+
+
+def _las_record(**overrides) -> TrainingRecord:
+    """The training record of a model trained on raw Jy/beam pixels and conditioned on peak flux and LAS."""
+    return _raw_pixel_record(context_transforms={"max_values_tr": _PEAK_TRANSFORM, "las_values_tr": _LAS_TRANSFORM},
+                             **overrides)
 
 
 def _base_args(**overrides) -> gff.SampleArgs:
     """Return a base set of arguments for sample(), with optional overrides for specific tests."""
     defaults = dict(
         batch_size=4, timesteps=10, use_cpu=True, n_samples=3, generated_subdir="generated",
-        distribution="dataset", lower_bound=0.0, upper_bound=1.0, las_conditioning_enabled=False,
-        preserve_values=True, model_name="LOFAR_model", folder_size=100, train_data_path=None,
+        distribution="dataset", lower_bound=0.0, upper_bound=1.0,
+        preserve_values=True, model_name="LOFAR_model", folder_size=100,
     )
     defaults.update(overrides)
     return gff.SampleArgs(**defaults)
 
 
-@pytest.fixture
-def las_train_h5(tmp_path):
-    """A minimal training h5 with a cat_info['LAS'] column, for fitting the LAS standardisation transform."""
-    path = tmp_path / "train_set.h5"
-    records = np.zeros(50, dtype=[("LAS", "<f4")])
-    records["LAS"] = np.random.default_rng(1).uniform(6, 120, 50).astype(np.float32)
-    with h5py.File(path, "w") as f:
-        f.create_dataset("cat_info", data=records)
-    return path
+def _saved_headers() -> list[dict]:
+    """The FITS headers sample() saved with each image, as (value, comment) pairs by header name."""
+    return [kwargs for _, _, kwargs in _FakeImageAnalyzer.instances[0].save_calls]
+
+
+def _context() -> np.ndarray:
+    """The context sample() prompted the model with in its first batch, one row per image."""
+    _, _, context, _, _ = _FakeSampler.instances[0].quick_sample_calls[0]
+    return context.numpy()
 
 
 class TestSample:
@@ -198,31 +198,6 @@ class TestSample:
         assert len(models) == 3
         assert all(model is models[0] for model in models)
 
-    def test_las_enabled_against_non_las_model_raises(self, patched_sample_deps, las_train_h5):
-        """
-        Test that prompting a 1-context (peak-flux-only) model with LAS conditioning fails up front, rather than
-        reaching the UNet with a context of the wrong width.
-        """
-        _FakeModel.context = ["max_values_tr"]
-        with pytest.raises(ValueError, match="context value"):
-            gff.sample(_base_args(n_samples=1, batch_size=1, las_conditioning_enabled=True,
-                                  train_data_path=str(las_train_h5)))
-
-    def test_las_disabled_against_las_model_raises(self, patched_sample_deps):
-        """
-        Test the converse: a model trained with LAS conditioning cannot be sampled from a config that only prompts with
-        peak flux. This is the config.ini section that omits LAS_CONDITIONING_ENABLED by mistake.
-        """
-        _FakeModel.context = ["max_values_tr", "las_values_tr"]
-        with pytest.raises(ValueError, match="context value"):
-            gff.sample(_base_args(n_samples=1, batch_size=1, las_conditioning_enabled=False))
-
-    def test_model_without_recorded_context_skips_the_check(self, patched_sample_deps):
-        """Test that a model whose config records no context columns still samples, rather than failing the check."""
-        _FakeModel.context = None
-        gff.sample(_base_args(n_samples=1, batch_size=1))
-        assert len(_FakeImageAnalyzer.instances[0].save_calls) == 1
-
     def test_does_not_ask_quick_sample_to_place_the_model(self, patched_sample_deps):
         """
         Test that quick_sample is called with distribute_model=False. sample() has already placed the model, and a
@@ -246,6 +221,40 @@ class TestSample:
         assert len(calls) == 1
         assert calls[0][1] == paths.maxvals_file("generated")
 
+    def test_peak_prompts_are_standardised_with_the_recorded_transform(self, patched_sample_deps):
+        """
+        Test that each peak-flux prompt is drawn in Jy/beam, within the run's bounds, and given to the model through the
+        peak-flux transform in the model's training record: the one it was trained with.
+        """
+        gff.sample(_base_args(n_samples=8, batch_size=8, distribution="loguniform", lower_bound=1e-4, upper_bound=1e-1))
+
+        peak_jy = np.array([headers["PEAKJY"][0] for headers in _saved_headers()])
+        assert ((peak_jy >= 1e-4) & (peak_jy <= 1e-1)).all()
+        np.testing.assert_allclose(_context()[:, 0], _PEAK_TRANSFORM.transform(peak_jy))
+
+    def test_headers_record_the_peak_prompt_both_as_the_model_takes_it_and_in_jy(self, patched_sample_deps):
+        """
+        Test that FXSCLD is the peak-flux prompt exactly as the model was given it, and PEAKJY the same prompt in
+        Jy/beam through the recorded transform's inverse, here for the 'dataset' distribution, which draws standardised
+        values.
+        """
+        gff.sample(_base_args(n_samples=1, batch_size=1, distribution="dataset"))
+
+        headers = _saved_headers()[0]
+        assert headers["FXSCLD"][0] == _context()[0, 0] == 0.5
+        assert headers["PEAKJY"][0] == pytest.approx(float(_PEAK_TRANSFORM.inverse_transform(0.5)))
+
+    def test_headers_carry_their_comments(self, patched_sample_deps):
+        """Test that every FITS header is saved with its comment, as a plain float value and the comment string."""
+        _las_record().save("LOFAR_model")
+        gff.sample(_base_args(n_samples=1, batch_size=1))
+
+        headers = _saved_headers()[0]
+        assert set(headers) == {"FXSCLD", "PEAKJY", "LASIZE"}
+        for key, (value, comment) in headers.items():
+            assert type(value) is float
+            assert comment == gff._HEADER_COMMENTS[key]
+
     def test_generates_and_saves_expected_number_of_samples(self, patched_sample_deps):
         """Test that sample() generates and saves the expected number of samples, respecting batch_size."""
         gff.sample(_base_args(n_samples=3, batch_size=4))
@@ -266,37 +275,43 @@ class TestSample:
         assert arr.min() == pytest.approx(0.0)
         assert arr.max() == pytest.approx(1.0)
 
-    def test_las_conditioning_adds_lasize_kwarg(self, patched_sample_deps, las_train_h5):
-        """Test that sample() adds the LASIZE keyword argument when las_conditioning_enabled is True."""
-        _FakeModel.context = ["max_values_tr", "las_values_tr"]
-        gff.sample(_base_args(n_samples=1, batch_size=1, las_conditioning_enabled=True,
-                              train_data_path=str(las_train_h5)))
-        image, postfix, kwargs = _FakeImageAnalyzer.instances[0].save_calls[0]
-        assert "LASIZE" in kwargs
-        assert "FXSCLD" in kwargs
-
-    def test_las_header_is_physical_but_context_is_standardised(self, patched_sample_deps, las_train_h5):
+    def test_model_conditioned_on_las_is_prompted_with_it(self, patched_sample_deps):
         """
-        Test that the LASIZE header stays in physical arcsec while the model context gets the standardised
-        (power-transformed, ~N(0,1)) LAS value - the space the model was trained on.
+        Test that a model whose training record has a LAS transform is prompted with a LAS: drawn in arcsec within the
+        LAS bounds, recorded as such in LASIZE, and given to the model through the recorded LAS transform.
         """
-        _FakeModel.context = ["max_values_tr", "las_values_tr"]
-        gff.sample(_base_args(n_samples=8, batch_size=8, las_conditioning_enabled=True,
-                              train_data_path=str(las_train_h5)))
+        _las_record().save("LOFAR_model")
+        gff.sample(_base_args(n_samples=8, batch_size=8))
 
-        header_las = np.array([kwargs["LASIZE"] for _, _, kwargs in _FakeImageAnalyzer.instances[0].save_calls])
-        assert ((header_las >= 6) & (header_las <= 120)).all()
+        las_arcsec = np.array([headers["LASIZE"][0] for headers in _saved_headers()])
+        assert ((las_arcsec >= 6) & (las_arcsec <= 120)).all()
+        assert _context().shape == (8, 2)
+        np.testing.assert_allclose(_context()[:, 1], _LAS_TRANSFORM.transform(las_arcsec))
 
-        _, _, context, _, _ = _FakeSampler.instances[0].quick_sample_calls[0]
-        context_las = context.numpy()[:, 1]
-        # standardised values live on a ~N(0,1) scale, nothing like raw arcsec
-        assert np.abs(context_las).max() < 6
-        assert not np.allclose(context_las, header_las)
+    def test_context_follows_the_order_of_the_training_record(self, patched_sample_deps):
+        """Test that the context's columns follow the order of the model's context, as its training record lists it."""
+        _raw_pixel_record(context_transforms={"las_values_tr": _LAS_TRANSFORM,
+                                              "max_values_tr": _PEAK_TRANSFORM}).save("LOFAR_model")
+        gff.sample(_base_args(n_samples=4, batch_size=4))
 
-    def test_las_conditioning_without_train_data_path_raises(self, patched_sample_deps):
-        """Test that sample() refuses LAS conditioning when no train_data_path is given to fit the LAS transform."""
-        with pytest.raises(AssertionError, match="train_data_path"):
-            gff.sample(_base_args(n_samples=1, batch_size=1, las_conditioning_enabled=True, train_data_path=None))
+        headers = _saved_headers()
+        las_arcsec = np.array([image_headers["LASIZE"][0] for image_headers in headers])
+        np.testing.assert_allclose(_context()[:, 0], _LAS_TRANSFORM.transform(las_arcsec))
+        np.testing.assert_array_equal(_context()[:, 1], [image_headers["FXSCLD"][0] for image_headers in headers])
+
+    @pytest.mark.parametrize("context_transforms", [
+        {"las_values_tr": _LAS_TRANSFORM},
+        {"max_values_tr": _PEAK_TRANSFORM, "redshift_tr": _LAS_TRANSFORM},
+    ], ids=["no_peak_flux", "unknown_value"])
+    def test_model_with_context_sampling_cannot_prompt_is_refused(self, patched_sample_deps, context_transforms):
+        """
+        Test that a model not conditioned on peak flux, or conditioned on a value sampling has no prompt for, is refused
+        before it is loaded.
+        """
+        _raw_pixel_record(context_transforms=context_transforms).save("LOFAR_model")
+        with pytest.raises(ValueError, match="sampling prompts"):
+            gff.sample(_base_args(n_samples=1, batch_size=1))
+        assert _FakeModel.load_calls == []
 
     def test_pixel_transform_from_training_record_reaches_sampler(self, patched_sample_deps):
         """
@@ -324,11 +339,11 @@ class TestSample:
         with pytest.raises(FileNotFoundError, match="no training record"):
             gff.sample(_base_args(n_samples=1, batch_size=1))
 
-    def test_no_las_conditioning_omits_lasize_kwarg(self, patched_sample_deps):
-        """Test that sample() omits the LASIZE keyword argument when las_conditioning_enabled is False."""
-        gff.sample(_base_args(n_samples=1, batch_size=1, las_conditioning_enabled=False))
-        image, postfix, kwargs = _FakeImageAnalyzer.instances[0].save_calls[0]
-        assert "LASIZE" not in kwargs
+    def test_model_not_conditioned_on_las_is_prompted_with_peak_flux_alone(self, patched_sample_deps):
+        """Test that a model whose training record has no LAS transform gets no LAS prompt, and no LASIZE header."""
+        gff.sample(_base_args(n_samples=1, batch_size=1))
+        assert _context().shape == (1, 1)
+        assert "LASIZE" not in _saved_headers()[0]
 
     def test_skips_index_collision_with_existing_file(self, patched_sample_deps, tmp_path):
         """
@@ -345,3 +360,17 @@ class TestSample:
 
         _, postfix, _ = _FakeImageAnalyzer.instances[0].save_calls[0]
         assert postfix == PurePath("0-99", "image1.fits")
+
+
+class TestHeaderComments:
+    """Tests that the comments sampling gives its FITS headers survive being written."""
+
+    @pytest.mark.parametrize("key", list(gff._HEADER_COMMENTS))
+    def test_comment_fits_in_a_header_card(self, key):
+        """
+        Test that each header's comment fits in an 80-character FITS card beside a full-precision float, which leaves 47
+        characters. astropy cuts a longer comment short with only a warning.
+        """
+        comment = gff._HEADER_COMMENTS[key]
+        card = fits.Card(key, -1.2345678901234567, comment)
+        assert fits.Card.fromstring(card.image).comment == comment

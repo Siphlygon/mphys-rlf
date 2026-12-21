@@ -11,7 +11,6 @@ import math
 from collections.abc import Callable
 from pathlib import Path, PurePath
 
-import h5py
 import numpy as np
 import scipy.stats
 import torch
@@ -31,15 +30,28 @@ _FPEAK_DISTRIBUTIONS = {
     'loguniform': scipy.stats.loguniform,
 }
 
-# bounds (arcsec) for the largest-angular-size context value, when las_conditioning_enabled is set
+# bounds (arcsec) for the largest-angular-size prompts, for a model conditioned on LAS
 _LAS_LOWER_BOUND = 6
 _LAS_UPPER_BOUND = 120
+
+# The values a model can be conditioned on that sampling prompts, by their names in the model's context: the peak flux,
+# always, and the largest angular size, if the model takes it
+_PEAK_CONTEXT = "max_values_tr"
+_LAS_CONTEXT = "las_values_tr"
+
+# The FITS headers each generated image records its prompts in, with their comments
+_HEADER_COMMENTS = {
+    "FXSCLD": "Max pixel prompt, Box-Cox transformed",
+    "PEAKJY": "Peak-flux prompt from sampling (Jy/beam)",
+    "LASIZE": "Largest-angular-size prompt (arcsec)",
+}
 
 
 @dataclasses.dataclass(frozen=True)
 class SampleArgs:
     """
     Typed, validated arguments for `sample`, loaded from a section of the program config (`paths.PROGRAM_CONFIG`).
+    What the model was trained with, and so what it is prompted with, comes from its training record instead.
     """
     generated_subdir: str
     batch_size: int
@@ -52,15 +64,10 @@ class SampleArgs:
     upper_bound: float
     lower_bound: float
     distribution: str
-    las_conditioning_enabled: bool
-    # Path to the training h5, used to fit the LAS standardisation transform the model was trained with. Required when
-    # las_conditioning_enabled is set.
-    train_data_path: str | None = None
 
     _INT_FIELDS = ('batch_size', 'n_samples', 'folder_size', 'timesteps')
     _FLOAT_FIELDS = ('upper_bound', 'lower_bound')
-    _BOOL_FIELDS = ('use_cpu', 'preserve_values', 'las_conditioning_enabled')
-    _OPTIONAL_STR_FIELDS = ('train_data_path',)
+    _BOOL_FIELDS = ('use_cpu', 'preserve_values')
     _VALID_DISTRIBUTIONS = ('dataset', 'uniform', 'loguniform')
 
     def __post_init__(self) -> None:
@@ -107,9 +114,6 @@ class SampleArgs:
             raw[field] = float(raw[field])
         for field in cls._BOOL_FIELDS:
             raw[field] = raw[field] == 'True'
-        for field in cls._OPTIONAL_STR_FIELDS:
-            if raw.get(field) == 'None':
-                raw[field] = None
 
         return cls(**raw)  # __post_init__ validates 'distribution'
 
@@ -190,7 +194,8 @@ def _get_fpeak_dist(args: SampleArgs,
     model_sampler : sampler.Sampler
         The model sampler to use for 'dataset' distribution
     pt : PowerTransform
-        The peak-flux transform the model was trained with, mapping raw values to the transformed space
+        The peak-flux transform the model was trained with, from its training record, mapping raw values to the
+        transformed space
     
     Returns
     -------
@@ -213,90 +218,33 @@ def _get_fpeak_dist(args: SampleArgs,
     return fpeak_model_dist
 
 
-def _get_las_transformer(train_data_path: str) -> PowerTransform:
+def _context_names(record: TrainingRecord, model_name: str) -> list[str]:
     """
-    Fit the LAS standardisation transform the model was trained with, so physical LAS prompts (arcsec) can be mapped
-    into the standardised (~N(0,1)) space the model expects as context.
-
-    Mirrors ``TrainDatasetNoScale.transform_las_vals``: the same transform, fitted to the same values (the training
-    set's ``cat_info['LAS']`` column, as float32), so it is identical to the training-time one.
+    The values a model is conditioned on, in the order it takes them, from its training record. Sampling prompts a
+    peak flux, always, and a largest angular size, if the model takes one.
 
     Parameters
     ----------
-    train_data_path : str
-        Path to the training h5 file containing ``cat_info['LAS']``
-
-    Returns
-    -------
-    PowerTransform
-        The fitted transform; use ``.transform`` to map physical LAS values into the model's context space
-    """
-    # Logged either side of the open: on NFS without HDF5_USE_FILE_LOCKING=FALSE this call blocks on the file lock
-    # indefinitely, and without these lines the run just stops silently after the peak-flux transform is fitted.
-    logger = get_logger(__name__)
-    logger.info(f'Fitting LAS standardisation transform from {train_data_path} ...')
-    with h5py.File(train_data_path, "r") as f:
-        # float32, as training holds them (set_las_values)
-        las_values = np.ascontiguousarray(f["cat_info"][:]["LAS"], dtype=np.float32)
-    pt = PowerTransform.fit(las_values)
-    logger.info(f'Fitted LAS standardisation transform on {las_values.size} values ({pt})')
-    return pt
-
-
-def _get_model_pixel_transform(model_name: str) -> dict | None:
-    """
-    The global pixel transform applied to a trained model's training images, from its training record. The Sampler
-    inverts it to return generated images in physical Jy/beam.
-
-    Parameters
-    ----------
+    record : TrainingRecord
+        The model's training record
     model_name : str
-        The model name
+        The model's name, for the error message
 
     Returns
     -------
-    dict | None
-        The pixel transform parameter dict, or None for a model trained on raw Jy/beam pixels
-    """
-    return TrainingRecord.load(model_name).pixel_transform
-
-
-def _check_context_matches_model(model_config, args: SampleArgs) -> None:
-    """
-    Check that the number of context values this run will prompt with matches the number the model was trained on.
-
-    The saved config records the context columns the model was trained with, e.g. ``["max_values_tr"]`` for a peak-flux
-    only model and ``["max_values_tr", "las_values_tr"]`` when LAS conditioning was used. ``sample()`` builds a context
-    of width 1 or 2 from ``las_conditioning_enabled``, so a config.ini section whose ``LAS_CONDITIONING_ENABLED``
-    disagrees with the model prompts it with the wrong number of conditioning values. Failing here turns that into an
-    immediate, actionable error rather than a shape mismatch deep inside the UNet.
-
-    Parameters
-    ----------
-    model_config : ModelConfig
-        The trained model's saved config
-    args : SampleArgs
-        The arguments controlling sampling
+    list[str]
+        The names of the values the model is conditioned on, in its context's order
 
     Raises
     ------
     ValueError
-        If the model's context width and args.las_conditioning_enabled disagree
+        If the model isn't conditioned on peak flux, or is conditioned on a value sampling doesn't prompt
     """
-    logger = get_logger(__name__)
-    context = getattr(model_config, "context", None)
-    if not context:
-        logger.warning(f"Model {args.model_name!r} records no context columns; skipping the context-width check.")
-        return
-
-    expected = 2 if args.las_conditioning_enabled else 1
-    if len(context) != expected:
-        raise ValueError(
-            f"Model {args.model_name!r} was trained with {len(context)} context value(s) {list(context)}, but this "
-            f"config prompts with {expected} (las_conditioning_enabled={args.las_conditioning_enabled}). Set "
-            f"LAS_CONDITIONING_ENABLED={'True' if len(context) == 2 else 'False'} in this config.ini section "
-            f"(and TRAIN_DATA_PATH too, if enabling it)."
-        )
+    names = list(record.context_transforms)
+    if _PEAK_CONTEXT not in names or set(names) - {_PEAK_CONTEXT, _LAS_CONTEXT}:
+        raise ValueError(f"Model {model_name!r} is conditioned on {names}, but sampling prompts {_PEAK_CONTEXT!r}, "
+                         f"and {_LAS_CONTEXT!r} if the model takes it.")
+    return names
 
 
 def _load_sampling_model(args: SampleArgs, model_sampler: sampler.Sampler) -> torch.nn.Module:
@@ -321,8 +269,7 @@ def _load_sampling_model(args: SampleArgs, model_sampler: sampler.Sampler) -> to
     torch.nn.Module
         The loaded model, placed and in eval mode, ready to be passed to ``quick_sample(model=...)``
     """
-    model, model_config = model_utils.load_model(args.model_name, return_config=True)
-    _check_context_matches_model(model_config, args)
+    model = model_utils.load_model(args.model_name)
     if not args.use_cpu:
         model, _ = device_utils.distribute_model(model, model_sampler.settings["n_devices"])
     model = model.eval()
@@ -360,7 +307,7 @@ def _normalise_image(image: np.ndarray) -> np.ndarray:
 def _save_generated_image(image_analyzer: ImageAnalyzer,
                           sample_index: int,
                           image: np.ndarray,
-                          header_row: np.ndarray,
+                          headers: dict[str, tuple[float, str]],
                           args: SampleArgs) -> None:
     """
     Normalise (if requested) and save a single generated image to the FITS path for exactly `sample_index`, skipping the
@@ -374,18 +321,13 @@ def _save_generated_image(image_analyzer: ImageAnalyzer,
         The index to save the image at
     image : np.ndarray
         The image to save
-    header_row : np.ndarray
-        The prompt values for the image, used to set FITS headers: FXSCLD is the peak flux in the transformed
-        (power-transform) space, LASIZE the physical LAS in arcsec
+    headers : dict[str, tuple[float, str]]
+        The image's FITS headers, each a value and its comment: its prompts (see _HEADER_COMMENTS)
     args : SampleArgs
         The arguments controlling sampling, used to determine the subdirectory and bin size for saving
     """
     if not args.preserve_values:
         image = _normalise_image(image)
-
-    extra_headers = {'FXSCLD': header_row[0]}
-    if args.las_conditioning_enabled:
-        extra_headers['LASIZE'] = header_row[1]
 
     # Write to exactly this index. Each worker owns a disjoint set of indices (index % total_workers == task_id), so
     # this slot belongs to this worker alone, even where two workers' indices fall in the same bin folder. 
@@ -395,7 +337,7 @@ def _save_generated_image(image_analyzer: ImageAnalyzer,
     # skips a slot a re-run of this same worker already refilled.
     if full_image_path.exists():
         return
-    image_analyzer.save_image_to_fits(image, postfix, **extra_headers)
+    image_analyzer.save_image_to_fits(image, postfix, **headers)
 
 
 def sample(args: SampleArgs):
@@ -410,9 +352,13 @@ def sample(args: SampleArgs):
     """
     logger = get_logger(__name__, LoggingLevels.DEBUG.value)
 
-    #The pixel transform recorded at training time (if any) is inverted by the Sampler, so images land in Jy/beam
-    model_sampler = sampler.Sampler(n_samples=args.batch_size, timesteps=args.timesteps,
-                                    pixel_transform=_get_model_pixel_transform(args.model_name))
+    # What the model was trained with: the pixel transform the Sampler inverts so images are in Jy/beam, and the
+    # transform fitted to each value it is conditioned on, which maps a physical prompt to the value the model takes
+    record = TrainingRecord.load(args.model_name)
+    context_names = _context_names(record, args.model_name)
+    model_sampler = sampler.Sampler(n_samples=args.batch_size,
+                                    timesteps=args.timesteps,
+                                    pixel_transform=record.pixel_transform)
 
     # Split the work by INTERLEAVING indices rather than handing each worker a contiguous block. Worker w of W owns
     # every index i with i % W == w, then skips the ones already on disk. Any contiguous run of missing indices (e.g. a
@@ -428,17 +374,9 @@ def sample(args: SampleArgs):
         logger.info(f'Worker {worker_num}/{n_workers} has nothing to do')
         return
 
-    # Get the power transform for the peak fluxes, fitted to the training set's peak fluxes, and the appropriate
-    # distribution function
-    pt = PowerTransform.fit(np.load(paths.maxvals_file(args.generated_subdir)))
-    fpeak_model_dist = _get_fpeak_dist(args, model_sampler, pt)
-
-    # LAS prompts must be standardised with the same power transform used at training time - the model was trained on
-    # las_values_tr ~ N(0,1), so feeding raw arcsec (~6-120) would be far outside the trained context distribution
-    if args.las_conditioning_enabled:
-        assert args.train_data_path is not None, \
-            "las_conditioning_enabled requires train_data_path, to fit the LAS standardisation transform"
-        las_transformer = _get_las_transformer(args.train_data_path)
+    # The distribution of peak-flux prompts, standardised as the model takes them
+    peak_transform = record.context_transforms[_PEAK_CONTEXT]
+    fpeak_model_dist = _get_fpeak_dist(args, model_sampler, peak_transform)
 
     # Loaded once, after the nothing-to-do early return above, and reused for every batch below
     model = _load_sampling_model(args, model_sampler)
@@ -448,17 +386,17 @@ def sample(args: SampleArgs):
     image_analyzer = ImageAnalyzer(args.generated_subdir)
     while generated < n_samples_to_generate:
         batch_size = min(args.batch_size, n_samples_to_generate - generated)
-        context = fpeak_model_dist(batch_size)[:, np.newaxis]
-        # header_context keeps the values stored in the FITS headers: FXSCLD stays in the transformed peak-flux
-        # space (downstream code inverts it), LASIZE stays in physical arcsec
-        header_context = context
-        # if las conditioning is enabled, add it to context (standardised for the model, physical for the header)
-        if args.las_conditioning_enabled:
+        # Each prompt, standardised as the model takes it, and the values the FITS headers record: the peak flux both
+        # as the model takes it and in Jy/beam, and the LAS in arcsec
+        peak_standardised = fpeak_model_dist(batch_size)
+        standardised = {_PEAK_CONTEXT: peak_standardised}
+        headers = {"FXSCLD": peak_standardised, "PEAKJY": peak_transform.inverse_transform(peak_standardised)}
+        if _LAS_CONTEXT in context_names:
             las_physical = scipy.stats.uniform.rvs(
                 _LAS_LOWER_BOUND, _LAS_UPPER_BOUND - _LAS_LOWER_BOUND, size=batch_size)
-            las_standardised = las_transformer.transform(las_physical.reshape(-1, 1))
-            context = np.concatenate((context, las_standardised), axis=1)
-            header_context = np.concatenate((header_context, las_physical[:, np.newaxis]), axis=1)
+            standardised[_LAS_CONTEXT] = record.context_transforms[_LAS_CONTEXT].transform(las_physical)
+            headers["LASIZE"] = las_physical
+        context = np.stack([standardised[name] for name in context_names], axis=1)
 
         # distribute_model=False because the model is already loaded and placed - it also stops quick_sample
         # moving the model back to the CPU after each batch
@@ -471,7 +409,8 @@ def sample(args: SampleArgs):
         # Each generated image goes to its assigned index from the to-do list. generated is the base offset into todo
         # for this batch, so todo[generated + i] is index i's target slot.
         for i in range(samples.shape[0]):
-            _save_generated_image(image_analyzer, todo[generated + i], samples[i, -1, 0, :, :], header_context[i], args)
+            image_headers = {key: (float(values[i]), _HEADER_COMMENTS[key]) for key, values in headers.items()}
+            _save_generated_image(image_analyzer, todo[generated + i], samples[i, -1, 0, :, :], image_headers, args)
         generated += batch_size
         logger.info(f'Worker {worker_num}/{n_workers} generated {generated}/{n_samples_to_generate}')
 
