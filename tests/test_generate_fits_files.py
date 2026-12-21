@@ -1,22 +1,15 @@
 """
 Unit tests for diffracc/sampling/generate_fits_files.py.
 
-Imports ImageAnalyzer (which needs the real `bdsf` package - not installable on Windows). See
-tests/test_image_analyzer.py's docstring for how to run this file under WSL/conda.
-
-sample()'s heavy dependencies (the diffusion Sampler, ImageAnalyzer) are always monkeypatched out with fakes below
-- no real model loading, diffusion sampling, or PyBDSF processing runs in these tests. Only get_path_from_index's
-pure path logic and sample()'s own orchestration logic (distribution selection, skip-if-nothing-to-do, image
-scaling, prompts and headers from the model's training record, index-collision avoidance) are under test.
+sample()'s heavy dependencies (the diffusion Sampler and the model load) are always monkeypatched out with fakes below
+- no real model loading or diffusion sampling runs in these tests. The images are written for real, into a temporary
+workspace, and read back. Only get_path_from_index's pure path logic and sample()'s own orchestration logic
+(distribution selection, skip-if-nothing-to-do, image scaling, prompts and headers from the model's training record, the
+FITS files written, index-collision avoidance) are under test.
 """
-from pathlib import PurePath
-
 import numpy as np
 import pytest
-import torch
 from astropy.io import fits
-
-pytest.importorskip("bdsf", reason="bdsf (PyBDSF) is not installable on Windows; run this file under WSL/conda.")
 
 from diffracc.model.training_record import TrainingRecord
 from diffracc.sampling import generate_fits_files as gff
@@ -34,19 +27,19 @@ class TestGetPathFromIndex:
 
     def test_bin_naming_matches_index_range(self):
         """Test that the bin naming in the path matches the expected range of indices for a given bin size."""
-        full_path, postfix = gff.get_path_from_index(5, "mysubdir", bin_size=10)
-        assert postfix == PurePath("0-9", "image5.fits")
-        assert full_path == paths.images_dir("mysubdir") / "0-9" / "image5.fits"
+        expected = paths.images_dir("mysubdir") / "0-9" / "image5.fits"
+        assert gff.get_path_from_index(5, "mysubdir", bin_size=10) == expected
 
     def test_bin_boundaries(self):
         """Test that the bin boundaries are calculated correctly for various indices and bin sizes."""
-        assert gff.get_path_from_index(0, "s", bin_size=10)[1] == PurePath("0-9", "image0.fits")
-        assert gff.get_path_from_index(9, "s", bin_size=10)[1] == PurePath("0-9", "image9.fits")
-        assert gff.get_path_from_index(10, "s", bin_size=10)[1] == PurePath("10-19", "image10.fits")
+        images = paths.images_dir("s")
+        assert gff.get_path_from_index(0, "s", bin_size=10) == images / "0-9" / "image0.fits"
+        assert gff.get_path_from_index(9, "s", bin_size=10) == images / "0-9" / "image9.fits"
+        assert gff.get_path_from_index(10, "s", bin_size=10) == images / "10-19" / "image10.fits"
 
     def test_respects_custom_bin_size(self):
         """Test that the function respects a custom bin size."""
-        assert gff.get_path_from_index(4, "s", bin_size=2)[1] == PurePath("4-5", "image4.fits")
+        assert gff.get_path_from_index(4, "s", bin_size=2) == paths.images_dir("s") / "4-5" / "image4.fits"
 
 
 class _FakeSampler:
@@ -97,29 +90,13 @@ class _FakeModel:
         return self
 
 
-class _FakeImageAnalyzer:
-    """Stand-in for ImageAnalyzer - avoids real PyBDSF/FITS I/O, just records save_image_to_fits calls."""
-    instances = []
-
-    def __init__(self, subdir):
-        self.subdir = subdir
-        self.save_calls = []
-        _FakeImageAnalyzer.instances.append(self)
-
-    def save_image_to_fits(self, image, postfix, **kwargs):
-        """Record the call to save_image_to_fits, including the image, postfix, and any keyword arguments."""
-        self.save_calls.append((image.clone() if isinstance(image, torch.Tensor) else np.array(image), postfix, kwargs))
-
-
 @pytest.fixture(autouse=True)
 def _clear_fake_instances():
-    """Clear the instances of _FakeSampler and _FakeImageAnalyzer before and after each test to ensure isolation."""
+    """Clear the recorded _FakeSampler instances and _FakeModel loads before and after each test to ensure isolation."""
     _FakeSampler.instances = []
-    _FakeImageAnalyzer.instances = []
     _FakeModel.load_calls = []
     yield
     _FakeSampler.instances = []
-    _FakeImageAnalyzer.instances = []
     _FakeModel.load_calls = []
 
 
@@ -130,7 +107,6 @@ def patched_sample_deps(monkeypatch, tmp_path, workspace):
     workspace (see the workspace fixture), and give the model the training record of a model trained on raw pixels and
     conditioned on peak flux alone.
     """
-    monkeypatch.setattr(gff, "ImageAnalyzer", _FakeImageAnalyzer)
     monkeypatch.setattr(gff.sampler, "Sampler", _FakeSampler)
     monkeypatch.setattr(gff.model_utils, "load_model", _FakeModel.load)
     _raw_pixel_record().save("LOFAR_model")
@@ -165,9 +141,15 @@ def _base_args(**overrides) -> gff.SampleArgs:
     return gff.SampleArgs(**defaults)
 
 
-def _saved_headers() -> list[dict]:
-    """The FITS headers sample() saved with each image, as (value, comment) pairs by header name."""
-    return [kwargs for _, _, kwargs in _FakeImageAnalyzer.instances[0].save_calls]
+def _written_images() -> list[tuple[np.ndarray, fits.Header]]:
+    """The images sample() wrote for the run 'generated', each with its FITS header, in index order."""
+    files = sorted(paths.images_dir("generated").rglob("image*.fits"), key=lambda path: int(path.stem[len("image"):]))
+    return [fits.getdata(path, header=True) for path in files]
+
+
+def _saved_headers() -> list[fits.Header]:
+    """The FITS headers of the images sample() wrote for the run 'generated', in index order."""
+    return [header for _, header in _written_images()]
 
 
 def _context() -> np.ndarray:
@@ -228,7 +210,7 @@ class TestSample:
         """
         gff.sample(_base_args(n_samples=8, batch_size=8, distribution="loguniform", lower_bound=1e-4, upper_bound=1e-1))
 
-        peak_jy = np.array([headers["PEAKJY"][0] for headers in _saved_headers()])
+        peak_jy = np.array([header["PEAKJY"] for header in _saved_headers()])
         assert ((peak_jy >= 1e-4) & (peak_jy <= 1e-1)).all()
         np.testing.assert_allclose(_context()[:, 0], _PEAK_TRANSFORM.transform(peak_jy))
 
@@ -240,40 +222,56 @@ class TestSample:
         """
         gff.sample(_base_args(n_samples=1, batch_size=1, distribution="dataset"))
 
-        headers = _saved_headers()[0]
-        assert headers["FXSCLD"][0] == _context()[0, 0] == 0.5
-        assert headers["PEAKJY"][0] == pytest.approx(float(_PEAK_TRANSFORM.inverse_transform(0.5)))
+        header = _saved_headers()[0]
+        assert header["FXSCLD"] == _context()[0, 0] == 0.5
+        assert header["PEAKJY"] == pytest.approx(float(_PEAK_TRANSFORM.inverse_transform(0.5)))
 
-    def test_headers_carry_their_comments(self, patched_sample_deps):
-        """Test that every FITS header is saved with its comment, as a plain float value and the comment string."""
+    def test_headers_carry_their_comments_in_full(self, patched_sample_deps):
+        """
+        Test that every prompt header is written with its comment, in full. A FITS card leaves 47 characters for the
+        comment beside a number, and astropy cuts a longer one short with only a warning.
+        """
         _las_record().save("LOFAR_model")
         gff.sample(_base_args(n_samples=1, batch_size=1))
 
-        headers = _saved_headers()[0]
-        assert set(headers) == {"FXSCLD", "PEAKJY", "LASIZE"}
-        for key, (value, comment) in headers.items():
-            assert type(value) is float
-            assert comment == gff._HEADER_COMMENTS[key]
+        header = _saved_headers()[0]
+        for key, comment in gff._HEADER_COMMENTS.items():
+            assert header.comments[key] == comment
+
+    def test_images_are_written_on_the_lofar_pixel_grid(self, patched_sample_deps):
+        """
+        Test that each image is written on the sky grid the PyBDSF stage reads: sine-projected RA and Dec axes, with
+        LOFAR's 1.5 arcsec pixels.
+        """
+        gff.sample(_base_args(n_samples=1, batch_size=1))
+
+        header = _saved_headers()[0]
+        assert (header["CTYPE1"], header["CTYPE2"]) == ("RA---SIN", "DEC--SIN")
+        assert (header["CUNIT1"], header["CUNIT2"]) == ("deg", "deg")
+        assert header["CDELT1"] * 3600 == pytest.approx(1.5, rel=1e-4)
+        assert header["CDELT2"] * 3600 == pytest.approx(1.5, rel=1e-4)
 
     def test_generates_and_saves_expected_number_of_samples(self, patched_sample_deps):
-        """Test that sample() generates and saves the expected number of samples, respecting batch_size."""
+        """
+        Test that sample() generates and saves the expected number of samples, respecting batch_size, each at its own
+        index.
+        """
         gff.sample(_base_args(n_samples=3, batch_size=4))
-        analyzer = _FakeImageAnalyzer.instances[0]
-        assert len(analyzer.save_calls) == 3
+        assert len(_written_images()) == 3
+        assert all(gff.get_path_from_index(index, "generated", 100).exists() for index in range(3))
 
     def test_preserve_values_true_leaves_image_unscaled(self, patched_sample_deps):
         """Test that sample() leaves the image values unscaled when preserve_values is True."""
         gff.sample(_base_args(n_samples=1, batch_size=1, preserve_values=True))
-        image, postfix, kwargs = _FakeImageAnalyzer.instances[0].save_calls[0]
-        np.testing.assert_allclose(np.asarray(image), np.arange(64).reshape(8, 8))
+        image, _ = _written_images()[0]
+        np.testing.assert_allclose(image, np.arange(64).reshape(8, 8))
 
     def test_preserve_values_false_scales_image_to_zero_one(self, patched_sample_deps):
         """Test that sample() scales the image values to the range [0, 1] when preserve_values is False."""
         gff.sample(_base_args(n_samples=1, batch_size=1, preserve_values=False))
-        image, postfix, kwargs = _FakeImageAnalyzer.instances[0].save_calls[0]
-        arr = np.asarray(image)
-        assert arr.min() == pytest.approx(0.0)
-        assert arr.max() == pytest.approx(1.0)
+        image, _ = _written_images()[0]
+        assert image.min() == pytest.approx(0.0)
+        assert image.max() == pytest.approx(1.0)
 
     def test_model_conditioned_on_las_is_prompted_with_it(self, patched_sample_deps):
         """
@@ -283,7 +281,7 @@ class TestSample:
         _las_record().save("LOFAR_model")
         gff.sample(_base_args(n_samples=8, batch_size=8))
 
-        las_arcsec = np.array([headers["LASIZE"][0] for headers in _saved_headers()])
+        las_arcsec = np.array([header["LASIZE"] for header in _saved_headers()])
         assert ((las_arcsec >= 6) & (las_arcsec <= 120)).all()
         assert _context().shape == (8, 2)
         np.testing.assert_allclose(_context()[:, 1], _LAS_TRANSFORM.transform(las_arcsec))
@@ -295,9 +293,9 @@ class TestSample:
         gff.sample(_base_args(n_samples=4, batch_size=4))
 
         headers = _saved_headers()
-        las_arcsec = np.array([image_headers["LASIZE"][0] for image_headers in headers])
+        las_arcsec = np.array([header["LASIZE"] for header in headers])
         np.testing.assert_allclose(_context()[:, 0], _LAS_TRANSFORM.transform(las_arcsec))
-        np.testing.assert_array_equal(_context()[:, 1], [image_headers["FXSCLD"][0] for image_headers in headers])
+        np.testing.assert_allclose(_context()[:, 1], [header["FXSCLD"] for header in headers])
 
     @pytest.mark.parametrize("context_transforms", [
         {"las_values_tr": _LAS_TRANSFORM},
@@ -345,32 +343,36 @@ class TestSample:
         assert _context().shape == (1, 1)
         assert "LASIZE" not in _saved_headers()[0]
 
-    def test_skips_index_collision_with_existing_file(self, patched_sample_deps, tmp_path):
+    def test_skips_index_collision_with_existing_file(self, patched_sample_deps):
         """
         Test that sample() skips over an existing file at the starting index and saves to the next available index.
         """
         # Pre-create the file that would normally be assigned to sample_index=0 (bin_start), forcing the loop to
         # advance to the next index instead of overwriting it. n_samples=2 so one new sample is still needed after
         # the pre-existing one is counted (n_samples=1 here would mean the bin is already full and nothing runs).
-        existing_path, _ = gff.get_path_from_index(0, "generated", 100)
+        existing_path = gff.get_path_from_index(0, "generated", 100)
         existing_path.parent.mkdir(parents=True, exist_ok=True)
         existing_path.touch()
 
         gff.sample(_base_args(n_samples=2, batch_size=1))
 
-        _, postfix, _ = _FakeImageAnalyzer.instances[0].save_calls[0]
-        assert postfix == PurePath("0-99", "image1.fits")
+        assert len(_FakeSampler.instances[0].quick_sample_calls) == 1
+        assert existing_path.stat().st_size == 0
+        assert gff.get_path_from_index(1, "generated", 100).exists()
 
 
-class TestHeaderComments:
-    """Tests that the comments sampling gives its FITS headers survive being written."""
+class TestSaveGeneratedImage:
+    """Tests for _save_generated_image(), which writes one generated image to the FITS file for its index."""
 
-    @pytest.mark.parametrize("key", list(gff._HEADER_COMMENTS))
-    def test_comment_fits_in_a_header_card(self, key):
+    def test_an_existing_file_is_left_alone(self, workspace):
         """
-        Test that each header's comment fits in an 80-character FITS card beside a full-precision float, which leaves 47
-        characters. astropy cuts a longer comment short with only a warning.
+        Test that an image whose file already exists is not written, so a re-run of a worker never replaces an image a
+        previous run of it saved.
         """
-        comment = gff._HEADER_COMMENTS[key]
-        card = fits.Card(key, -1.2345678901234567, comment)
-        assert fits.Card.fromstring(card.image).comment == comment
+        path = gff.get_path_from_index(0, "generated", 100)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"saved by a previous run")
+
+        gff._save_generated_image(0, np.zeros((8, 8), dtype=np.float32), {}, _base_args())
+
+        assert path.read_bytes() == b"saved by a previous run"

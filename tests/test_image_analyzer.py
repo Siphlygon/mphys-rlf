@@ -52,7 +52,7 @@ class TestProcessImageArgs:
     """
 
     def test_making_an_analyzer_freezes_nothing(self, make_analyzer, pybdsf_toml):
-        """Test that making an analyzer does not freeze the settings, since sampling makes one only to write images."""
+        """Test that making an analyzer does not freeze the settings: they are frozen when analysis first needs them."""
         make_analyzer()
         assert not (paths.pybdsf_root(RUN) / pybdsf_toml.name).exists()
 
@@ -162,37 +162,6 @@ class TestGetPostfix:
         analyzer = make_analyzer()
         with pytest.raises(ValueError):
             analyzer.get_postfix(tmp_path / "somewhere" / "else.fits")
-
-
-class TestSaveImageToFits:
-    """
-    Tests for the save_image_to_fits() method of ImageAnalyzer, which saves a numpy array to a FITS file with a
-    specified header.
-    """
-
-    def test_writes_image_with_expected_header_and_data(self, make_analyzer, tmp_path):
-        """Test that save_image_to_fits() writes the image data and expected header to a FITS file."""
-        analyzer = make_analyzer()
-        image = np.arange(16, dtype=np.float32).reshape(4, 4)
-
-        analyzer.save_image_to_fits(image, "example.fits", FXSCLD=0.42)
-
-        out_path = paths.images_dir(RUN) / "example.fits"
-        assert out_path.exists()
-        with fits.open(out_path) as hdul:
-            np.testing.assert_allclose(hdul[0].data, image)
-            assert hdul[0].header["FXSCLD"] == pytest.approx(0.42)
-            assert hdul[0].header["CTYPE1"] == "RA---SIN"
-            assert hdul[0].header["CUNIT1"] == "deg"
-
-    def test_creates_nested_postfix_directories(self, make_analyzer, tmp_path):
-        """Test that save_image_to_fits() creates nested directories for the postfix if they do not exist."""
-        analyzer = make_analyzer()
-        image = np.zeros((4, 4), dtype=np.float32)
-
-        analyzer.save_image_to_fits(image, "bin1/example.fits")
-
-        assert (paths.images_dir(RUN) / "bin1" / "example.fits").exists()
 
 
 class _FakeBdsfImage:
@@ -360,24 +329,3 @@ class TestAnalyzeFitsAtPath:
         monkeypatch.setattr(ia.bdsf, "process_image", lambda path, **kwargs: _FakeBdsfImage())
 
         analyzer.analyze_fits_at_path(str(fits_path))  # must not raise despite being a str, not a Path
-
-
-class TestAnalyzeImage:
-    """
-    Tests for the analyze_image() method of ImageAnalyzer, which saves a numpy array to a FITS file and analyzes it.
-    """
-
-    def test_saves_and_analyzes_in_one_call(self, make_analyzer, tmp_path, monkeypatch):
-        """Test that analyze_image() saves the image to a FITS file and then analyzes it in one call."""
-        analyzer = make_analyzer()
-        calls = []
-        monkeypatch.setattr(analyzer, "analyze_fits_at_path", lambda path: calls.append(path))
-        image = np.zeros((4, 4), dtype=np.float32)
-
-        analyzer.analyze_image(image, fscaled=0.7, postfix="example.fits")
-
-        saved_path = paths.images_dir(RUN) / "example.fits"
-        assert saved_path.exists()
-        with fits.open(saved_path) as hdul:
-            assert hdul[0].header["FXSCLD"] == pytest.approx(0.7)
-        assert calls == [saved_path]

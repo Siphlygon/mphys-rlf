@@ -9,13 +9,13 @@ import configparser
 import dataclasses
 import math
 from collections.abc import Callable
-from pathlib import Path, PurePath
+from pathlib import Path
 
 import numpy as np
 import scipy.stats
 import torch
+from astropy.io import fits
 
-from ..analysis.image_analyzer import ImageAnalyzer
 from ..model import model_utils, sampler
 from ..model.training_record import TrainingRecord
 from ..utils import device_utils, paths
@@ -38,6 +38,16 @@ _LAS_UPPER_BOUND = 120
 # always, and the largest angular size, if the model takes it
 _PEAK_CONTEXT = "max_values_tr"
 _LAS_CONTEXT = "las_values_tr"
+
+# The sky grid each generated image is written on, as the PyBDSF stage reads it: LOFAR's 1.5 arcsec pixels
+_GRID_HEADERS = {
+    "CTYPE1": "RA---SIN",
+    "CTYPE2": "DEC--SIN",
+    "CDELT1": 1.5 * 0.00027778,
+    "CDELT2": 1.5 * 0.00027778,
+    "CUNIT1": "deg",
+    "CUNIT2": "deg",
+}
 
 # The FITS headers each generated image records its prompts in, with their comments
 _HEADER_COMMENTS = {
@@ -120,10 +130,10 @@ class SampleArgs:
 
 def get_path_from_index(index: int,
                         subdir: str,
-                        bin_size: int) -> tuple[Path, PurePath]:
+                        bin_size: int) -> Path:
     """
     Given an index, a subdirectory, and a bin size, this function returns the full path to the FITS file corresponding
-    to that index, as well as the postfix path (the part of the path after the subdirectory).
+    to that index.
 
     Parameters
     ----------
@@ -138,14 +148,10 @@ def get_path_from_index(index: int,
     -------
     Path
         The full path to the FITS file corresponding to the given index
-    PurePath
-        The postfix path (the part of the path after the subdirectory)
     """
     lower_bound = int(math.floor((index) / bin_size) * bin_size)
     upper_bound = int(math.ceil((index + 1) / bin_size) * bin_size) - 1
-    postfix = PurePath(*[f"{lower_bound}-{upper_bound}", f"image{index}.fits"])
-    full_image_path = paths.images_dir(subdir) / postfix
-    return full_image_path, postfix
+    return paths.images_dir(subdir) / f"{lower_bound}-{upper_bound}" / f"image{index}.fits"
 
 
 def _existing_sample_indices(generated_subdir: str, n_samples: int) -> set[int]:
@@ -304,19 +310,16 @@ def _normalise_image(image: np.ndarray) -> np.ndarray:
     return (image - im_min) / (im_max - im_min)
 
 
-def _save_generated_image(image_analyzer: ImageAnalyzer,
-                          sample_index: int,
+def _save_generated_image(sample_index: int,
                           image: np.ndarray,
                           headers: dict[str, tuple[float, str]],
                           args: SampleArgs) -> None:
     """
-    Normalise (if requested) and save a single generated image to the FITS path for exactly `sample_index`, skipping the
-    write if that file already exists.
+    Normalise (if requested) and save a single generated image to the FITS path for exactly `sample_index`, on the sky
+    grid in _GRID_HEADERS, skipping the write if that file already exists.
 
     Parameters
     ----------
-    image_analyzer : ImageAnalyzer
-        The image analyzer to use for saving the image
     sample_index : int
         The index to save the image at
     image : np.ndarray
@@ -331,13 +334,17 @@ def _save_generated_image(image_analyzer: ImageAnalyzer,
 
     # Write to exactly this index. Each worker owns a disjoint set of indices (index % total_workers == task_id), so
     # this slot belongs to this worker alone, even where two workers' indices fall in the same bin folder. 
-    full_image_path, postfix = get_path_from_index(sample_index, args.generated_subdir, args.folder_size)
+    full_image_path = get_path_from_index(sample_index, args.generated_subdir, args.folder_size)
     
     # This check is a cheap idempotency guard: the to-do list already excludes indices present at startup, so this only
     # skips a slot a re-run of this same worker already refilled.
     if full_image_path.exists():
         return
-    image_analyzer.save_image_to_fits(image, postfix, **headers)
+    hdu = fits.PrimaryHDU(image)
+    hdu.header.update(_GRID_HEADERS)
+    hdu.header.update(headers)
+    full_image_path.parent.mkdir(parents=True, exist_ok=True)
+    hdu.writeto(full_image_path)
 
 
 def sample(args: SampleArgs):
@@ -383,7 +390,6 @@ def sample(args: SampleArgs):
 
     # Generate the samples, filling this worker's to-do indices in order
     generated = 0
-    image_analyzer = ImageAnalyzer(args.generated_subdir)
     while generated < n_samples_to_generate:
         batch_size = min(args.batch_size, n_samples_to_generate - generated)
         # Each prompt, standardised as the model takes it, and the values the FITS headers record: the peak flux both
@@ -410,7 +416,7 @@ def sample(args: SampleArgs):
         # for this batch, so todo[generated + i] is index i's target slot.
         for i in range(samples.shape[0]):
             image_headers = {key: (float(values[i]), _HEADER_COMMENTS[key]) for key, values in headers.items()}
-            _save_generated_image(image_analyzer, todo[generated + i], samples[i, -1, 0, :, :], image_headers, args)
+            _save_generated_image(todo[generated + i], samples[i, -1, 0, :, :], image_headers, args)
         generated += batch_size
         logger.info(f'Worker {worker_num}/{n_workers} generated {generated}/{n_samples_to_generate}')
 
