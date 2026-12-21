@@ -174,6 +174,39 @@ def _apply_overrides(raw: Mapping[str, Any], overrides: Mapping[str, Any]) -> di
     return result
 
 
+def _check_overrides_held(frozen_flat: Mapping[str, Any], overrides: Mapping[str, Any], frozen: Path) -> None:
+    """
+    Refuse overrides that a frozen copy does not already hold.
+
+    A frozen copy records exactly what its stage used, so an override given to a stage that is already frozen can only
+    repeat a value the copy holds. That lets every run of the stage give the same overrides: each job of a SLURM array,
+    whichever froze the stage first, and any later run that picks the stage up again.
+
+    Parameters
+    ----------
+    frozen_flat : Mapping[str, Any]
+        The frozen copy's keys and values, with sections flattened.
+    overrides : Mapping[str, Any]
+        The overrides given.
+    frozen : Path
+        The frozen copy's path, named in the error.
+
+    Raises
+    ------
+    ValueError
+        If any override is not in the frozen copy, or differs from its value there.
+    """
+    # Each override as freezing would have written it, so e.g. a tuple compares equal to the array it was written as
+    as_frozen = tomllib.loads(tomli_w.dumps(dict(overrides)))
+    differing = sorted(name for name, value in as_frozen.items()
+                       if name not in frozen_flat or frozen_flat[name] != value)
+    if differing:
+        listed = "; ".join(f"{name} is {frozen_flat[name]!r} there, {overrides[name]!r} given" if name in frozen_flat
+                           else f"{name} is not set there, {overrides[name]!r} given" for name in differing)
+        raise ValueError(f"{frozen} is already frozen with different values, so it cannot record these overrides: "
+                         f"{listed}. Delete it to freeze again with them.")
+
+
 def _write_toml(path: Path, raw: Mapping[str, Any], header: str) -> None:
     """
     Write a dictionary to a TOML file under a comment header, making its folder if needed.
@@ -312,18 +345,19 @@ class FrozenSettings:
         """
         The settings a stage should use, frozen into its folder on first use.
 
-        If the frozen copy, ``stage_dir`` / the top-level file's name, exists, it is used as it is. Otherwise the
-        top-level file is read, any overrides are applied, and the result is checked and written to the frozen copy
-        before being returned. To apply a changed top-level file to a stage that is already frozen, delete its frozen
-        copy.
+        If the frozen copy, ``stage_dir`` / the top-level file's name, exists, it is used as it is, and any overrides
+        must be values it already holds. Otherwise the top-level file is read, any overrides are applied, and the result
+        is checked and written to the frozen copy before being returned. To apply a changed top-level file to a stage
+        that is already frozen, delete its frozen copy.
 
         Parameters
         ----------
         stage_dir : str | Path
             The folder the stage writes its outputs to, which holds the frozen copy. Made if needed.
         overrides : Mapping[str, Any] | None, optional
-            Values replacing the top-level file's, recorded in the frozen copy, by default None. Only allowed when
-            freezing, so the frozen copy always records exactly what was used.
+            Values replacing the top-level file's, recorded in the frozen copy, by default None. A stage that is already
+            frozen takes only the values its frozen copy holds, so the copy always records exactly what was used, and
+            every run of the stage can give the same overrides.
 
         Returns
         -------
@@ -333,7 +367,8 @@ class FrozenSettings:
         Raises
         ------
         ValueError
-            If overrides are given for a stage that is already frozen, or the top-level file has a [frozen_with] table.
+            If overrides differ from what a stage that is already frozen holds, or the top-level file has a
+            [frozen_with] table.
         FileNotFoundError
             If there is neither a frozen copy nor a top-level file.
         """
@@ -341,13 +376,13 @@ class FrozenSettings:
         frozen = Path(stage_dir) / top_level.name
 
         if frozen.exists():
-            if overrides:
-                raise ValueError(f"{frozen} is already frozen, so overrides would not be recorded in it. Delete it to "
-                                 f"freeze again with these overrides: {', '.join(sorted(overrides))}.")
             raw = _read_toml(frozen)
             _warn_on_record(raw.pop(_RECORD_TABLE, {}), cls._record(), frozen)
+            frozen_flat = _flatten(raw, frozen)
+            if overrides:
+                _check_overrides_held(frozen_flat, overrides, frozen)
             settings = cls._from_raw(raw, frozen)
-            _log_drift(_flatten(raw, frozen), frozen, top_level)
+            _log_drift(frozen_flat, frozen, top_level)
             return settings
 
         raw = _read_toml(top_level)
