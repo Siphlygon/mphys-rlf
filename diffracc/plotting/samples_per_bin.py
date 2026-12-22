@@ -94,7 +94,7 @@ def get_completeness_estim(run: str):
     data = ImageDataArrays(run=run)
 
     plt.figure(figsize = (8, 5))
-    for subdir, data_arrays in zip([run], [data.generated_data]):
+    for name, data_arrays in zip([run], [data.generated_data]):
         images = data_arrays.images
         model_fluxes = data_arrays.model_fluxes
 
@@ -129,7 +129,7 @@ def get_completeness_estim(run: str):
 
         #plt.errorbar(bin_centers, completeness, yerr, fmt='.', color='b' if subdir is utils.paths.DATASET_SUBDIR else 'g')
 
-        plt.plot(bin_centers, samples_per_bin, marker='.', label = f'{subdir} counts', color='g')
+        plt.plot(bin_centers, samples_per_bin, marker='.', label = f'{name} counts', color='g')
 
     plt.xscale('log')
     plt.xlabel("Integrated Flux Density (mJy)")

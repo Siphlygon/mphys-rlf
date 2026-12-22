@@ -28,7 +28,7 @@ def plot_flux_vs_residuals( run: str, dataset: str ):
     # values the model's peak-flux transform was fitted to in training
     pt = PowerTransform.fit( data.dataset_data.peak_fluxes / 1000 )
 
-    for subdir, color, data_arrays in zip( [ run, paths.DR2 ], [ 'g', 'b' ],
+    for name, color, data_arrays in zip( [ run, paths.DR2 ], [ 'g', 'b' ],
                                           [ data.generated_data, data.dataset_data ] ):
         #Select for peak flux >0.5 mJy
         valid = data_arrays.peak_fluxes > 0.5
@@ -47,7 +47,7 @@ def plot_flux_vs_residuals( run: str, dataset: str ):
         # Scaled flux
         scaled_flux = transformed_peak_fluxes
 
-        plt.scatter( scaled_flux, delta, label=subdir, color=color, s=0.01 )
+        plt.scatter( scaled_flux, delta, label=name, color=color, s=0.01 )
 
     plt.xlabel( 'Transformed peak flux, arbitrary units' )
     plt.ylabel( 'Summed positive residuals mJy/image' )

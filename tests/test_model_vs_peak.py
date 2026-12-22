@@ -5,8 +5,8 @@ from diffracc.plotting import model_vs_peak as mvp
 from diffracc.utils import paths
 
 
-class _FakeSubdirData:
-    """A fake object to simulate the data arrays for a subdirectory (dataset or generated)."""
+class _FakeImageSetArrays:
+    """A fake object to simulate the arrays of one set of images (a run's, or a dataset's)."""
     def __init__(self, peak_fluxes: np.ndarray, model_fluxes: np.ndarray):
         self.peak_fluxes = peak_fluxes
         self.model_fluxes = model_fluxes
@@ -18,8 +18,8 @@ class _FakeImageDataArrays:
 
     def __init__(self, run: str, dataset: str):
         _FakeImageDataArrays.given.append((run, dataset))
-        self.generated_data = _FakeSubdirData(peak_fluxes=np.array([1.0, 2.0]), model_fluxes=np.array([1.1, 2.1]))
-        self.dataset_data = _FakeSubdirData(peak_fluxes=np.array([3.0, 4.0]), model_fluxes=np.array([3.1, 4.1]))
+        self.generated_data = _FakeImageSetArrays(peak_fluxes=np.array([1.0, 2.0]), model_fluxes=np.array([1.1, 2.1]))
+        self.dataset_data = _FakeImageSetArrays(peak_fluxes=np.array([3.0, 4.0]), model_fluxes=np.array([3.1, 4.1]))
 
 
 class TestPlotPeakVsModelFlux:

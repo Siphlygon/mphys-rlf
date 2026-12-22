@@ -11,8 +11,8 @@ _GENERATED_PEAKS = np.array([0.1, 0.6, 1.0, 5.0, 10.0])
 _DATASET_PEAKS = np.array([0.2, 0.8, 3.0, 40.0, 200.0])
 
 
-class _FakeSubdirData:
-    """A simple container for the data returned by ImageDataArrays._load_subdir_data."""
+class _FakeImageSetArrays:
+    """A fake object to simulate the arrays of one set of images (a run's, or a dataset's)."""
 
     def __init__(self, images, peak_fluxes, image_scale_factors, residual_images):
         self.images = images
@@ -21,14 +21,14 @@ class _FakeSubdirData:
         self.residual_images = residual_images
 
 
-def _make_subdir_data(peak_fluxes, seed=0):
-    """Helper function to create a _FakeSubdirData instance with synthetic data and the given peak fluxes (mJy)."""
+def _make_image_set_arrays(peak_fluxes, seed=0):
+    """Helper function to create a _FakeImageSetArrays instance with synthetic data and given peak fluxes (mJy)."""
     n = len(peak_fluxes)
     rng = np.random.default_rng(seed)
     images = rng.uniform(1.0, 10.0, size=(n, 4, 4)).astype(np.float64)
     image_scale_factors = np.full(n, 1.0)
     residual_images = rng.normal(0.5, 0.2, size=(n, 4, 4))  # mostly positive, so delta isn't degenerately zero
-    return _FakeSubdirData(images, peak_fluxes, image_scale_factors, residual_images)
+    return _FakeImageSetArrays(images, peak_fluxes, image_scale_factors, residual_images)
 
 
 class _FakeImageDataArrays:
@@ -37,8 +37,8 @@ class _FakeImageDataArrays:
 
     def __init__(self, run: str, dataset: str):
         _FakeImageDataArrays.given.append((run, dataset))
-        self.generated_data = _make_subdir_data(_GENERATED_PEAKS.copy(), seed=0)
-        self.dataset_data = _make_subdir_data(_DATASET_PEAKS.copy(), seed=1)
+        self.generated_data = _make_image_set_arrays(_GENERATED_PEAKS.copy(), seed=0)
+        self.dataset_data = _make_image_set_arrays(_DATASET_PEAKS.copy(), seed=1)
 
 
 class TestPlotFluxVsResiduals:

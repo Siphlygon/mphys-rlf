@@ -12,7 +12,7 @@ import pytest
 from astropy.io import fits
 
 from diffracc.utils import img_data_arrays, paths
-from diffracc.utils.img_data_arrays import ImageDataArrays, NamedArrays, SubdirData
+from diffracc.utils.img_data_arrays import ImageDataArrays, NamedArrays, ImageSetArrays
 from diffracc.utils.logger import get_logger
 
 def _bare_instance(**attrs):
@@ -39,12 +39,12 @@ class _RecordingLogger:
         return lambda message, *args, **kwargs: self.records.append((level, message))
 
 
-class TestSubdirDataGetArrayNames:
-    """Tests for the get_array_names method of the SubdirData dataclass."""
+class TestImageSetArraysGetArrayNames:
+    """Tests for the get_array_names method of the ImageSetArrays dataclass."""
 
     def test_returns_all_ndarray_field_names(self):
         """Test that get_array_names returns the names of all fields that are numpy ndarrays."""
-        names = SubdirData().get_array_names()
+        names = ImageSetArrays().get_array_names()
         assert set(names) == {
             "images", "residual_images", "model_images", "model_fluxes", "peak_fluxes",
             "sigma_clipped_means", "sigma_clipped_rmsds", "image_scale_factors", "las_values",
@@ -53,7 +53,7 @@ class TestSubdirDataGetArrayNames:
     def test_defaults_are_independent_empty_arrays(self):
         """Test that the default values for the ndarray fields are independent empty arrays."""
         # dataclass mutable-default footgun check - two instances must not share the same underlying array
-        a, b = SubdirData(), SubdirData()
+        a, b = ImageSetArrays(), ImageSetArrays()
         a.images = np.array([1.0])
         assert b.images.shape == (0,)
 
@@ -102,7 +102,7 @@ class TestAlignArrays:
         logger = _RecordingLogger()
         instance = _bare_instance(logger=logger)
 
-        instance._align_arrays([logs, catalogs], subdir="gen")
+        instance._align_arrays([logs, catalogs], run="gen")
 
         assert len(logger.records) == 1
         level, message = logger.records[0]
@@ -133,7 +133,7 @@ class TestComputePeakFluxes:
         aligned = {"images": images}
         instance = _bare_instance()
 
-        peak_fluxes_mjy, image_max = instance._compute_peak_fluxes(aligned, use_dataset_h5=True, subdir="x")
+        peak_fluxes_mjy, image_max = instance._compute_peak_fluxes(aligned, use_dataset_h5=True, run="x")
 
         np.testing.assert_allclose(image_max, [0.001, 0.002])
         np.testing.assert_allclose(peak_fluxes_mjy, [1.0, 2.0])  # Jy -> mJy
@@ -147,7 +147,7 @@ class TestComputePeakFluxes:
         aligned = {"images": images, "peak_fluxes_jy": np.array([0.004, 0.005])}
         instance = _bare_instance()
 
-        peak_fluxes_mjy, image_max = instance._compute_peak_fluxes(aligned, use_dataset_h5=False, subdir="gen")
+        peak_fluxes_mjy, image_max = instance._compute_peak_fluxes(aligned, use_dataset_h5=False, run="gen")
 
         np.testing.assert_allclose(peak_fluxes_mjy, [4.0, 5.0])
         np.testing.assert_allclose(image_max, [0.010, 0.030])
@@ -172,7 +172,7 @@ class TestGetDatasetArraysFromFiles:
         instance = _bare_instance()
         source = instance.get_dataset_arrays_from_files("gen")
         aligned = instance._align_arrays([source])
-        peak_fluxes_mjy, _ = instance._compute_peak_fluxes(aligned, use_dataset_h5=False, subdir="gen")
+        peak_fluxes_mjy, _ = instance._compute_peak_fluxes(aligned, use_dataset_h5=False, run="gen")
 
         np.testing.assert_allclose(np.sort(peak_fluxes_mjy), prompts_jy * 1000)
 
@@ -220,7 +220,7 @@ class TestGetCatalogArrays:
 
     def test_sizes_pybdsf_catalogs_and_saves_las_values_in_the_cache_folder(self, workspace, monkeypatch):
         """
-        Test that the sizes are estimated from the subdir's PyBDSF catalogs and saved to las_values.csv in its cache
+        Test that the sizes are estimated from the run's PyBDSF catalogs and saved to las_values.csv in its cache
         folder, which is made if it does not exist yet.
         """
         calls = []
@@ -257,7 +257,7 @@ class TestCacheDir:
         """
         clean = _bare_instance(dataset="clean")
         dirty = _bare_instance(dataset="dirty")
-        arrays = {name: np.arange(3).astype(np.float64) for name in SubdirData().get_array_names()}
+        arrays = {name: np.arange(3).astype(np.float64) for name in ImageSetArrays().get_array_names()}
 
         clean.save_arrays(paths.DR2, **arrays)
 
@@ -266,11 +266,11 @@ class TestCacheDir:
             dirty.load_from_cache(paths.DR2)
 
 
-class TestBuildSubdirData:
-    """Tests for the _build_subdir_data method of the ImageDataArrays class."""
+class TestBuildImageSetArrays:
+    """Tests for the _build_image_set_arrays method of the ImageDataArrays class."""
 
     def _aligned(self, n=3):
-        """Helper to create a dict of aligned arrays for testing _build_subdir_data."""
+        """Helper to create a dict of aligned arrays for testing _build_image_set_arrays."""
         images = np.stack([np.full((4, 4), float(i + 1)) for i in range(n)])  # image max = i+1
         return {
             "images": images,
@@ -288,7 +288,7 @@ class TestBuildSubdirData:
         pixel, are converted from Jy to mJy.
         """
         aligned = self._aligned(n=2)
-        data = _bare_instance()._build_subdir_data(paths.DR2, aligned, use_dataset_h5=True)
+        data = _bare_instance()._build_image_set_arrays(paths.DR2, aligned, use_dataset_h5=True)
 
         np.testing.assert_allclose(data.image_scale_factors, [1000.0, 1000.0])
         np.testing.assert_allclose(data.images, aligned["images"] * 1000.0)
@@ -298,7 +298,7 @@ class TestBuildSubdirData:
     def test_las_values_pass_through_unscaled(self):
         """Test that the LAS values are passed through unscaled."""
         aligned = self._aligned(n=3)
-        data = _bare_instance()._build_subdir_data(paths.DR2, aligned, use_dataset_h5=True)
+        data = _bare_instance()._build_image_set_arrays(paths.DR2, aligned, use_dataset_h5=True)
         np.testing.assert_array_equal(data.las_values, aligned["las_values"])
 
 
@@ -315,7 +315,7 @@ class TestLoadFromCacheAndSaveArrays:
         """Test that saving arrays to disk and then loading them back returns the same data."""
         instance = self._instance()
         paths.cache_dir("gen", create=True)
-        arrays = {name: np.arange(5).astype(np.float64) for name in SubdirData().get_array_names()}
+        arrays = {name: np.arange(5).astype(np.float64) for name in ImageSetArrays().get_array_names()}
 
         instance.save_arrays("gen", **arrays)
         loaded = instance.load_from_cache("gen")
@@ -351,8 +351,8 @@ class TestSaveAllArrays:
     def test_saves_arrays_for_both_sides(self, workspace):
         """Test that save_all_arrays saves each side's arrays: a run's to its folder, a dataset's to the dataset's."""
         instance = _bare_instance(
-            dataset_data=SubdirData(images=np.array([1.0])),
-            generated_data=SubdirData(images=np.array([2.0])),
+            dataset_data=ImageSetArrays(images=np.array([1.0])),
+            generated_data=ImageSetArrays(images=np.array([2.0])),
         )
 
         instance.save_all_arrays()
@@ -360,21 +360,22 @@ class TestSaveAllArrays:
         np.testing.assert_array_equal(np.load(paths.dataset_cache_dir("clean") / "images.npy"), [1.0])
         np.testing.assert_array_equal(np.load(paths.cache_dir("gen") / "images.npy"), [2.0])
 
-    def test_only_subdirs_restricts_which_side_is_saved(self, workspace):
-        """Test that specifying only_subdirs restricts the saving to the sides whose subdirs are listed."""
+    def test_only_runs_restricts_which_side_is_saved(self, workspace):
+        """Test that specifying only_runs restricts the saving to the sides whose run (or DR2) is listed."""
         instance = _bare_instance(
-            dataset_data=SubdirData(images=np.array([1.0])),
-            generated_data=SubdirData(images=np.array([2.0])),
+            dataset_data=ImageSetArrays(images=np.array([1.0])),
+            generated_data=ImageSetArrays(images=np.array([2.0])),
         )
 
-        instance.save_all_arrays(only_subdirs={"gen"})
+        instance.save_all_arrays(only_runs={"gen"})
 
         assert not paths.dataset_cache_dir("clean").exists()
         np.testing.assert_array_equal(np.load(paths.cache_dir("gen") / "images.npy"), [2.0])
 
     def test_skips_a_side_that_was_not_named(self, workspace):
         """Test that a side left as None (its name not given) is skipped rather than crashing the save."""
-        instance = _bare_instance(dataset=None, dataset_data=None, generated_data=SubdirData(images=np.array([2.0])))
+        instance = _bare_instance(dataset=None, dataset_data=None,
+                                  generated_data=ImageSetArrays(images=np.array([2.0])))
 
         instance.save_all_arrays()
 
@@ -389,7 +390,7 @@ class TestInitSides:
         Test that giving only a run loads its cached arrays and never touches the dataset side, whose inputs here do
         not exist (building it would fail).
         """
-        arrays = {name: np.arange(3).astype(np.float64) for name in SubdirData().get_array_names()}
+        arrays = {name: np.arange(3).astype(np.float64) for name in ImageSetArrays().get_array_names()}
         _bare_instance().save_arrays("gen", **arrays)
 
         data_arrays = ImageDataArrays(run="gen")
@@ -399,7 +400,7 @@ class TestInitSides:
 
     def test_a_dataset_alone_loads_the_dataset_side_and_leaves_the_other_none(self, workspace):
         """Test that giving only a dataset loads its cached arrays, from the dataset's cache folder, and no run's."""
-        arrays = {name: np.arange(4).astype(np.float64) for name in SubdirData().get_array_names()}
+        arrays = {name: np.arange(4).astype(np.float64) for name in ImageSetArrays().get_array_names()}
         _bare_instance(dataset="clean").save_arrays(paths.DR2, **arrays)
 
         data_arrays = ImageDataArrays(dataset="clean")

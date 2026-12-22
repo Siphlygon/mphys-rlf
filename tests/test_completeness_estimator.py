@@ -475,7 +475,7 @@ class TestCommandLine:
         class _FakeImageDataArrays:
             def __init__(self, run):
                 loaded_for.append(run)
-                self.generated_data = img_data_arrays.SubdirData(
+                self.generated_data = img_data_arrays.ImageSetArrays(
                     model_images=np.stack([np.full((80, 80), flux) for flux in model_fluxes]),
                     model_fluxes=model_fluxes)
 

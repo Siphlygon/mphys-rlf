@@ -24,9 +24,9 @@ def plot_rms_vs_peak_flux(run: str, dataset: str):
     """
     data = ImageDataArrays(run=run, dataset=dataset)
     # Plotting peak flux vs RMS of residuals
-    for subdir, c, data_arrays in zip([run, paths.DR2], ['g', 'b'], [data.generated_data, data.dataset_data]):
+    for name, c, data_arrays in zip([run, paths.DR2], ['g', 'b'], [data.generated_data, data.dataset_data]):
         plt.scatter(data_arrays.peak_fluxes, np.std(data_arrays.residual_images, axis=(1,2)),
-                    label=subdir, c=c, s=0.01)
+                    label=name, c=c, s=0.01)
 
     plt.xscale('log')
     plt.yscale('log')

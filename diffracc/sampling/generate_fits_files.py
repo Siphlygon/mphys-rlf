@@ -65,7 +65,7 @@ def _existing_sample_indices(run: str, n_samples: int) -> set[int]:
         return set()
     analyzer = RecursiveFileAnalyzer(generated_images_dir)
     try:
-        scan = analyzer.get_unwrapped_list(path=None,  # scan the whole subdir, not just a bin
+        scan = analyzer.get_unwrapped_list(path=None,  # scan the whole images folder, not just a bin
                                            pattern=r'.*?image(\d+)\.fits$',
                                            numeric_range=(0, n_samples),  # only consider indices in [0, n_samples)
                                            return_nums=True)

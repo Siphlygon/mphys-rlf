@@ -26,8 +26,8 @@ def plot_peak_vs_model_flux(run: str, dataset: str):
     yticks = np.logspace(-5, 5, 11)
     data = ImageDataArrays(run=run, dataset=dataset)
 
-    for subdir, c, data_arrays in zip([run, paths.DR2], ['g', 'b'], [data.generated_data, data.dataset_data]):
-        plt.scatter(data_arrays.peak_fluxes, data_arrays.model_fluxes, label=subdir, c=c, s=0.01)
+    for name, c, data_arrays in zip([run, paths.DR2], ['g', 'b'], [data.generated_data, data.dataset_data]):
+        plt.scatter(data_arrays.peak_fluxes, data_arrays.model_fluxes, label=name, c=c, s=0.01)
 
     plt.plot(xticks, yticks, c='r')
     plt.xscale('log')

@@ -25,7 +25,7 @@ from ..data.catalogue_distributions import RMSDistribution
 from ..settings.completeness import CompletenessSettings
 from ..utils import paths
 from ..utils.functions import sigmoid
-from ..utils.img_data_arrays import ImageDataArrays, SubdirData
+from ..utils.img_data_arrays import ImageDataArrays, ImageSetArrays
 from ..utils.logger import LoggingLevels, get_logger
 from .completeness_io import X_SPACE_LOG10_MJY, CompletenessFit, write_completeness_fit
 
@@ -72,7 +72,7 @@ class CompletenessEstimator:
             self.logger.info(f"Extracting data arrays for run {run}")
             self.data = ImageDataArrays(run=run).generated_data
         else:
-            self.data = SubdirData()
+            self.data = ImageSetArrays()
 
 
 

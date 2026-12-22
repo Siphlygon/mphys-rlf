@@ -100,8 +100,7 @@ class TestHistogramPlotterSetUpFigure:
         given.
         """
         plotter = HistogramPlotter("gen", "clean", bin_count=10)
-        assert plotter.generated_subdir == "gen"
-        assert plotter.dataset_subdir == paths.DR2
+        assert plotter.run == "gen"
         assert plotter.train_data_path == paths.dataset_h5("clean")
         assert plotter.bin_count == 10
 
@@ -116,8 +115,8 @@ class TestHistogramPlotterPlotHistograms:
         directory.
         """
         rng = np.random.default_rng(0)
-        for subdir in ("generated", paths.DR2):
-            cache = paths.cache_dir(subdir, create=True)
+        for name in ("generated", paths.DR2):
+            cache = paths.cache_dir(name, create=True)
             np.save(cache / "integrated_fluxes_normalized.npy", rng.uniform(1, 10, 20))
             np.save(cache / "histogram_data.npy", rng.normal(0, 0.05, size=(20, 4, 4)))
 
@@ -151,7 +150,7 @@ class TestHistogramPlotterPlotHistograms:
                 read_from.append(path)
 
             def run_pipeline(self, **kwargs):
-                if self.path in {paths.pybdsf_dir(subdir, "logs") for subdir in ("generated", paths.DR2)}:
+                if self.path in {paths.pybdsf_dir(name, "logs") for name in ("generated", paths.DR2)}:
                     return FakeResults(rng.uniform(1, 10, 20))
                 return FakeResults(run_images)
 
@@ -160,9 +159,9 @@ class TestHistogramPlotterPlotHistograms:
 
         HistogramPlotter("generated", "clean").plot_histograms()
 
-        for subdir in ("generated", paths.DR2):
-            assert paths.pybdsf_dir(subdir, "logs") in read_from
-            assert (paths.cache_dir(subdir) / "integrated_fluxes_normalized.npy").exists()
+        for name in ("generated", paths.DR2):
+            assert paths.pybdsf_dir(name, "logs") in read_from
+            assert (paths.cache_dir(name) / "integrated_fluxes_normalized.npy").exists()
         assert paths.images_dir("generated") in read_from
         np.testing.assert_array_equal(np.load(paths.cache_dir("generated") / "histogram_data.npy"), run_images)
         assert paths.images_dir(paths.DR2) not in read_from

@@ -103,10 +103,8 @@ class HistogramPlotter:
             The number of bins to use for the histograms, by default 25
         """
         self.bin_count = bin_count
-        self.generated_subdir = run
-        self.dataset_subdir = paths.DR2
-        self.train_data_path = paths.dataset_h5(dataset)
         self.run = run
+        self.train_data_path = paths.dataset_h5(dataset)
         self.logger = get_logger(__name__, LoggingLevels.DEBUG.value)
 
         self.hist_err_drwer = HistogramErrorDrawer()
@@ -168,34 +166,34 @@ class HistogramPlotter:
         ylabels = [ "Relative Frequency" ] * 4
 
         fig, axes = self.set_up_figure(titles, ranges, xlabels, ylabels)
-        # Plot histograms for every subdir e.g., dataset, loguniform, etc
-        for subdir, c in zip( [ self.generated_subdir, self.dataset_subdir ], [ 'g', 'b' ] ):
+        # Plot histograms for the run and DR2, the dataset side
+        for name, c in zip( [ self.run, paths.DR2 ], [ 'g', 'b' ] ):
 
             # -- Get model fluxes; will need to get them from PyBDSF if non-existing --
-            fluxes_path = paths.cache_dir(subdir, create=True) / 'integrated_fluxes_normalized.npy'
+            fluxes_path = paths.cache_dir(name, create=True) / 'integrated_fluxes_normalized.npy'
             if fluxes_path.exists():
                 normalized_model_fluxes = np.load( fluxes_path )
             else:
-                rfa = RecursiveFileAnalyzer( paths.pybdsf_dir(subdir, 'logs') )
+                rfa = RecursiveFileAnalyzer( paths.pybdsf_dir(name, 'logs') )
                 normalized_model_fluxes = rfa.run_pipeline(function=get_model_flux,
                                                            pattern=r'.*?\D*(\d+)\.fits\.pybdsf\.log$',
-                                                           progress_bar_desc=f'{subdir} fluxes...' ).results
+                                                           progress_bar_desc=f'{name} fluxes...' ).results
                 np.save( fluxes_path, normalized_model_fluxes )
 
             # -- Get the other histogram data --
-            data_path = paths.cache_dir(subdir, create=True) / 'histogram_data.npy'
+            data_path = paths.cache_dir(name, create=True) / 'histogram_data.npy'
             if data_path.exists():
                 data = np.load( data_path )
             else:
                 # The dataset side's images are the training dataset's; a run's are its generated FITS files
-                if subdir == self.dataset_subdir:
+                if name == paths.DR2:
                     with h5py.File( self.train_data_path, 'r' ) as h5file:
                         data = h5file['images'][:]
                         #don't save to numpy, no need to duplicate
                 else:
-                    rf = RecursiveFileAnalyzer( paths.images_dir(subdir) )
+                    rf = RecursiveFileAnalyzer( paths.images_dir(name) )
                     # todo: add progress_bar_desc to run_pipeline
-                    # progress_bar_desc=f'{subdir} data...' )
+                    # progress_bar_desc=f'{name} data...' )
                     data = rf.run_pipeline( function = get_fits_primaryhdu_data ).results
                     np.save( data_path, data )
 
@@ -213,7 +211,7 @@ class HistogramPlotter:
                            bins=self.bin_count,
                            range=range,
                            #range=None,
-                           label=subdir,
+                           label=name,
                            color=c,
                            density=False,
                            relative=True )
