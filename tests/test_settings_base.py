@@ -230,6 +230,32 @@ class TestLoad:
 
         assert recorded == []
 
+    def test_an_override_is_not_logged_as_a_difference(self, workspace, top_level, recorded):
+        """
+        Test that a frozen stage loaded with the override it was frozen with logs nothing, here for a key the top-level
+        file leaves out, as sampling's model is: the key differs from the top-level file by design, not because the file
+        changed.
+        """
+        top_level.write_text(tomli_w.dumps({key: value for key, value in FLAT.items() if key != "label"}))
+        stage = workspace / "stage"
+        FlatSettings.load(stage, overrides={"label": "y"})
+        recorded.clear()
+
+        FlatSettings.load(stage, overrides={"label": "y"})
+
+        assert recorded == []
+
+    def test_a_changed_key_is_logged_beside_an_override(self, workspace, top_level, recorded):
+        """Test that a key changed in the top-level file is still logged when the stage is loaded with an override."""
+        stage = workspace / "stage"
+        FlatSettings.load(stage, overrides={"n_bins": 3})
+        top_level.write_text(tomli_w.dumps(FLAT | {"threshold": 7.0}))
+        recorded.clear()
+
+        FlatSettings.load(stage, overrides={"n_bins": 3})
+
+        assert len(recorded) == 1 and recorded[0][1].endswith("in: threshold")
+
     def test_an_override_differing_from_a_frozen_stage_is_refused(self, workspace, top_level):
         """
         Test that an override differing from what a frozen stage holds is refused, naming both values, since the frozen

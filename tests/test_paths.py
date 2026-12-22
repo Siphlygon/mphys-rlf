@@ -91,7 +91,10 @@ class TestRenameFiles:
 
 
 class TestRuns:
-    """Tests for the run functions: run_dir, images_dir, pybdsf_root, pybdsf_dir, cache_dir and maxvals_file."""
+    """
+    Tests for the run functions: run_dir, images_dir, generated_image_file, pybdsf_root, pybdsf_dir, cache_dir and
+    maxvals_file.
+    """
 
     def test_run_locations(self, workspace):
         """Test that a run's images, PyBDSF folder (its settings, and a folder per kind of output), cache and maxvals all
@@ -115,13 +118,33 @@ class TestRuns:
             assert paths.pybdsf_dir(paths.DR2, kind) == folder / "pybdsf" / kind
         assert paths.cache_dir(paths.DR2) == folder / "cache"
 
+    @pytest.mark.parametrize("index, folder", [(0, "0-9999"), (9999, "0-9999"), (10000, "10000-19999"),
+                                               (199999, "190000-199999")])
+    def test_generated_images_sit_in_folders_of_ten_thousand(self, workspace, index, folder):
+        """
+        Test that each sampled image sits in its run's images folder, in the folder named for the 10,000 indices it
+        falls among, including at the edges of those folders.
+        """
+        expected = workspace / "runs" / "r" / "images" / folder / f"image{index}.fits"
+        assert paths.generated_image_file("r", index) == expected
+
+    def test_generated_image_folders_follow_the_bin_size(self, workspace, monkeypatch):
+        """Test that the image folders are as large as IMAGE_BIN_SIZE says, so the size is set in one place."""
+        monkeypatch.setattr(paths, "IMAGE_BIN_SIZE", 10)
+        images = paths.images_dir("r")
+        assert paths.generated_image_file("r", 9) == images / "0-9" / "image9.fits"
+        assert paths.generated_image_file("r", 10) == images / "10-19" / "image10.fits"
+
     def test_dr2_is_not_a_run(self, workspace):
-        """Test that DR2 has no run folder and no maxvals, so no runs/dr2 folder can be made."""
+        """Test that DR2 has no run folder, no maxvals and no sampled images, so no runs/dr2 folder can be made."""
         with pytest.raises(ValueError):
             paths.run_dir(paths.DR2, create=True)
         with pytest.raises(ValueError):
             paths.maxvals_file(paths.DR2, create=True)
+        with pytest.raises(ValueError, match="downloaded cutouts"):
+            paths.generated_image_file(paths.DR2, 0, create=True)
         assert not (workspace / "runs").exists()
+        assert not (workspace / "surveys").exists()
 
     def test_dr2_cutout_folder_name_is_refused(self, workspace):
         """Test that DR2's cutout folder name is refused rather than taken as a run name, so no
@@ -132,6 +155,8 @@ class TestRuns:
                 location(name, create=True)
         with pytest.raises(ValueError):
             paths.pybdsf_dir(name, "logs", create=True)
+        with pytest.raises(ValueError):
+            paths.generated_image_file(name, 0, create=True)
         assert not (workspace / "runs").exists()
 
     @pytest.mark.parametrize("bad", ["", ".", "..", "a/b", "../escape", "a\\b"])
@@ -223,6 +248,7 @@ class TestConfigs:
         assert paths.COMPLETENESS_CONFIG == paths.CONFIGS_PARENT / "completeness.toml"
         assert paths.RLF_CONFIG == paths.CONFIGS_PARENT / "rlf.toml"
         assert paths.PREPROCESSING_CONFIG == paths.CONFIGS_PARENT / "preprocessing.toml"
+        assert paths.SAMPLING_CONFIG == paths.CONFIGS_PARENT / "sampling.toml"
         assert paths.MODEL_CONFIG_PARENT == paths.CONFIGS_PARENT / "models"
 
     def test_the_config_files_exist(self):
@@ -233,6 +259,7 @@ class TestConfigs:
         assert paths.COMPLETENESS_CONFIG.is_file()
         assert paths.RLF_CONFIG.is_file()
         assert paths.PREPROCESSING_CONFIG.is_file()
+        assert paths.SAMPLING_CONFIG.is_file()
         assert len(paths.MODEL_CONFIGS) > 0
         assert all(f.parent == paths.MODEL_CONFIG_PARENT for f in paths.MODEL_CONFIGS.values())
 
@@ -354,6 +381,13 @@ class TestCreate:
         h5 = paths.dataset_h5("name", create=True)
         assert h5.parent.is_dir()
         assert not h5.exists()
+
+    def test_create_for_a_generated_image_makes_its_folder_only(self, workspace):
+        """Test that create=True on a sampled image makes the folder of the indices it falls among, not the image."""
+        image = paths.generated_image_file("r", 12345, create=True)
+        assert image.parent == paths.images_dir("r") / "10000-19999"
+        assert image.parent.is_dir()
+        assert not image.exists()
 
     def test_create_for_a_model_file_makes_the_model_folder(self, workspace):
         """Test that create=True on a model file makes the model's folder, the parent every model file shares."""

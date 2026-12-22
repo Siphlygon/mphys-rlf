@@ -24,7 +24,7 @@ from __future__ import annotations
 import dataclasses
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any, ClassVar, Literal, get_args, get_origin, get_type_hints
 
@@ -246,18 +246,21 @@ def _warn_on_record(stored: Mapping[str, Any], current: Mapping[str, Any], froze
         logger.warning(f"{frozen} was frozen with different software: {listed}")
 
 
-def _log_drift(frozen_flat: Mapping[str, Any], frozen: Path, top_level: Path) -> None:
+def _log_drift(frozen_flat: Mapping[str, Any], overridden: Collection[str], frozen: Path, top_level: Path) -> None:
     """
     Log one line naming the keys where a frozen copy differs from the current top-level file, if it does.
 
     Freezing lets the top-level settings change without changing a stage that already ran, so the stage can be re-run
     with the settings it used before. That can be confusing when the top-level file has changed and the frozen copy has
-    not, so this names the keys that differ.
+    not, so this names the keys that differ. Keys given as overrides are left out: they differ from the top-level file
+    by design, not because it changed.
 
     Parameters
     ----------
     frozen_flat : Mapping[str, Any]
         The frozen copy's keys and values, with sections flattened.
+    overridden : Collection[str]
+        The keys given as overrides, which are not compared.
     frozen : Path
         The frozen copy's path.
     top_level : Path
@@ -270,7 +273,8 @@ def _log_drift(frozen_flat: Mapping[str, Any], frozen: Path, top_level: Path) ->
     except (tomllib.TOMLDecodeError, ValueError) as exc:
         logger.debug(f"Could not compare {frozen} with {top_level}: {exc}")
         return
-    changed = sorted(key for key in frozen_flat.keys() | current.keys() if frozen_flat.get(key) != current.get(key))
+    compared = (frozen_flat.keys() | current.keys()) - set(overridden)
+    changed = sorted(key for key in compared if frozen_flat.get(key) != current.get(key))
     if changed:
         logger.info(f"Using frozen {frozen}; it differs from {top_level} in: {', '.join(changed)}")
 
@@ -382,7 +386,7 @@ class FrozenSettings:
             if overrides:
                 _check_overrides_held(frozen_flat, overrides, frozen)
             settings = cls._from_raw(raw, frozen)
-            _log_drift(frozen_flat, frozen, top_level)
+            _log_drift(frozen_flat, overrides or {}, frozen, top_level)
             return settings
 
         raw = _read_toml(top_level)

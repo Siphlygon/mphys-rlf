@@ -8,6 +8,7 @@ from .cosmology import CosmologySettings
 from .preprocessing import PreprocessingSettings
 from .pybdsf import PyBDSFSettings
 from .rlf import RLFSettings
+from .sampling import SamplingSettings
 
 __all__ = [
     "CompletenessSettings",
@@ -16,5 +17,6 @@ __all__ = [
     "PreprocessingSettings",
     "PyBDSFSettings",
     "RLFSettings",
+    "SamplingSettings",
     "StageSettings"
 ]

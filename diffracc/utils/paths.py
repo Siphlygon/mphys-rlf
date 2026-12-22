@@ -43,6 +43,7 @@ PYBDSF_CONFIG = CONFIGS_PARENT / "pybdsf.toml"
 COMPLETENESS_CONFIG = CONFIGS_PARENT / "completeness.toml"
 RLF_CONFIG = CONFIGS_PARENT / "rlf.toml"
 PREPROCESSING_CONFIG = CONFIGS_PARENT / "preprocessing.toml"
+SAMPLING_CONFIG = CONFIGS_PARENT / "sampling.toml"
 
 # Model Names of models to download and copy
 MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
@@ -267,6 +268,40 @@ def images_dir(run: str, create: bool = False) -> Path:
     """
     folder = DR2_PARENT / "cutouts" if _check_run(run) == DR2 else run_dir(run) / "images"
     return _dir(folder, create)
+
+
+# How many of a run's sampled images each folder of its images folder holds, by index, so no one folder holds them all
+IMAGE_BIN_SIZE = 10000
+
+
+def generated_image_file(run: str, index: int, create: bool = False) -> Path:
+    """
+    One sampled image of a run, in the folder of the IMAGE_BIN_SIZE indices it falls among.
+
+    Parameters
+    ----------
+    run : str
+        A run name. DR2 is not a run: its images are downloaded cutouts, not sampled.
+    index : int
+        The image's index in the run, from 0.
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The image path: ``RUN_PARENT/<run>/images/<first>-<last>/image<index>.fits``, where first and last are the
+        indices the folder holds, e.g. ``0-9999/image42.fits``.
+
+    Raises
+    ------
+    ValueError
+        If run is DR2, DR2's cutout folder name, or not a plain folder name.
+    """
+    if _check_run(run) == DR2:
+        raise ValueError(f"DR2's images are downloaded cutouts, not sampled; they are in {images_dir(DR2)}")
+    first = index // IMAGE_BIN_SIZE * IMAGE_BIN_SIZE
+    return _file(images_dir(run) / f"{first}-{first + IMAGE_BIN_SIZE - 1}" / f"image{index}.fits", create)
 
 
 def pybdsf_root(run: str, create: bool = False) -> Path:

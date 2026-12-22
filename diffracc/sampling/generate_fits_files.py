@@ -5,11 +5,7 @@ through other files. This application can be distributed across multiple nodes.
 """
 
 import argparse
-import configparser
-import dataclasses
-import math
 from collections.abc import Callable
-from pathlib import Path
 
 import numpy as np
 import scipy.stats
@@ -18,21 +14,12 @@ from astropy.io import fits
 
 from ..model import model_utils, sampler
 from ..model.training_record import TrainingRecord
+from ..settings import SamplingSettings
 from ..utils import device_utils, paths
 from ..utils.distributed import DistributedUtils
 from ..utils.logger import LoggingLevels, get_logger
 from ..utils.power_transform import PowerTransform
 from ..utils.recursive_file_analyzer import RecursiveFileAnalyzer
-
-# scipy distribution used for each non-'dataset' value of SampleArgs.distribution
-_FPEAK_DISTRIBUTIONS = {
-    'uniform': scipy.stats.uniform,
-    'loguniform': scipy.stats.loguniform,
-}
-
-# bounds (arcsec) for the largest-angular-size prompts, for a model conditioned on LAS
-_LAS_LOWER_BOUND = 6
-_LAS_UPPER_BOUND = 120
 
 # The values a model can be conditioned on that sampling prompts, by their names in the model's context: the peak flux,
 # always, and the largest angular size, if the model takes it
@@ -57,121 +44,24 @@ _HEADER_COMMENTS = {
 }
 
 
-@dataclasses.dataclass(frozen=True)
-class SampleArgs:
-    """
-    Typed, validated arguments for `sample`, loaded from a section of the program config (`paths.PROGRAM_CONFIG`).
-    What the model was trained with, and so what it is prompted with, comes from its training record instead.
-    """
-    generated_subdir: str
-    batch_size: int
-    n_samples: int
-    folder_size: int
-    timesteps: int
-    use_cpu: bool
-    preserve_values: bool
-    model_name: str
-    upper_bound: float
-    lower_bound: float
-    distribution: str
-
-    _INT_FIELDS = ('batch_size', 'n_samples', 'folder_size', 'timesteps')
-    _FLOAT_FIELDS = ('upper_bound', 'lower_bound')
-    _BOOL_FIELDS = ('use_cpu', 'preserve_values')
-    _VALID_DISTRIBUTIONS = ('dataset', 'uniform', 'loguniform')
-
-    def __post_init__(self) -> None:
-        if self.distribution not in self._VALID_DISTRIBUTIONS:
-            raise ValueError(
-                f"Unknown distribution {self.distribution!r}, expected one of {self._VALID_DISTRIBUTIONS}")
-
-    @classmethod
-    def from_config(cls, config: configparser.ConfigParser, section: str) -> "SampleArgs":
-        """
-        Build a SampleArgs from a section of a ConfigParser.
-
-        config.ini's [DEFAULT] section is shared by scripts across the project (dataset, completeness, RLF, ...),
-        so section items are filtered down to just this class's fields before construction.
-
-        Parameters
-        ----------
-        config : configparser.ConfigParser
-            The parsed config file
-        section : str
-            The section to read arguments from
-
-        Returns
-        -------
-        SampleArgs
-            The parsed and validated arguments
-
-        Raises
-        ------
-        ValueError
-            If a required key is missing from the section, or 'distribution' is not a recognised value
-        """
-        field_names = {f.name for f in dataclasses.fields(cls)}
-        raw = {k: v for k, v in config.items(section) if k in field_names}
-
-        required = {f.name for f in dataclasses.fields(cls) if f.default is dataclasses.MISSING}
-        missing = required - raw.keys()
-        if missing:
-            raise ValueError(f"Missing required config keys in section {section!r}: {sorted(missing)}")
-
-        for field in cls._INT_FIELDS:
-            raw[field] = int(raw[field])
-        for field in cls._FLOAT_FIELDS:
-            raw[field] = float(raw[field])
-        for field in cls._BOOL_FIELDS:
-            raw[field] = raw[field] == 'True'
-
-        return cls(**raw)  # __post_init__ validates 'distribution'
-
-
-def get_path_from_index(index: int,
-                        subdir: str,
-                        bin_size: int) -> Path:
-    """
-    Given an index, a subdirectory, and a bin size, this function returns the full path to the FITS file corresponding
-    to that index.
-
-    Parameters
-    ----------
-    index : int
-        The index of the image
-    subdir : str
-        The subdirectory containing the FITS files
-    bin_size : int
-        The size of each bin
-
-    Returns
-    -------
-    Path
-        The full path to the FITS file corresponding to the given index
-    """
-    lower_bound = int(math.floor((index) / bin_size) * bin_size)
-    upper_bound = int(math.ceil((index + 1) / bin_size) * bin_size) - 1
-    return paths.images_dir(subdir) / f"{lower_bound}-{upper_bound}" / f"image{index}.fits"
-
-
-def _existing_sample_indices(generated_subdir: str, n_samples: int) -> set[int]:
+def _existing_sample_indices(run: str, n_samples: int) -> set[int]:
     """
     Return the set of sample indices in [0, n_samples) that already have a FITS file on disk, so a run can skip
     regenerating them.
 
     Parameters
     ----------
-    generated_subdir : str
-        The subdirectory containing the FITS files
+    run : str
+        The run whose images to look for
     n_samples : int
-        Total number of samples for this config; only indices in [0, n_samples) are considered
+        Total number of samples in the run; only indices in [0, n_samples) are considered
 
     Returns
     -------
     set[int]
         The indices in [0, n_samples) whose FITS file already exists
     """
-    generated_images_dir = paths.images_dir(generated_subdir)
+    generated_images_dir = paths.images_dir(run)
     if not generated_images_dir.exists():
         return set()
     analyzer = RecursiveFileAnalyzer(generated_images_dir)
@@ -187,16 +77,48 @@ def _existing_sample_indices(generated_subdir: str, n_samples: int) -> set[int]:
     return {int(i) for i in scan.numbers}
 
 
-def _get_fpeak_dist(args: SampleArgs,
-                     model_sampler: sampler.Sampler,
-                     pt: PowerTransform) -> Callable[[int], np.ndarray]:
+def _draw_between(distribution: str, lower: float, upper: float, n: int) -> np.ndarray:
     """
-    Get the peak-flux sampling function for args.distribution, mapping raw values through the power transform.
+    Draw prompts from a distribution between two bounds.
+
+    Parameters
+    ----------
+    distribution : str
+        "uniform" or "loguniform"
+    lower : float
+        The lower bound
+    upper : float
+        The upper bound
+    n : int
+        How many prompts to draw
+
+    Returns
+    -------
+    np.ndarray
+        n values between lower and upper
+    """
+    if distribution == "uniform":
+        # scipy's uniform takes the lower bound and the width
+        return scipy.stats.uniform.rvs(loc=lower, scale=upper - lower, size=n)
+    if distribution == "loguniform":
+        return scipy.stats.loguniform.rvs(lower, upper, size=n)
+    raise ValueError(f"Unknown distribution {distribution!r}, expected 'uniform' or 'loguniform'")
+
+
+def _get_fpeak_dist(settings: SamplingSettings,
+                    run: str,
+                    model_sampler: sampler.Sampler,
+                    pt: PowerTransform) -> Callable[[int], np.ndarray]:
+    """
+    Get the peak-flux sampling function for settings.peak_flux_distribution, mapping raw values through the power
+    transform.
     
     Parameters
     ----------
-    args : SampleArgs
-        The arguments controlling sampling
+    settings : SamplingSettings
+        The run's sampling settings: the peak-flux distribution, and its bounds
+    run : str
+        The run being sampled, whose maxvals file the 'dataset' distribution reads
     model_sampler : sampler.Sampler
         The model sampler to use for 'dataset' distribution
     pt : PowerTransform
@@ -208,18 +130,14 @@ def _get_fpeak_dist(args: SampleArgs,
     Callable[[int], np.ndarray]
         A function that takes an integer n and returns an array of n sampled peak fluxes in the transformed space
     """
-    assert args.distribution in _FPEAK_DISTRIBUTIONS or args.distribution == 'dataset', \
-        f"Unknown distribution {args.distribution!r}, expected one of {list(_FPEAK_DISTRIBUTIONS.keys()) + ['dataset']}"
-
-    if args.distribution == 'dataset':
+    if settings.peak_flux_distribution == 'dataset':
         return model_sampler.get_fpeak_model_dist(
             train_set_path=None,
-            max_vals=paths.maxvals_file(args.generated_subdir))
-
-    scipy_dist = _FPEAK_DISTRIBUTIONS[args.distribution]
+            max_vals=paths.maxvals_file(run))
 
     def fpeak_model_dist(n: int) -> np.ndarray:
-        values = scipy_dist.rvs(args.lower_bound, args.upper_bound, size=n)
+        values = _draw_between(settings.peak_flux_distribution, settings.peak_flux_lower_bound,
+                               settings.peak_flux_upper_bound, n)
         return pt.transform(np.asarray(values))
     return fpeak_model_dist
 
@@ -253,7 +171,7 @@ def _context_names(record: TrainingRecord, model_name: str) -> list[str]:
     return names
 
 
-def _load_sampling_model(args: SampleArgs, model_sampler: sampler.Sampler) -> torch.nn.Module:
+def _load_sampling_model(model_name: str, use_cpu: bool, model_sampler: sampler.Sampler) -> torch.nn.Module:
     """
     Load the trained model once and place it on its device, so the sampling loop can reuse a single resident model.
 
@@ -265,8 +183,10 @@ def _load_sampling_model(args: SampleArgs, model_sampler: sampler.Sampler) -> to
 
     Parameters
     ----------
-    args : SampleArgs
-        The arguments controlling sampling; ``model_name`` selects the model and ``use_cpu`` suppresses GPU placement
+    model_name : str
+        The model to load
+    use_cpu : bool
+        Whether to keep the model on the CPU rather than place it on the GPUs
     model_sampler : sampler.Sampler
         The sampler whose device settings the placement should match
 
@@ -275,66 +195,39 @@ def _load_sampling_model(args: SampleArgs, model_sampler: sampler.Sampler) -> to
     torch.nn.Module
         The loaded model, placed and in eval mode, ready to be passed to ``quick_sample(model=...)``
     """
-    model = model_utils.load_model(args.model_name)
-    if not args.use_cpu:
+    model = model_utils.load_model(model_name)
+    if not use_cpu:
         model, _ = device_utils.distribute_model(model, model_sampler.settings["n_devices"])
     model = model.eval()
     # Compile the resident model once here rather than in quick_sample: this entrypoint calls quick_sample once per batch
     # with distribute_model=False, so compiling inside quick_sample would re-trace every batch.
-    if not args.use_cpu:
+    if not use_cpu:
         model = model_utils.maybe_compile_model(model, enabled=model_sampler.settings.get("compile_model", False))
     return model
 
 
-def _normalise_image(image: np.ndarray) -> np.ndarray:
-    """
-    Rescale image to [0, 1], clipping negative values to 0 first. Returns the image unchanged if it's constant,
-    since min-max scaling is undefined (would divide by zero) in that case.
-    
-    Parameters
-    ----------
-    image : np.ndarray
-        The image to normalise
-    
-    Returns
-    -------
-    np.ndarray
-        The normalised image
-    """
-    im_max = np.max(image)
-    im_min = np.min(image)
-    if im_max == im_min:
-        return image
-    if im_min < 0:
-        image = np.where(image > 0, image, 0)
-    return (image - im_min) / (im_max - im_min)
-
-
-def _save_generated_image(sample_index: int,
+def _save_generated_image(run: str,
+                          sample_index: int,
                           image: np.ndarray,
-                          headers: dict[str, tuple[float, str]],
-                          args: SampleArgs) -> None:
+                          headers: dict[str, tuple[float, str]]) -> None:
     """
-    Normalise (if requested) and save a single generated image to the FITS path for exactly `sample_index`, on the sky
-    grid in _GRID_HEADERS, skipping the write if that file already exists.
+    Save a single generated image, in Jy/beam, to the FITS path for exactly `sample_index` in the run, on the sky grid
+    in _GRID_HEADERS, skipping the write if that file already exists.
 
     Parameters
     ----------
+    run : str
+        The run the image belongs to
     sample_index : int
         The index to save the image at
     image : np.ndarray
         The image to save
     headers : dict[str, tuple[float, str]]
         The image's FITS headers, each a value and its comment: its prompts (see _HEADER_COMMENTS)
-    args : SampleArgs
-        The arguments controlling sampling, used to determine the subdirectory and bin size for saving
     """
-    if not args.preserve_values:
-        image = _normalise_image(image)
-
     # Write to exactly this index. Each worker owns a disjoint set of indices (index % total_workers == task_id), so
     # this slot belongs to this worker alone, even where two workers' indices fall in the same bin folder. 
-    full_image_path = get_path_from_index(sample_index, args.generated_subdir, args.folder_size)
+    full_image_path = paths.generated_image_file(run, sample_index, create=True)
     
     # This check is a cheap idempotency guard: the to-do list already excludes indices present at startup, so this only
     # skips a slot a re-run of this same worker already refilled.
@@ -343,28 +236,37 @@ def _save_generated_image(sample_index: int,
     hdu = fits.PrimaryHDU(image)
     hdu.header.update(_GRID_HEADERS)
     hdu.header.update(headers)
-    full_image_path.parent.mkdir(parents=True, exist_ok=True)
     hdu.writeto(full_image_path)
 
 
-def sample(args: SampleArgs):
+def sample(run: str, model_name: str, batch_size: int, use_cpu: bool) -> None:
     """
-    A function to sample images according to the LOFAR model with certain parameters. This function can be distributed
-    across multiple nodes, and it will save the generated images to disk as they are created.
+    Sample a run's images from a model, with the sampling settings frozen into the run's folder, saving each image as it
+    is made. It can be distributed across many nodes, each filling its share of the images the run doesn't have yet, so
+    it also resumes a run that stopped partway.
 
     Parameters
     ----------
-    args : SampleArgs
-        The arguments controlling sampling
+    run : str
+        The run to sample
+    model_name : str
+        The model to sample from. It is recorded in the run's frozen settings when the run is first sampled, and must
+        match them after that.
+    batch_size : int
+        How many images each device samples at once
+    use_cpu : bool
+        Whether to sample on the CPU rather than the GPUs
     """
     logger = get_logger(__name__, LoggingLevels.DEBUG.value)
 
     # What the model was trained with: the pixel transform the Sampler inverts so images are in Jy/beam, and the
-    # transform fitted to each value it is conditioned on, which maps a physical prompt to the value the model takes
-    record = TrainingRecord.load(args.model_name)
-    context_names = _context_names(record, args.model_name)
-    model_sampler = sampler.Sampler(n_samples=args.batch_size,
-                                    timesteps=args.timesteps,
+    # transform fitted to each value it is conditioned on, which maps a physical prompt to the value the model takes.
+    # Read before the run is frozen, so a model that can't be sampled is never recorded as the run's model.
+    record = TrainingRecord.load(model_name)
+    context_names = _context_names(record, model_name)
+    settings = SamplingSettings.load(paths.run_dir(run), overrides={"model": model_name})
+    model_sampler = sampler.Sampler(n_samples=batch_size,
+                                    timesteps=settings.timesteps,
                                     pixel_transform=record.pixel_transform)
 
     # Split the work by INTERLEAVING indices rather than handing each worker a contiguous block. Worker w of W owns
@@ -373,8 +275,8 @@ def sample(args: SampleArgs):
     du = DistributedUtils()
     n_workers = du.get_task_count()
     worker_num = du.get_task_id()
-    existing = _existing_sample_indices(args.generated_subdir, args.n_samples)
-    todo = [i for i in range(worker_num, args.n_samples, n_workers) if i not in existing]
+    existing = _existing_sample_indices(run, settings.n_samples)
+    todo = [i for i in range(worker_num, settings.n_samples, n_workers) if i not in existing]
     n_samples_to_generate = len(todo)
     logger.info(f'Worker {worker_num}/{n_workers}: {n_samples_to_generate} indices to generate')
     if n_samples_to_generate == 0:
@@ -383,53 +285,57 @@ def sample(args: SampleArgs):
 
     # The distribution of peak-flux prompts, standardised as the model takes them
     peak_transform = record.context_transforms[_PEAK_CONTEXT]
-    fpeak_model_dist = _get_fpeak_dist(args, model_sampler, peak_transform)
+    fpeak_model_dist = _get_fpeak_dist(settings, run, model_sampler, peak_transform)
 
     # Loaded once, after the nothing-to-do early return above, and reused for every batch below
-    model = _load_sampling_model(args, model_sampler)
+    model = _load_sampling_model(model_name, use_cpu, model_sampler)
 
     # Generate the samples, filling this worker's to-do indices in order
     generated = 0
     while generated < n_samples_to_generate:
-        batch_size = min(args.batch_size, n_samples_to_generate - generated)
+        n_batch = min(batch_size, n_samples_to_generate - generated)
         # Each prompt, standardised as the model takes it, and the values the FITS headers record: the peak flux both
         # as the model takes it and in Jy/beam, and the LAS in arcsec
-        peak_standardised = fpeak_model_dist(batch_size)
+        peak_standardised = fpeak_model_dist(n_batch)
         standardised = {_PEAK_CONTEXT: peak_standardised}
         headers = {"FXSCLD": peak_standardised, "PEAKJY": peak_transform.inverse_transform(peak_standardised)}
         if _LAS_CONTEXT in context_names:
-            las_physical = scipy.stats.uniform.rvs(
-                _LAS_LOWER_BOUND, _LAS_UPPER_BOUND - _LAS_LOWER_BOUND, size=batch_size)
+            las_physical = _draw_between(settings.las_distribution, settings.las_lower_bound, settings.las_upper_bound,
+                                         n_batch)
             standardised[_LAS_CONTEXT] = record.context_transforms[_LAS_CONTEXT].transform(las_physical)
             headers["LASIZE"] = las_physical
         context = np.stack([standardised[name] for name in context_names], axis=1)
 
         # distribute_model=False because the model is already loaded and placed - it also stops quick_sample
         # moving the model back to the CPU after each batch
-        samples = model_sampler.quick_sample(f"{args.model_name}",
+        samples = model_sampler.quick_sample(model_name,
                                              model=model,
                                              context=torch.from_numpy(context),
-                                             n_samples=batch_size,
+                                             n_samples=n_batch,
                                              distribute_model=False)
 
         # Each generated image goes to its assigned index from the to-do list. generated is the base offset into todo
         # for this batch, so todo[generated + i] is index i's target slot.
         for i in range(samples.shape[0]):
             image_headers = {key: (float(values[i]), _HEADER_COMMENTS[key]) for key, values in headers.items()}
-            _save_generated_image(todo[generated + i], samples[i, -1, 0, :, :], image_headers, args)
-        generated += batch_size
+            _save_generated_image(run, todo[generated + i], samples[i, -1, 0, :, :], image_headers)
+        generated += n_batch
         logger.info(f'Worker {worker_num}/{n_workers} generated {generated}/{n_samples_to_generate}')
 
 
 if __name__ == '__main__':
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config",
-                        help=f"Which config to use for image generation, as defined in {paths.PROGRAM_CONFIG.name}",
-                        type=str)
+    parser = argparse.ArgumentParser(
+        description=f"Sample a run's images from a model, with {paths.SAMPLING_CONFIG.name} frozen into the run's "
+                    "folder")
+    parser.add_argument("run", help="The run to sample, by its folder name (paths.run_dir)")
+    parser.add_argument("--model", required=True,
+                        help="The model to sample from, by its folder name (paths.model_dir). Recorded in the run when "
+                             "it is first sampled; a run already sampled takes only that model.")
+    parser.add_argument("--batch-size", type=int, default=80,
+                        help="How many images each device samples at once (default: %(default)s)")
+    parser.add_argument("--cpu", action="store_true", help="Sample on the CPU rather than the GPUs")
     cli_args = parser.parse_args()
+    if cli_args.batch_size < 1:
+        parser.error(f"--batch-size must be >= 1, got {cli_args.batch_size}")
 
-    config = configparser.ConfigParser()
-    config.read(paths.PROGRAM_CONFIG)
-    args = SampleArgs.from_config(config, cli_args.config)
-
-    sample(args)
+    sample(cli_args.run, cli_args.model, cli_args.batch_size, cli_args.cpu)
