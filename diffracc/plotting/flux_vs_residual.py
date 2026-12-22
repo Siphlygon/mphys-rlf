@@ -10,27 +10,26 @@ from ..utils.power_transform import PowerTransform
 
 logger = get_logger( __name__ )
 
-def plot_flux_vs_residuals( config_name: str ):
+def plot_flux_vs_residuals( run: str, dataset: str ):
     """
-    A function to plot the transformed peak fluxes against the summed positive residuals for the dataset and generated
-    images, for comparison.
+    A function to plot the transformed peak fluxes against the summed positive residuals for a run's generated images
+    and a training dataset's DR2 cutouts, for comparison.
 
     Parameters
     ----------
-    config_name : str
-        The name of the config to use for the analysis, as defined in utils.paths.PROGRAM_CONFIG
+    run : str
+        The run whose generated images are plotted
+    dataset : str
+        The training dataset whose DR2 cutouts are plotted
     """
-    config = paths.config[ config_name ]
-    config_data_arrays = ImageDataArrays( config_name )
+    data = ImageDataArrays( run=run, dataset=dataset )
 
-    for subdir, color, data_arrays in zip( [ config[ 'generated_subdir' ], config[ 'dataset_subdir' ] ],
-                                          [ 'g', 'b' ],
-                                          [ config_data_arrays.generated_data, config_data_arrays.dataset_data ] ):
-        # Fitted to the training set's peak fluxes if the run has them, else to these images' own
-        maxvals_file = paths.maxvals_file( subdir )
-        pt = PowerTransform.fit( np.load( maxvals_file ) if maxvals_file.exists()
-                                 else np.max( data_arrays.images, axis=(1,2) ) )
+    # One transform for both sides, fitted to the dataset's peak fluxes in Jy/beam: its images' brightest pixels, the
+    # values the model's peak-flux transform was fitted to in training
+    pt = PowerTransform.fit( data.dataset_data.peak_fluxes / 1000 )
 
+    for subdir, color, data_arrays in zip( [ run, paths.DR2 ], [ 'g', 'b' ],
+                                          [ data.generated_data, data.dataset_data ] ):
         #Select for peak flux >0.5 mJy
         valid = data_arrays.peak_fluxes > 0.5
         data_arrays.peak_fluxes = data_arrays.peak_fluxes[ valid ]
@@ -63,10 +62,8 @@ def plot_flux_vs_residuals( config_name: str ):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument( "--config",
-                        help=f"Which config to to use for Dataset/Generated subdirs, as defined in"
-                        f" {paths.PROGRAM_CONFIG.name}",
-                        type=str )
+    parser.add_argument( "run", help="The run whose generated images are plotted" )
+    parser.add_argument( "--dataset", required=True, help="The training dataset whose DR2 cutouts are plotted" )
     args = parser.parse_args()
 
-    plot_flux_vs_residuals(args.config)
+    plot_flux_vs_residuals(args.run, args.dataset)

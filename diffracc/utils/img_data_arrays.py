@@ -18,7 +18,6 @@ from ..las.angular_size_estimator import AngularSizeEstimator
 from ..utils import paths
 from .distributed import DistributedUtils
 from .logger import get_logger
-from .power_transform import PowerTransform
 from .recursive_file_analyzer import (
     RecursiveFileAnalyzer,
     get_fits_primaryhdu_data,
@@ -77,49 +76,58 @@ class NamedArrays(NamedTuple):
 
 class ImageDataArrays:
     """
-    A class to collect unscaled (physical units) image data arrays for images in subdirs from the original files and
-    from the PyBDSF analysis, which is used for calculating the completeness correction.
+    A class to collect unscaled (physical units) image data arrays from the original files and from the PyBDSF
+    analysis, which is used for calculating the completeness correction. There are two sides: a run's generated images
+    (the 'generated' side), and the DR2 cutouts of a training dataset (the 'dataset' side), whose images and LAS come
+    from the dataset's HDF5 file and whose PyBDSF outputs are DR2's.
     """
 
     def __init__(self,
-                 config_name: str,
+                 run: str | None = None,
+                 dataset: str | None = None,
                  load_from_files: bool = True,
-                 mmap_mode: Literal['r+', 'r', 'w+', 'c'] | None = None,
-                 only: Literal['generated', 'dataset'] | None = None):
+                 mmap_mode: Literal['r+', 'r', 'w+', 'c'] | None = None):
         """
-        Initializes the ImageDataArrays class by loading or generating the necessary numpy arrays for the specified
-        subdirectories based on the provided configuration. If load_from_files is True, it attempts to load the arrays
-        from existing numpy files; otherwise, it generates the arrays from the original files and saves them to disk.
+        Initializes the ImageDataArrays class by loading or generating the necessary numpy arrays for each side named.
+        If load_from_files is True, it attempts to load the arrays from existing numpy files; otherwise, it generates
+        the arrays from the original files and saves them to disk.
 
         Parameters
         ----------
-        config_name : str
-            The name of the configuration to use from the config.ini file, which will determine which subdir to use and
-            where to save the numpy arrays. The config file is expected to be in the same directory as the program and
-            named config.ini, and the subdir should be specified in the config file under the key 'generated_subdir' or
-            'dataset_subdir' depending on which subdir is being used.
+        run : str | None, optional
+            The run whose generated images make the 'generated' side, by default None (no generated side). Its arrays
+            are cached in the run's cache folder (`paths.cache_dir`).
+        dataset : str | None, optional
+            The training dataset whose DR2 cutouts make the 'dataset' side, by default None (no dataset side). Its
+            arrays are cached in the dataset's cache folder (`paths.dataset_cache_dir`).
         load_from_files : bool, optional
             Whether to attempt loading from existing numpy files, by default True
         mmap_mode : Literal['r+', 'r', 'w+', 'c'] | None, optional
             The memory mapping mode for loading numpy arrays, by default None
-        only : Literal['generated', 'dataset'] | None, optional
-            Build or load only one side of the config, leaving the other side's attribute as None, by default None
-            (both). Use it when a consumer needs one side only (e.g. completeness on the generated images), so the
-            other side's PyBDSF outputs and dataset neither need to exist nor get loaded.
+
+        Raises
+        ------
+        ValueError
+            If neither a run nor a dataset is given.
         """
         self.logger = get_logger(__name__, logging.DEBUG)
         self.du = DistributedUtils()
-        self.config = paths.config[config_name]
 
-        if only not in (None, 'generated', 'dataset'):
-            raise ValueError(f"only must be None, 'generated' or 'dataset', got {only!r}")
+        if run is None and dataset is None:
+            raise ValueError("ImageDataArrays needs a run, a dataset, or both")
+        self.run = run
+        self.dataset = dataset
 
         self.generated_data: SubdirData | None = None
         self.dataset_data: SubdirData | None = None
 
-        sides = {'generated': self.config['generated_subdir'], 'dataset': self.config['dataset_subdir']}
-        if only is not None:
-            sides = {only: sides[only]}
+        # Each side named, by the subdir its PyBDSF outputs are in. A side not named is neither built nor loaded, so its
+        # PyBDSF outputs and files need not exist.
+        sides = {}
+        if run is not None:
+            sides['generated'] = run
+        if dataset is not None:
+            sides['dataset'] = paths.DR2
 
         any_dirty = False
 
@@ -157,20 +165,20 @@ class ImageDataArrays:
     # ---------- CACHE LOCATION ----------
     def _uses_dataset_h5(self, subdir: str) -> bool:
         """
-        Whether a subdir's arrays come from the configured HDF5 dataset: true for the dataset subdir unless
-        train_data_path is 'None' (the dr2 cutouts, which have no dataset h5 file).
+        Whether a subdir's arrays come from the training dataset's HDF5 file: true for DR2, the dataset side, whose
+        images and LAS are the dataset's, and false for a run.
 
         Parameters
         ----------
         subdir : str
-            The subdirectory name.
+            The subdirectory name: a run, or DR2.
 
         Returns
         -------
         bool
-            Whether the subdir's dataset arrays are read from the configured HDF5 file.
+            Whether the subdir's dataset arrays are read from the dataset's HDF5 file.
         """
-        return subdir == self.config['dataset_subdir'] and self.config['train_data_path'] != 'None'
+        return subdir == paths.DR2
 
 
     def _cache_dir(self, subdir: str) -> Path:
@@ -178,14 +186,14 @@ class ImageDataArrays:
         The directory a subdir's cached arrays are saved to and loaded from.
 
         Arrays read from an HDF5 dataset are cached per dataset, in the dataset's cache folder
-        (`paths.dataset_cache_dir`). Configs share a dataset subdir but not a training set, so caching on the subdir
-        alone would hand every config the arrays of whichever dataset happened to be cached first. Everything else is
-        cached in the subdir's cache folder (`paths.cache_dir`).
+        (`paths.dataset_cache_dir`). Datasets share DR2's PyBDSF outputs but not their images, so caching on DR2 alone
+        would hand every dataset the arrays of whichever dataset happened to be cached first. A run's arrays are cached
+        in the run's cache folder (`paths.cache_dir`).
 
         Parameters
         ----------
         subdir : str
-            The subdirectory name.
+            The subdirectory name: a run, or DR2.
 
         Returns
         -------
@@ -193,7 +201,7 @@ class ImageDataArrays:
             The cache directory for the subdir.
         """
         if self._uses_dataset_h5(subdir):
-            return paths.dataset_cache_dir(paths.dataset_name(self.config['train_data_path']))
+            return paths.dataset_cache_dir(self.dataset)
         return paths.cache_dir(subdir)
 
 
@@ -244,7 +252,7 @@ class ImageDataArrays:
         subdir : str
             The name of the subdirectory to gather arrays for.
         use_dataset_h5 : bool
-            Whether to read dataset arrays from the configured HDF5 file rather than individual FITS files (and,
+            Whether to read dataset arrays from the dataset's HDF5 file rather than a run's FITS files (and,
             correspondingly, skip the PyBDSF-catalog source, since it is only needed to estimate LAS for the
             non-HDF5 case).
 
@@ -343,19 +351,15 @@ class ImageDataArrays:
                              subdir: str) -> tuple[np.ndarray, np.ndarray]:
         """
         Compute the peak flux (mJy) for the aligned images, together with each image's raw maximum pixel value. The
-        two data sources encode peak flux differently: HDF5 dataset images are already in physical units, so the
-        peak flux is just the image max; images from individual FITS files store peak flux as a power-transformed,
-        normalised value that must be inverted through the peak-flux power transform the model was trained with. That
-        transform is fitted to the training set's peak fluxes, in the run's maxvals file (`paths.maxvals_file`, written
-        by `diffracc.dataset_prep.save_dataset_maxvals`); without it this raises rather than fitting the transform to
-        these images' own maxima, which would silently mis-scale every peak flux.
+        two data sources give peak flux differently: for HDF5 dataset images it is the image max, and a run's images
+        each record the peak-flux prompt they were sampled with, in Jy/beam (their PEAKJY header).
 
         Parameters
         ----------
         aligned : dict[str, np.ndarray]
             The aligned arrays from all sources, keyed by array name.
         use_dataset_h5 : bool
-            Whether the dataset arrays were read from the configured HDF5 file rather than individual FITS files (and,
+            Whether the dataset arrays were read from the dataset's HDF5 file rather than a run's FITS files (and,
             correspondingly, whether the LAS values were read from the HDF5 file rather than estimated from the PyBDSF
             catalogs).
         subdir : str
@@ -374,8 +378,7 @@ class ImageDataArrays:
         if use_dataset_h5:
             peak_fluxes_mjy = image_max * 1000
         else:
-            pt = PowerTransform.fit(np.load(paths.maxvals_file(subdir)))
-            peak_fluxes_mjy = pt.inverse_transform(aligned['peak_fluxes_transformed']) * 1000
+            peak_fluxes_mjy = aligned['peak_fluxes_jy'] * 1000
 
         return peak_fluxes_mjy, image_max
 
@@ -385,9 +388,9 @@ class ImageDataArrays:
                            aligned: dict[str, np.ndarray],
                            use_dataset_h5: bool) -> SubdirData:
         """
-        Turn the aligned, still-normalised arrays into a SubdirData of physical units (mJy), applying the per-image
-        scale factor recovered from the peak flux if do_unscaling is enabled for this config (e.g. for normalised
-        Martinez data).
+        Turn the aligned arrays into a SubdirData in mJy, scaling each image, and its PyBDSF arrays, by the factor that
+        takes its brightest pixel to its peak flux. For a run's images the peak flux is the prompt each was sampled
+        with, so each is scaled to match its prompt.
         
         Parameters
         ----------
@@ -396,7 +399,7 @@ class ImageDataArrays:
         aligned : dict[str, np.ndarray]
             The aligned arrays from all sources, keyed by array name.
         use_dataset_h5 : bool
-            Whether the dataset arrays were read from the configured HDF5 file rather than individual FITS files (and,
+            Whether the dataset arrays were read from the dataset's HDF5 file rather than a run's FITS files (and,
             correspondingly, whether the LAS values were read from the HDF5 file rather than estimated from the PyBDSF
             catalogs).
         
@@ -407,11 +410,8 @@ class ImageDataArrays:
         """
         peak_fluxes_mjy, image_max = self._compute_peak_fluxes(aligned, use_dataset_h5, subdir)
 
-        if self.config['do_unscaling'] == 'True':
-            # Scale from current image maxes (~1) to what the values should be as per peak fluxes
-            image_scale_factors = peak_fluxes_mjy / image_max
-        else:
-            image_scale_factors = np.ones(aligned['images'].shape[0])
+        # Scale from current image maxes to what the values should be as per peak fluxes
+        image_scale_factors = peak_fluxes_mjy / image_max
 
         data = SubdirData()
         data.images = aligned['images'] * image_scale_factors[:, np.newaxis, np.newaxis]
@@ -526,8 +526,9 @@ class ImageDataArrays:
         NamedArrays
             The named dataset arrays and the indexes they correspond to.
         """
-        self.logger.debug(f'Using h5 dataset {self.config["train_data_path"]}')
-        with h5py.File(self.config['train_data_path'], 'r') as train_data:
+        h5 = paths.dataset_h5(self.dataset)
+        self.logger.debug(f'Using h5 dataset {h5}')
+        with h5py.File(h5, 'r') as train_data:
             images = train_data['images'][:]
             data_inds = train_data['indices'][:]
             las_values = train_data['cat_info']['LAS'][:]
@@ -536,15 +537,15 @@ class ImageDataArrays:
 
     def get_dataset_arrays_from_files(self, subdir: str) -> NamedArrays:
         """
-        Get the dataset arrays for a specific subdirectory from individual files, notably:
+        Get the dataset arrays for a run from its generated FITS files, notably:
 
         - images: The images obtained from the individual files.
-        - peak_fluxes_transformed: The transformed peak flux values obtained from the individual files.
+        - peak_fluxes_jy: The peak-flux prompt each image was sampled with, in Jy/beam (its PEAKJY header).
 
         Parameters
         ----------
         subdir : str
-            The name of the subdirectory where the dataset arrays will be retrieved from.
+            The run whose generated images the dataset arrays will be retrieved from.
 
         Returns
         -------
@@ -557,11 +558,11 @@ class ImageDataArrays:
                                              pattern=r'.*?\D+(\d+)\.fits$',
                                              return_nums=True)
 
-        peak_fluxes_tr = rfa.run_pipeline(function=get_fits_primaryhdu_header,
+        peak_fluxes_jy = rfa.run_pipeline(function=get_fits_primaryhdu_header,
                                           pattern=r'.*?\D+(\d+)\.fits$',
-                                          key='FXSCLD').results
+                                          key='PEAKJY').results
 
-        arrays = {'images': images, 'peak_fluxes_transformed': peak_fluxes_tr}
+        arrays = {'images': images, 'peak_fluxes_jy': peak_fluxes_jy}
         return NamedArrays(arrays, data_inds, 'fits_files')
 
 
@@ -600,9 +601,8 @@ class ImageDataArrays:
         only_subdirs : set[str] | None, optional
             Which specific subdirectories to save arrays for, by default None
         """
-        for subdir_data, subdir in zip([self.dataset_data, self.generated_data],
-                                       [self.config['dataset_subdir'], self.config['generated_subdir']]):
-            # A side that was not built (see `only` in __init__) has nothing to save
+        for subdir_data, subdir in zip([self.dataset_data, self.generated_data], [paths.DR2, self.run]):
+            # A side that was not named (see __init__) has nothing to save
             if subdir_data is None:
                 continue
             if only_subdirs is not None and subdir not in only_subdirs:
@@ -630,16 +630,13 @@ class ImageDataArrays:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config",
-                        help=f"Which config to use for image data arrays, as defined in {paths.PROGRAM_CONFIG.name}",
-                        type=str)
-    parser.add_argument("--only",
-                        help="Build only one side of the config, 'generated' or 'dataset' (default: both)",
-                        choices=['generated', 'dataset'],
-                        default=None)
+    parser = argparse.ArgumentParser(description="Build and cache the image data arrays of a run, a dataset, or both")
+    parser.add_argument("--run", help="The run whose generated images make the 'generated' side")
+    parser.add_argument("--dataset", help="The training dataset whose DR2 cutouts make the 'dataset' side")
     args = parser.parse_args()
+    if args.run is None and args.dataset is None:
+        parser.error("give --run, --dataset, or both")
 
     # constructing the object saves the numpy arrays if they don't exist
-    ImageDataArrays(args.config, only=args.only)
+    ImageDataArrays(run=args.run, dataset=args.dataset)
     print("done")

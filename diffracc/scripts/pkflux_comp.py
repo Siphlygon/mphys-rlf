@@ -5,7 +5,6 @@ import numpy as np
 from astropy.io import fits
 
 from ..utils import paths
-from ..utils.power_transform import PowerTransform
 
 
 def main(args):
@@ -18,16 +17,14 @@ def main(args):
         Command-line arguments containing the subdirectory path.
     """
     img_directory = paths.images_dir(args.subdir)
-    power_transformer = PowerTransform.fit(np.load(paths.maxvals_file(args.subdir)))
 
     peak_fluxes_conditioned = []
     peak_fluxes_from_imgs = []
 
     for img_path in img_directory.rglob("*.fits"):
         with fits.open(img_path) as hdul:
-            flux_scaled = hdul[0].header['FXSCLD']
+            peak_flux_conditioned = hdul[0].header['PEAKJY']
             peak_flux_from_img = np.max(hdul[0].data)
-        peak_flux_conditioned = power_transformer.inverse_transform(np.array([flux_scaled]))
 
         peak_fluxes_from_imgs.append(peak_flux_from_img)
         peak_fluxes_conditioned.append(peak_flux_conditioned)

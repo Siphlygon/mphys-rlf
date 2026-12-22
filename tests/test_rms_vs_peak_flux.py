@@ -2,7 +2,6 @@
 import numpy as np
 
 from diffracc.plotting import rms_vs_peak_flux as rvp
-from diffracc.utils import paths
 
 
 class _FakeSubdirData:
@@ -19,8 +18,11 @@ def _residual_images_with_std(stds: list[float]) -> np.ndarray:
 
 
 class _FakeImageDataArrays:
-    """A fake object to simulate the ImageDataArrays class."""
-    def __init__(self, config_name: str):
+    """A fake object to simulate the ImageDataArrays class, recording the names it is given in `given`."""
+    given = []
+
+    def __init__(self, run: str, dataset: str):
+        _FakeImageDataArrays.given.append((run, dataset))
         self.generated_data = _FakeSubdirData(peak_fluxes=np.array([1.0, 2.0]),
                                               residual_images=_residual_images_with_std([0.1, 0.2]))
         self.dataset_data = _FakeSubdirData(peak_fluxes=np.array([3.0, 4.0]),
@@ -32,21 +34,29 @@ class TestPlotRmsVsPeakFlux:
 
     def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path):
         """Test that the function runs without error and saves a figure."""
-        monkeypatch.setattr(paths, "config", {"my_config": {"dataset_subdir": "dset", "generated_subdir": "gen"}})
         monkeypatch.setattr(rvp, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)
 
-        rvp.plot_rms_vs_peak_flux("my_config")
+        rvp.plot_rms_vs_peak_flux("gen", "clean")
 
         assert (tmp_path / "peak_vs_rms.png").exists()
 
-    def test_plots_std_of_residual_images_against_peak_flux(self, monkeypatch, tmp_path):
-        """Test that the plot correctly shows the standard deviation of residual images against peak flux."""
-        monkeypatch.setattr(paths, "config", {"my_config": {"dataset_subdir": "dset", "generated_subdir": "gen"}})
+    def test_loads_the_run_and_the_dataset_named(self, monkeypatch, tmp_path):
+        """Test that the arrays loaded are those of the run and the dataset the function is given."""
+        monkeypatch.setattr(_FakeImageDataArrays, "given", [])
         monkeypatch.setattr(rvp, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)
 
-        rvp.plot_rms_vs_peak_flux("my_config")
+        rvp.plot_rms_vs_peak_flux("gen", "clean")
+
+        assert _FakeImageDataArrays.given == [("gen", "clean")]
+
+    def test_plots_std_of_residual_images_against_peak_flux(self, monkeypatch, tmp_path):
+        """Test that the plot correctly shows the standard deviation of residual images against peak flux."""
+        monkeypatch.setattr(rvp, "ImageDataArrays", _FakeImageDataArrays)
+        monkeypatch.chdir(tmp_path)
+
+        rvp.plot_rms_vs_peak_flux("gen", "clean")
 
         import matplotlib.pyplot as plt
         ax = plt.gca()

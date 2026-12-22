@@ -250,17 +250,18 @@ class TestSample:
         assert ((peak_jy >= 1e-2) & (peak_jy <= 1.01e-2)).all()
         np.testing.assert_allclose(_context()[:, 0], _PEAK_TRANSFORM.transform(peak_jy))
 
-    def test_headers_record_the_peak_prompt_both_as_the_model_takes_it_and_in_jy(self, patched_sample_deps):
+    def test_headers_record_the_peak_prompt_in_jy_alone(self, patched_sample_deps):
         """
-        Test that FXSCLD is the peak-flux prompt exactly as the model was given it, and PEAKJY the same prompt in
-        Jy/beam through the recorded transform's inverse, here for the 'dataset' distribution, which draws standardised
-        values.
+        Test that PEAKJY is the peak-flux prompt the model was given, in Jy/beam through the recorded transform's
+        inverse, here for the 'dataset' distribution, which draws standardised values. The standardised value is not
+        recorded: the model's training record gives it from PEAKJY.
         """
         _sample(n_samples=1, batch_size=1, peak_flux_distribution="dataset")
 
         header = _saved_headers()[0]
-        assert header["FXSCLD"] == _context()[0, 0] == 0.5
+        assert _context()[0, 0] == 0.5
         assert header["PEAKJY"] == pytest.approx(float(_PEAK_TRANSFORM.inverse_transform(0.5)))
+        assert "FXSCLD" not in header
 
     def test_headers_carry_their_comments_in_full(self, patched_sample_deps):
         """
@@ -325,7 +326,8 @@ class TestSample:
         headers = _saved_headers()
         las_arcsec = np.array([header["LASIZE"] for header in headers])
         np.testing.assert_allclose(_context()[:, 0], _LAS_TRANSFORM.transform(las_arcsec))
-        np.testing.assert_allclose(_context()[:, 1], [header["FXSCLD"] for header in headers])
+        np.testing.assert_allclose(_context()[:, 1],
+                                   _PEAK_TRANSFORM.transform(np.array([header["PEAKJY"] for header in headers])))
 
     @pytest.mark.parametrize("context_transforms", [
         {"las_values_tr": _LAS_TRANSFORM},

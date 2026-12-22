@@ -351,13 +351,13 @@ COMPLETENESS_KINDS = ("flux", "size")
 
 def completeness_dir(run: str, kind: str, create: bool = False) -> Path:
     """
-    The folder of one kind of completeness estimated for a run, or for DR2: the completeness settings frozen for it,
-    and the results they produced.
+    The folder of one kind of completeness estimated for a run: the completeness settings frozen for it, and the results
+    they produced.
 
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name. DR2 is not a run: completeness is estimated from generated images only.
     kind : str
         "flux" (completeness binned by flux) or "size" (binned by flux and size).
     create : bool, optional
@@ -366,17 +366,17 @@ def completeness_dir(run: str, kind: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The completeness folder: ``RUN_PARENT/<run>/completeness/<kind>``, or for DR2
-        ``DR2_PARENT/completeness/<kind>``.
+        The completeness folder: ``RUN_PARENT/<run>/completeness/<kind>``.
 
     Raises
     ------
     ValueError
-        If kind is not one of the kinds of completeness.
+        If kind is not one of the kinds of completeness, or run is DR2, DR2's cutout folder name, or not a plain
+        folder name.
     """
     if kind not in COMPLETENESS_KINDS:
         raise ValueError(f"completeness kind must be one of {COMPLETENESS_KINDS}, got {kind!r}")
-    return _dir(_run_or_dr2_dir(run) / "completeness" / kind, create)
+    return _dir(run_dir(run) / "completeness" / kind, create)
 
 
 def completeness_fit_file(run: str, kind: str, create: bool = False) -> Path:
@@ -387,7 +387,7 @@ def completeness_fit_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         "flux" or "size" (see completeness_dir).
     create : bool, optional
@@ -408,7 +408,7 @@ def completeness_binned_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         "flux" or "size" (see completeness_dir).
     create : bool, optional
@@ -429,7 +429,7 @@ def completeness_mocks_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         "flux" or "size" (see completeness_dir).
     create : bool, optional
@@ -450,7 +450,7 @@ def completeness_plot_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         "flux" or "size" (see completeness_dir).
     create : bool, optional
@@ -466,13 +466,13 @@ def completeness_plot_file(run: str, kind: str, create: bool = False) -> Path:
 
 def rlf_dir(run: str, kind: str, create: bool = False) -> Path:
     """
-    The folder of the RLF corrected by one kind of completeness estimated for a run, or for DR2: the RLF and cosmology
-    settings frozen for it, and the results they produced.
+    The folder of the RLF corrected by one kind of completeness estimated for a run: the RLF and cosmology settings
+    frozen for it, and the results they produced.
 
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name. DR2 is not a run, and has no completeness to correct an RLF by.
     kind : str
         The kind of completeness the RLF is corrected by (see completeness_dir): "flux" or "size".
     create : bool, optional
@@ -481,16 +481,17 @@ def rlf_dir(run: str, kind: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The RLF folder: ``RUN_PARENT/<run>/rlf/<kind>``, or for DR2 ``DR2_PARENT/rlf/<kind>``.
+        The RLF folder: ``RUN_PARENT/<run>/rlf/<kind>``.
 
     Raises
     ------
     ValueError
-        If kind is not one of the kinds of completeness.
+        If kind is not one of the kinds of completeness, or run is DR2, DR2's cutout folder name, or not a plain
+        folder name.
     """
     if kind not in COMPLETENESS_KINDS:
         raise ValueError(f"completeness kind must be one of {COMPLETENESS_KINDS}, got {kind!r}")
-    return _dir(_run_or_dr2_dir(run) / "rlf" / kind, create)
+    return _dir(run_dir(run) / "rlf" / kind, create)
 
 
 def rlf_file(run: str, kind: str, create: bool = False) -> Path:
@@ -501,7 +502,7 @@ def rlf_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         The kind of completeness the RLF is corrected by (see rlf_dir).
     create : bool, optional
@@ -522,7 +523,7 @@ def rlf_plot_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         The kind of completeness the RLF is corrected by (see rlf_dir).
     create : bool, optional

@@ -11,16 +11,16 @@ from astropy.io import fits
 from diffracc.scripts.fits_viewer import FitsViewer
 
 
-def _make_fits_files(tmp_path, n=4, fxscld=None):
+def _make_fits_files(tmp_path, n=4, peakjy=None):
     """
-    Create n small FITS files with distinct pixel values (i.e. so imshow/data differ), and an FXSCLD header
-    (ascending unless overridden), returned in creation order.
+    Create n small FITS files with distinct pixel values (i.e. so imshow/data differ), and a PEAKJY header (the
+    peak-flux prompt, ascending unless overridden), returned in creation order.
     """
-    fxscld = fxscld if fxscld is not None else list(range(n))
+    peakjy = peakjy if peakjy is not None else list(range(n))
     paths = []
     for i in range(n):
         hdu = fits.PrimaryHDU(data=np.full((4, 4), float(i)))
-        hdu.header["FXSCLD"] = float(fxscld[i])
+        hdu.header["PEAKJY"] = float(peakjy[i])
         path = tmp_path / f"img{i}.fits"
         hdu.writeto(path)
         paths.append(path)
@@ -161,22 +161,22 @@ class TestUpperBoundAndOutfile:
 class TestSorting:
     """Tests for the sorting functionality of the show_image_grid method of FitsViewer."""
 
-    def test_sort_by_flux_scaled_orders_by_fxscld_header(self, tmp_path):
+    def test_sort_by_flux_scaled_orders_by_peakjy_header(self, tmp_path):
         """
-        Test that when sorting=FitsViewer.SORT_BY_FLUX_SCALED, the images are ordered by their FXSCLD header values.
+        Test that when sorting=FitsViewer.SORT_BY_FLUX_SCALED, the images are ordered by their PEAKJY header values.
         """
-        # Files created in descending FXSCLD order; SORT_BY_FLUX_SCALED should reorder to ascending
-        files = _make_fits_files(tmp_path, n=4, fxscld=[30, 10, 40, 20])
+        # Files created in descending PEAKJY order; SORT_BY_FLUX_SCALED should reorder to ascending
+        files = _make_fits_files(tmp_path, n=4, peakjy=[30, 10, 40, 20])
         viewer = FitsViewer(files)
         viewer.show_image_grid(sorting=FitsViewer.SORT_BY_FLUX_SCALED)
         import matplotlib.pyplot as plt
         titles_in_order = [ax.get_title() for ax in plt.gcf().axes]
-        expected_order = [files[1].name, files[3].name, files[0].name, files[2].name]  # fxscld 10,20,30,40
+        expected_order = [files[1].name, files[3].name, files[0].name, files[2].name]  # peakjy 10,20,30,40
         assert titles_in_order == expected_order
 
     def test_no_sorting_preserves_original_file_order(self, tmp_path):
         """Test that when sorting=FitsViewer.NO_SORTING, the images are ordered as they appear in the input list."""
-        files = _make_fits_files(tmp_path, n=3, fxscld=[30, 10, 20])
+        files = _make_fits_files(tmp_path, n=3, peakjy=[30, 10, 20])
         viewer = FitsViewer(files)
         viewer.show_image_grid(sorting=FitsViewer.NO_SORTING)
         import matplotlib.pyplot as plt
@@ -195,22 +195,22 @@ class TestSorting:
 
     def test_second_call_with_different_sorting_recomputes(self, tmp_path):
         """Test that if show_image_grid is called twice with different sorting, it recomputes the image order."""
-        files = _make_fits_files(tmp_path, n=3, fxscld=[30, 10, 20])
+        files = _make_fits_files(tmp_path, n=3, peakjy=[30, 10, 20])
         viewer = FitsViewer(files)
         viewer.show_image_grid(sorting=FitsViewer.NO_SORTING)
         viewer.show_image_grid(sorting=FitsViewer.SORT_BY_FLUX_SCALED)
         import matplotlib.pyplot as plt
         titles_in_order = [ax.get_title() for ax in plt.gcf().axes]
-        assert titles_in_order == [files[1].name, files[2].name, files[0].name]  # fxscld 10, 20, 30
+        assert titles_in_order == [files[1].name, files[2].name, files[0].name]  # peakjy 10, 20, 30
 
     def test_sort_by_peak_flux_unscaled_orders_by_raw_pixel_max(self, tmp_path):
         """
         Test that when sorting=FitsViewer.SORT_BY_PEAK_FLUX_UNSCALED, the images are ordered by their raw pixel maximum
         values.
         """
-        # Files created with descending FXSCLD but ascending raw pixel value (index i -> pixel value i); the
-        # unscaled mode should ignore FXSCLD entirely and sort by the raw pixel max instead.
-        files = _make_fits_files(tmp_path, n=3, fxscld=[30, 20, 10])
+        # Files created with descending PEAKJY but ascending raw pixel value (index i -> pixel value i); the
+        # unscaled mode should ignore PEAKJY entirely and sort by the raw pixel max instead.
+        files = _make_fits_files(tmp_path, n=3, peakjy=[30, 20, 10])
         viewer = FitsViewer(files)
         viewer.show_image_grid(sorting=FitsViewer.SORT_BY_PEAK_FLUX_UNSCALED)
         import matplotlib.pyplot as plt

@@ -50,7 +50,7 @@ class FitsViewer:
         if sorting == FitsViewer.NO_SORTING:
             return list(self.files)
         elif sorting == FitsViewer.SORT_BY_FLUX_SCALED:
-            return sorted(self.files, key=lambda file : rfa.get_fits_primaryhdu_header(file, 'FXSCLD'))
+            return sorted(self.files, key=lambda file : rfa.get_fits_primaryhdu_header(file, 'PEAKJY'))
         elif sorting == FitsViewer.SORT_BY_PEAK_FLUX_UNSCALED:
             return sorted(self.files, key=lambda file : np.max(rfa.get_fits_primaryhdu_data(file)))
         else:
@@ -107,9 +107,9 @@ class FitsViewer:
         no_ticks : bool = False
             Whether or not to hide the ticks, to declutter large grids. Default false.
         sorting : int = 0
-            NO_SORTING (0) leaves files in their given order, SORT_BY_FLUX_SCALED (1) sorts by each file's FXSCLD
-            header, and SORT_BY_PEAK_FLUX_UNSCALED (2) sorts by each file's raw peak pixel value. Raises ValueError
-            for any other value.
+            NO_SORTING (0) leaves files in their given order, SORT_BY_FLUX_SCALED (1) sorts by each file's peak-flux
+            prompt (its PEAKJY header), and SORT_BY_PEAK_FLUX_UNSCALED (2) sorts by each file's raw peak pixel value.
+            Raises ValueError for any other value.
 
         """
         if self.files is None or len(self.files) == 0:

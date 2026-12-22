@@ -169,12 +169,24 @@ class TestRuns:
 
 
 class TestCompleteness:
-    """Tests for the completeness locations: a folder per kind of completeness, for a run or DR2, and its files."""
+    """Tests for the completeness locations: a folder per kind of completeness, for a run, and its files."""
 
-    def test_run_and_dr2_completeness_folders(self, workspace):
-        """Test that each kind of completeness has its own folder, in a run's folder or DR2's."""
+    def test_completeness_folders(self, workspace):
+        """Test that each kind of completeness has its own folder, in the run's folder."""
         assert paths.completeness_dir("run", "flux") == workspace / "runs" / "run" / "completeness" / "flux"
-        assert paths.completeness_dir(paths.DR2, "size") == workspace / "surveys" / "dr2" / "completeness" / "size"
+        assert paths.completeness_dir("run", "size") == workspace / "runs" / "run" / "completeness" / "size"
+
+    @pytest.mark.parametrize("location", [paths.completeness_dir, paths.completeness_fit_file,
+                                          paths.completeness_binned_file, paths.completeness_mocks_file,
+                                          paths.completeness_plot_file])
+    def test_dr2_has_no_completeness(self, workspace, location):
+        """
+        Test that DR2 has no completeness folder or files, since completeness is estimated from generated images only,
+        so none can be made for it.
+        """
+        with pytest.raises(ValueError, match="DR2 is not a run"):
+            location(paths.DR2, "flux", create=True)
+        assert not workspace.exists()
 
     def test_results_sit_in_the_completeness_folder(self, workspace):
         """Test that the fit, the binned completeness, the mock sources and the plot sit in the completeness folder."""
@@ -198,14 +210,20 @@ class TestCompleteness:
 
 class TestRLF:
     """
-    Tests for the RLF locations: a folder per kind of completeness the RLF is corrected by, for a run or DR2, and its
-    plot.
+    Tests for the RLF locations: a folder per kind of completeness the RLF is corrected by, for a run, and its plot.
     """
 
-    def test_run_and_dr2_rlf_folders(self, workspace):
-        """Test that the RLF corrected by each kind of completeness has its own folder, in a run's folder or DR2's."""
+    def test_rlf_folders(self, workspace):
+        """Test that the RLF corrected by each kind of completeness has its own folder, in the run's folder."""
         assert paths.rlf_dir("run", "flux") == workspace / "runs" / "run" / "rlf" / "flux"
-        assert paths.rlf_dir(paths.DR2, "size") == workspace / "surveys" / "dr2" / "rlf" / "size"
+        assert paths.rlf_dir("run", "size") == workspace / "runs" / "run" / "rlf" / "size"
+
+    @pytest.mark.parametrize("location", [paths.rlf_dir, paths.rlf_file, paths.rlf_plot_file])
+    def test_dr2_has_no_rlf_folder(self, workspace, location):
+        """Test that DR2 has no RLF folder or files, since it has no completeness to correct an RLF by."""
+        with pytest.raises(ValueError, match="DR2 is not a run"):
+            location(paths.DR2, "flux", create=True)
+        assert not workspace.exists()
 
     @pytest.mark.parametrize("kind", paths.COMPLETENESS_KINDS)
     def test_rlf_folder_sits_beside_the_completeness_it_uses(self, workspace, kind):

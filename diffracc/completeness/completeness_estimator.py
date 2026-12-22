@@ -4,11 +4,11 @@ detectable based on a peak-flux limit. The completeness is calculated as the fra
 flux, and confidence intervals are calculated using Poisson statistics. The completeness curve can be fitted with a
 specified function (default is sigmoid) and the fitted parameters can be saved for later use.
 
-How the estimate is made is set by the completeness settings (completeness.toml), frozen into the completeness folder of
-the run (or DR2) whose images are used, where the command line also writes the results.
+Completeness is estimated for a run, from its generated images. How the estimate is made is set by the completeness
+settings (completeness.toml), frozen into the run's completeness folder, where the command line also writes the
+results.
 """
 import argparse
-import configparser
 import inspect
 from collections.abc import Callable
 from pathlib import Path
@@ -39,38 +39,25 @@ class CompletenessEstimator:
     KIND = "flux"
 
     def __init__(self,
-                 config_str: str,
-                 which_dataset: str | None = "GENERATED_SUBDIR",
+                 run: str,
                  override_data: bool = False):
         """
-        A class to estimate the completeness of the dataset by creating mock images with noise and checking if they are
-        detectable based on a peak-flux limit. 
+        A class to estimate the completeness of a run by creating mock images with noise from its generated images and
+        checking if they are detectable based on a peak-flux limit.
 
-        The completeness settings are frozen into the completeness folder of the run (or DR2) whose images are used,
-        the first time that run's completeness is estimated, and read from there afterwards.
+        The completeness settings are frozen into the run's completeness folder the first time the run's completeness
+        is estimated, and read from there afterwards.
 
         Parameters
         ----------
-        config_str : str
-            The section of the program config naming the run (or DR2) whose images are used.
-        which_dataset : str | None, optional
-            Which of the section's two subdirs to use: "GENERATED_SUBDIR" (a run) or "DATASET_SUBDIR" (DR2). Defaults
-            to "GENERATED_SUBDIR".
+        run : str
+            The run whose generated images are used.
         override_data : bool, optional
             Whether to not use ImageDataArrays as the source of data. Defaults to False.
         """
         self.logger = get_logger("CompletenessEstimator", LoggingLevels.DEBUG.value)
 
-        assert which_dataset in ["GENERATED_SUBDIR", "DATASET_SUBDIR"], (
-            "which_dataset must be either 'GENERATED_SUBDIR' or 'DATASET_SUBDIR'")
-
-        # The run (or DR2) whose images are used, named by the config section
-        _config = configparser.ConfigParser()
-        _config.read(paths.PROGRAM_CONFIG)
-        self.config = _config[config_str]
-        self.run = self.config[which_dataset]
-        self.which_dataset = which_dataset.split("_")[0].lower()  # "generated" or "dataset"
-
+        self.run = run
         self.settings = CompletenessSettings.load(paths.completeness_dir(self.run, self.KIND))
         self.sigma_threshold = self.settings.sigma_threshold
         self.num_flux_bins = self.settings.n_flux_bins
@@ -81,11 +68,9 @@ class CompletenessEstimator:
         self.rms_dist = RMSDistribution(percentage_threshold=self.settings.rms_kept_fraction)
 
         if not override_data:
-            # Extract all the relevant arrays from the specified dataset
-            self.logger.info("Extracting data arrays for dataset")
-            # Build only the side this estimator uses, so the other side's inputs needn't exist
-            config_data_arrays = ImageDataArrays(config_str, only=self.which_dataset)
-            self.data = getattr(config_data_arrays, self.which_dataset + "_data")
+            # Extract all the relevant arrays from the run's generated images
+            self.logger.info(f"Extracting data arrays for run {run}")
+            self.data = ImageDataArrays(run=run).generated_data
         else:
             self.data = SubdirData()
 
@@ -229,7 +214,7 @@ class CompletenessEstimator:
                 popt=np.asarray(popt, dtype=float),
                 pcov=np.asarray(pcov, dtype=float),
                 param_names=param_names,
-                provenance=(f"CompletenessEstimator on {self.which_dataset} dataset, "
+                provenance=(f"CompletenessEstimator on run {self.run}, "
                             f"{self.sigma_threshold}-sigma detection, {self.num_noise_patches} noise patches/image"),
             )
             write_completeness_fit(output_file, fit)
@@ -587,14 +572,11 @@ class CompletenessEstimator:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--config",
-        help=f"Which config to to use for Dataset/Generated subdirs, as defined in {paths.PROGRAM_CONFIG.name}",
-        type=str)
+    parser = argparse.ArgumentParser(description="Estimate a run's completeness from its generated images")
+    parser.add_argument("run", help="The run whose generated images are used")
     args = parser.parse_args()
 
-    completeness_estim = CompletenessEstimator(args.config)
+    completeness_estim = CompletenessEstimator(args.run)
     run, kind = completeness_estim.run, completeness_estim.KIND
     completeness_estim.estimate_completeness(comp_output_file=paths.completeness_binned_file(run, kind, create=True),
                                              func_output_file=paths.completeness_fit_file(run, kind, create=True),

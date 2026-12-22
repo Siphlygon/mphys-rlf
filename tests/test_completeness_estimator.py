@@ -393,14 +393,21 @@ class TestSettings:
         assert (ce.sigma_threshold, ce.num_noise_patches, ce.num_flux_bins, ce.min_log_flux, ce.max_log_flux) == (
             5.0, 3, 5, -1.0, 1.0)
 
-    @pytest.mark.parametrize("which_dataset, run", [("GENERATED_SUBDIR", "completeness_run"),
-                                                    ("DATASET_SUBDIR", paths.DR2)])
-    def test_the_run_is_the_one_the_config_section_names(self, completeness_estimator_factory, which_dataset, run):
-        """Test that the run (or DR2) is the subdir the config section names, and its folder holds the settings."""
-        ce = completeness_estimator_factory(which_dataset=which_dataset)
+    def test_the_run_is_the_one_given_and_its_folder_holds_the_settings(self, completeness_estimator_factory):
+        """Test that the estimator works on the run it is given, whose completeness folder holds the settings."""
+        ce = completeness_estimator_factory("another_run")
 
-        assert ce.run == run
-        assert (paths.completeness_dir(run, "flux") / paths.COMPLETENESS_CONFIG.name).exists()
+        assert ce.run == "another_run"
+        assert (paths.completeness_dir("another_run", "flux") / paths.COMPLETENESS_CONFIG.name).exists()
+
+    def test_dr2_is_refused_before_anything_is_frozen(self, completeness_estimator_factory, workspace):
+        """
+        Test that DR2 is refused: completeness is estimated from generated images only, and DR2's cutouts are already
+        complete but for noise. Nothing is frozen anywhere for it.
+        """
+        with pytest.raises(ValueError, match="DR2 is not a run"):
+            completeness_estimator_factory(paths.DR2)
+        assert not list(workspace.rglob(paths.COMPLETENESS_CONFIG.name))
 
     def test_a_run_already_frozen_keeps_its_settings(self, completeness_estimator_factory, completeness_toml,
                                                      completeness_settings):
@@ -449,28 +456,31 @@ class TestCommandLine:
     def test_writes_its_results_into_the_runs_completeness_folder(self, completeness_estimator_factory,
                                                                   fake_rms_distribution, monkeypatch):
         """
-        Test that the command line estimates completeness for the run its config section names, and writes the fit,
-        the binned completeness, the mock sources and the plot into that run's completeness folder, beside the frozen
-        settings.
+        Test that the command line estimates completeness for the run it is given, from that run's generated images,
+        and writes the fit, the binned completeness, the mock sources and the plot into the run's completeness folder,
+        beside the frozen settings.
         """
         import matplotlib.pyplot as plt
         from diffracc.completeness.completeness_io import read_completeness_fit
         from diffracc.data import catalogue_distributions
         from diffracc.utils import img_data_arrays
 
-        completeness_estimator_factory()  # sets up the temporary config, settings and workspace
+        completeness_estimator_factory()  # sets up the temporary settings and workspace
         # The command line runs the module afresh, which takes these from their own modules
         fake_rms_distribution(catalogue_distributions)
         model_fluxes = np.logspace(-1, 1, 30)
 
+        loaded_for = []
+
         class _FakeImageDataArrays:
-            def __init__(self, config_name, only):
+            def __init__(self, run):
+                loaded_for.append(run)
                 self.generated_data = img_data_arrays.SubdirData(
                     model_images=np.stack([np.full((80, 80), flux) for flux in model_fluxes]),
                     model_fluxes=model_fluxes)
 
         monkeypatch.setattr(img_data_arrays, "ImageDataArrays", _FakeImageDataArrays)
-        monkeypatch.setattr(sys, "argv", ["completeness_estimator", "--config", "DEFAULT"])
+        monkeypatch.setattr(sys, "argv", ["completeness_estimator", "completeness_run"])
         np.random.seed(0)
 
         try:
@@ -482,6 +492,7 @@ class TestCommandLine:
             plt.close("all")
 
         run, kind = "completeness_run", "flux"
+        assert loaded_for == [run]
         assert (paths.completeness_dir(run, kind) / paths.COMPLETENESS_CONFIG.name).exists()
         assert read_completeness_fit(paths.completeness_fit_file(run, kind)).popt.shape == (4,)
         assert len(paths.completeness_binned_file(run, kind).read_text().splitlines()) == 1 + 5

@@ -38,7 +38,6 @@ _GRID_HEADERS = {
 
 # The FITS headers each generated image records its prompts in, with their comments
 _HEADER_COMMENTS = {
-    "FXSCLD": "Max pixel prompt, Box-Cox transformed",
     "PEAKJY": "Peak-flux prompt from sampling (Jy/beam)",
     "LASIZE": "Largest-angular-size prompt (arcsec)",
 }
@@ -294,11 +293,11 @@ def sample(run: str, model_name: str, batch_size: int, use_cpu: bool) -> None:
     generated = 0
     while generated < n_samples_to_generate:
         n_batch = min(batch_size, n_samples_to_generate - generated)
-        # Each prompt, standardised as the model takes it, and the values the FITS headers record: the peak flux both
-        # as the model takes it and in Jy/beam, and the LAS in arcsec
+        # Each prompt, standardised as the model takes it, and the values the FITS headers record: the peak flux in
+        # Jy/beam, and the LAS in arcsec
         peak_standardised = fpeak_model_dist(n_batch)
         standardised = {_PEAK_CONTEXT: peak_standardised}
-        headers = {"FXSCLD": peak_standardised, "PEAKJY": peak_transform.inverse_transform(peak_standardised)}
+        headers = {"PEAKJY": peak_transform.inverse_transform(peak_standardised)}
         if _LAS_CONTEXT in context_names:
             las_physical = _draw_between(settings.las_distribution, settings.las_lower_bound, settings.las_upper_bound,
                                          n_batch)

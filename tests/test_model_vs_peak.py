@@ -13,8 +13,11 @@ class _FakeSubdirData:
 
 
 class _FakeImageDataArrays:
-    """A fake object to simulate the ImageDataArrays class."""
-    def __init__(self, config_name: str):
+    """A fake object to simulate the ImageDataArrays class, recording the names it is given in `given`."""
+    given = []
+
+    def __init__(self, run: str, dataset: str):
+        _FakeImageDataArrays.given.append((run, dataset))
         self.generated_data = _FakeSubdirData(peak_fluxes=np.array([1.0, 2.0]), model_fluxes=np.array([1.1, 2.1]))
         self.dataset_data = _FakeSubdirData(peak_fluxes=np.array([3.0, 4.0]), model_fluxes=np.array([3.1, 4.1]))
 
@@ -23,25 +26,33 @@ class TestPlotPeakVsModelFlux:
     """Unit tests for the plot_peak_vs_model_flux function."""
 
     def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path):
-        """Test that the function runs without error and saves a figure."""
-        monkeypatch.setattr(paths, "config", {"my_config": {"dataset_subdir": "dset", "generated_subdir": "gen"}})
+        """Test that the function runs without error and saves a figure named for the run."""
         monkeypatch.setattr(mvp, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)
 
-        mvp.plot_peak_vs_model_flux("my_config")
+        mvp.plot_peak_vs_model_flux("gen", "clean")
 
-        assert (tmp_path / "peak_vs_model_flux_my_config.png").exists()
+        assert (tmp_path / "peak_vs_model_flux_gen.png").exists()
+
+    def test_loads_the_run_and_the_dataset_named(self, monkeypatch, tmp_path):
+        """Test that the arrays loaded are those of the run and the dataset the function is given."""
+        monkeypatch.setattr(_FakeImageDataArrays, "given", [])
+        monkeypatch.setattr(mvp, "ImageDataArrays", _FakeImageDataArrays)
+        monkeypatch.chdir(tmp_path)
+
+        mvp.plot_peak_vs_model_flux("gen", "clean")
+
+        assert _FakeImageDataArrays.given == [("gen", "clean")]
 
     def test_legend_labels_match_their_data_source(self, monkeypatch, tmp_path):
-        """Test that the legend labels in the plot match their corresponding data source."""
-        monkeypatch.setattr(paths, "config", {"my_config": {"dataset_subdir": "dset", "generated_subdir": "gen"}})
+        """Test that the legend labels in the plot, the run and DR2, match their corresponding data source."""
         monkeypatch.setattr(mvp, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)
 
-        mvp.plot_peak_vs_model_flux("my_config")
+        mvp.plot_peak_vs_model_flux("gen", "clean")
 
         import matplotlib.pyplot as plt
         ax = plt.gca()
         scatter_by_label = {c.get_label(): c for c in ax.collections}
         np.testing.assert_allclose(scatter_by_label["gen"].get_offsets(), [[1.0, 1.1], [2.0, 2.1]])
-        np.testing.assert_allclose(scatter_by_label["dset"].get_offsets(), [[3.0, 3.1], [4.0, 4.1]])
+        np.testing.assert_allclose(scatter_by_label[paths.DR2].get_offsets(), [[3.0, 3.1], [4.0, 4.1]])

@@ -203,22 +203,6 @@ def workspace(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def completeness_config_path(tmp_path):
-    """
-    Write a minimal config.ini [DEFAULT] section naming the run (GENERATED_SUBDIR, "completeness_run") and DR2
-    (DATASET_SUBDIR) whose images CompletenessEstimator uses, and return its path.
-    """
-    config_path = tmp_path / "completeness_config.ini"
-    config_path.write_text(
-        "[DEFAULT]\n"
-        "GENERATED_SUBDIR = completeness_run\n"
-        f"DATASET_SUBDIR = {paths.DR2}\n",
-        encoding="utf-8",
-    )
-    return config_path
-
-
-@pytest.fixture
 def completeness_settings() -> CompletenessSettings:
     """Small completeness settings for reuse across tests: 3 noise patches per image, and 5 flux bins over 0.1-10 mJy."""
     return CompletenessSettings(sigma_threshold=5.0, n_noise_patches=3, rms_kept_fraction=0.95, n_flux_bins=5,
@@ -261,20 +245,19 @@ def fake_rms_distribution(monkeypatch):
 
 
 @pytest.fixture
-def completeness_estimator_factory(monkeypatch, completeness_config_path, completeness_toml, fake_rms_distribution):
+def completeness_estimator_factory(completeness_toml, fake_rms_distribution):
     """
-    Returns a factory function that builds a CompletenessEstimator with override_data=True (skipping
-    ImageDataArrays entirely) against the temp config, the test completeness settings (frozen into the temporary
-    workspace) and a fake RMSDistribution, so tests never touch the real dataset, catalogue or workspace.
+    Returns a factory function that builds a CompletenessEstimator for a run ("completeness_run" unless given) with
+    override_data=True (skipping ImageDataArrays entirely), against the test completeness settings (frozen into the
+    temporary workspace) and a fake RMSDistribution, so tests never touch the real dataset, catalogue or workspace.
     """
     from diffracc.completeness import completeness_estimator as ce_module
 
-    monkeypatch.setattr(paths, "PROGRAM_CONFIG", completeness_config_path)
     fake_rms_distribution(ce_module)
 
-    def _make(config_str: str = "DEFAULT", **kwargs) -> "ce_module.CompletenessEstimator":
+    def _make(run: str = "completeness_run", **kwargs) -> "ce_module.CompletenessEstimator":
         kwargs.setdefault("override_data", True)
-        return ce_module.CompletenessEstimator(config_str, **kwargs)
+        return ce_module.CompletenessEstimator(run, **kwargs)
 
     return _make
 

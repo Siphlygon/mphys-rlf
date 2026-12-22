@@ -5,7 +5,6 @@ import numpy as np
 import pytest
 
 from diffracc.plotting import samples_per_bin as spb
-from diffracc.utils import paths
 
 
 class TestGetNoise:
@@ -108,8 +107,11 @@ class _FakeSubdirData:
 
 
 class _FakeImageDataArrays:
-    """A fake object to simulate the ImageDataArrays class."""
-    def __init__(self, config_name: str):
+    """A fake object to simulate the ImageDataArrays class, recording the run it is given in `given`."""
+    given = []
+
+    def __init__(self, run: str):
+        _FakeImageDataArrays.given.append(run)
         self.generated_data = _FakeSubdirData(
             images=np.zeros((5, 4, 4)),
             model_fluxes=np.array([0.05, 1.0, 10.0, 100.0, 1000.0]),
@@ -120,11 +122,12 @@ class TestGetCompletenessEstim:
     """Unit tests for the get_completeness_estim function."""
 
     def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path):
-        """Test that the function runs without error and saves a figure."""
-        monkeypatch.setattr(paths, "config", {"my_config": {"generated_subdir": "generated"}})
+        """Test that the function runs without error and saves a figure, from the generated images of the run given."""
+        monkeypatch.setattr(_FakeImageDataArrays, "given", [])
         monkeypatch.setattr(spb, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)
 
-        spb.get_completeness_estim("my_config")
+        spb.get_completeness_estim("generated")
 
         assert (tmp_path / "sources_per_bin.png").exists()
+        assert _FakeImageDataArrays.given == ["generated"]
