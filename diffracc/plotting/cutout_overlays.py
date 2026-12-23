@@ -139,8 +139,6 @@ class CutoutOverlayPlotter:
         The component catalogue, by default `paths.COMPONENT_CATALOGUE_PATH`.
     source_catalogue_path : Path, optional
         A source catalogue carrying `Source_Name`, by default `paths.STRIPPED_CATALOGUE_PATH`.
-    cutouts_path : Path, optional
-        Folder of `cutout{index}.fits` files, by default `paths.CUTOUTS_PATH`.
     flags : pd.DataFrame or None, optional
         Optional `cutout_quality` flags (row-aligned to the resolved source order) used only for panel titles.
     """
@@ -148,7 +146,6 @@ class CutoutOverlayPlotter:
     def __init__(self,
                  component_catalogue_path: Path = paths.COMPONENT_CATALOGUE_PATH,
                  source_catalogue_path: Path = paths.STRIPPED_CATALOGUE_PATH,
-                 cutouts_path: Path = paths.CUTOUTS_PATH,
                  flags: pd.DataFrame | None = None):
         self.components = cq.load_component_catalogue(component_catalogue_path)
         self._tree = cKDTree(cq._unit_vectors(self.components["ra"], self.components["dec"]))
@@ -158,32 +155,13 @@ class CutoutOverlayPlotter:
             self.src_ra = np.asarray(data["RA"][res], float)
             self.src_dec = np.asarray(data["DEC"][res], float)
             self.src_name = cq._as_str_array(data["Source_Name"][res])
-        self.cutouts_path = cutouts_path
         self.flags = flags
         self._half = cq.CUTOUT_SIZE_ARCSEC / 2.0
         self._qrad = np.radians((self._half * np.sqrt(2.0) + float(self.components["maj"].max()) / 2.0) / 3600.0)
 
-    def cutout_path(self, index: int) -> Path:
-        """
-        Path to `cutout{index}.fits`, in the folder of `paths.IMAGE_BIN_SIZE` indices it falls among, as the cutout
-        downloader writes it.
-        
-        Parameters
-        ----------
-        index : int
-            The resolved source index (row in the source catalogue).
-        
-        Returns
-        -------
-        Path
-            The path to the cutout FITS file for the given index.
-        """
-        base = (index // paths.IMAGE_BIN_SIZE) * paths.IMAGE_BIN_SIZE
-        return self.cutouts_path / f"{base}-{base + paths.IMAGE_BIN_SIZE - 1}" / f"cutout{index}.fits"
-
     def _load_cutout(self, index: int) -> tuple[np.ndarray, WCS]:
         """
-        Load the cutout image and WCS for resolved source `index`.
+        Load the cutout image and WCS for resolved source `index`, from its downloaded cutout (`paths.cutout_file`).
 
         Parameters
         ----------
@@ -195,7 +173,7 @@ class CutoutOverlayPlotter:
         tuple[np.ndarray, WCS]
             A tuple containing the cutout image and its World Coordinate System (WCS).
         """
-        with fits.open(self.cutout_path(index)) as hdul:
+        with fits.open(paths.cutout_file(index)) as hdul:
             return np.asarray(hdul[0].data, float), WCS(hdul[0].header)
 
     def _components_in_cutout(self, index: int) -> dict:

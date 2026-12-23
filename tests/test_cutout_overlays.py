@@ -9,6 +9,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from astropy.io import fits
 from astropy.wcs import WCS
 
 from diffracc.plotting import cutout_overlays as co
@@ -62,14 +63,26 @@ def test_draw_cutout_handles_no_components():
     plt.close(fig)
 
 
-def test_each_cutout_is_looked_for_where_the_downloader_puts_it(cutout_downloader_factory, tmp_path):
+def test_each_cutout_is_loaded_from_where_the_downloader_puts_it(cutout_downloader_factory, workspace, tmp_path,
+                                                                 monkeypatch):
     """
-    Test that the plotter looks for each cutout in the folder the cutout downloader writes it to, either side of a
-    folder boundary (the factory's folders hold 100 cutouts each).
+    Test that the plotter loads each cutout from the file the cutout downloader writes it to, either side of a folder
+    boundary (the factory's folders hold 100 cutouts each).
     """
     downloader = cutout_downloader_factory()
-    plotter = object.__new__(co.CutoutOverlayPlotter)  # skips loading the catalogues, which cutout_path never uses
-    plotter.cutouts_path = tmp_path
-    for index in (0, 99, 100, 12345):
-        folder = downloader._make_folder(index // co.paths.IMAGE_BIN_SIZE, directory_path=tmp_path)
-        assert plotter.cutout_path(index) == folder / f"cutout{index}.fits"
+    monkeypatch.setattr(co.paths, "DOWNLOAD_ERRORS_PATH", tmp_path / "download_errors.log")
+
+    def _write_cutout(task):
+        """Stands in for a download: writes a cutout whose every pixel is its index."""
+        index, _, _, path = task
+        fits.PrimaryHDU(data=np.full((4, 4), float(index))).writeto(path)
+        return index, None
+
+    monkeypatch.setattr(downloader, "_download_one", _write_cutout)
+    indices = (0, 99, 100, 12345)
+    downloader.download_all_cutouts(custom_positions={index: (180.0, 40.0) for index in indices})
+
+    plotter = object.__new__(co.CutoutOverlayPlotter)  # skips loading the catalogues, which _load_cutout never uses
+    for index in indices:
+        image, _ = plotter._load_cutout(index)
+        assert (image == index).all()

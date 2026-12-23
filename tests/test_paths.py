@@ -128,6 +128,23 @@ class TestRuns:
         expected = workspace / "runs" / "r" / "images" / folder / f"image{index}.fits"
         assert paths.generated_image_file("r", index) == expected
 
+    @pytest.mark.parametrize("index, folder", [(0, "0-9999"), (9999, "0-9999"), (10000, "10000-19999"),
+                                               (199999, "190000-199999")])
+    def test_cutouts_sit_in_folders_of_ten_thousand(self, workspace, index, folder):
+        """
+        Test that each DR2 cutout sits in DR2's cutouts folder, in the folder named for the 10,000 indices it falls
+        among, as a run's sampled images do.
+        """
+        expected = workspace / "surveys" / "dr2" / "cutouts" / folder / f"cutout{index}.fits"
+        assert paths.cutout_file(index) == expected
+
+    def test_cutout_folders_follow_the_bin_size(self, workspace, monkeypatch):
+        """Test that the cutout folders are as large as IMAGE_BIN_SIZE says, as the image folders are."""
+        monkeypatch.setattr(paths, "IMAGE_BIN_SIZE", 10)
+        cutouts = paths.images_dir(paths.DR2)
+        assert paths.cutout_file(9) == cutouts / "0-9" / "cutout9.fits"
+        assert paths.cutout_file(10) == cutouts / "10-19" / "cutout10.fits"
+
     def test_generated_image_folders_follow_the_bin_size(self, workspace, monkeypatch):
         """Test that the image folders are as large as IMAGE_BIN_SIZE says, so the size is set in one place."""
         monkeypatch.setattr(paths, "IMAGE_BIN_SIZE", 10)
@@ -401,6 +418,13 @@ class TestCreate:
         assert image.parent == paths.images_dir("r") / "10000-19999"
         assert image.parent.is_dir()
         assert not image.exists()
+
+    def test_create_for_a_cutout_makes_its_folder_only(self, workspace):
+        """Test that create=True on a DR2 cutout makes the folder of the indices it falls among, not the cutout."""
+        cutout = paths.cutout_file(12345, create=True)
+        assert cutout.parent == paths.images_dir(paths.DR2) / "10000-19999"
+        assert cutout.parent.is_dir()
+        assert not cutout.exists()
 
     def test_create_for_a_model_file_makes_the_model_folder(self, workspace):
         """Test that create=True on a model file makes the model's folder, the parent every model file shares."""

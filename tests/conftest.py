@@ -195,6 +195,8 @@ def workspace(tmp_path, monkeypatch):
         "PREPROCESSING_PARENT": root / "datasets" / "preprocessing" / "dr2",
         "MODEL_PARENT": root / "models",
         "RUN_PARENT": root / "runs",
+        # A fixed location defined through the functions, so it follows the folders above
+        "CUTOUTS_PATH": root / "surveys" / "dr2" / "cutouts",
     }
     for name, location in locations.items():
         monkeypatch.setattr(paths, name, location)

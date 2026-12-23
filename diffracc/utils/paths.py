@@ -265,6 +265,12 @@ def images_dir(run: str, create: bool = False) -> Path:
 IMAGE_BIN_SIZE = 10000
 
 
+def _image_bin(index: int) -> str:
+    """The name of the folder of an images folder that an image of this index sits in, e.g. "0-9999" for index 42."""
+    first = index // IMAGE_BIN_SIZE * IMAGE_BIN_SIZE
+    return f"{first}-{first + IMAGE_BIN_SIZE - 1}"
+
+
 def generated_image_file(run: str, index: int, create: bool = False) -> Path:
     """
     One sampled image of a run, in the folder of the IMAGE_BIN_SIZE indices it falls among.
@@ -291,8 +297,28 @@ def generated_image_file(run: str, index: int, create: bool = False) -> Path:
     """
     if _check_run(run) == DR2:
         raise ValueError(f"DR2's images are downloaded cutouts, not sampled; they are in {images_dir(DR2)}")
-    first = index // IMAGE_BIN_SIZE * IMAGE_BIN_SIZE
-    return _file(images_dir(run) / f"{first}-{first + IMAGE_BIN_SIZE - 1}" / f"image{index}.fits", create)
+    return _file(images_dir(run) / _image_bin(index) / f"image{index}.fits", create)
+
+
+def cutout_file(index: int, create: bool = False) -> Path:
+    """
+    One DR2 cutout, as downloaded, in the folder of the IMAGE_BIN_SIZE indices it falls among. A cutout's index is its
+    source's order among the resolved sources of the DR2 catalogue.
+
+    Parameters
+    ----------
+    index : int
+        The cutout's index, from 0.
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The cutout path: ``DR2_PARENT/cutouts/<first>-<last>/cutout<index>.fits``, where first and last are the indices
+        the folder holds, e.g. ``0-9999/cutout42.fits``.
+    """
+    return _file(images_dir(DR2) / _image_bin(index) / f"cutout{index}.fits", create)
 
 
 def pybdsf_root(run: str, create: bool = False) -> Path:
