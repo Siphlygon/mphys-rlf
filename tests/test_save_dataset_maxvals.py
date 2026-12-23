@@ -1,8 +1,14 @@
 """Unit tests for diffracc/dataset_prep/save_dataset_maxvals.py."""
+import runpy
+import sys
+import warnings
+
 import h5py
 import numpy as np
 
 from diffracc.dataset_prep.save_dataset_maxvals import write_maxvals_of_h5_to_file
+from diffracc.model.training_record import TrainingRecord
+from diffracc.utils import paths
 
 
 def _write_images_h5(path, images: np.ndarray):
@@ -38,3 +44,27 @@ class TestWriteMaxvalsOfH5ToFile:
         write_maxvals_of_h5_to_file(outfile, infile)
 
         assert np.load(outfile).shape == (10,)
+
+
+class TestCommandLine:
+    """Tests for the command line, which writes a run's maxvals file from its model's training dataset."""
+
+    def test_writes_the_brightest_pixels_of_the_dataset_the_model_trained_on(self, workspace, monkeypatch):
+        """
+        Test that `save_dataset_maxvals <run> --model <model>` writes into the run's maxvals file the brightest pixel of
+        each image of the dataset named in the model's training record, and not another dataset's.
+        """
+        trained_on = np.zeros((3, 4, 4), dtype=np.float32)
+        trained_on[:, 1, 2] = [1.0, 2.0, 3.0]
+        _write_images_h5(paths.dataset_h5("trained_on", create=True), trained_on)
+        _write_images_h5(paths.dataset_h5("other", create=True), trained_on + 10)
+        TrainingRecord(dataset="trained_on", n_images=3, effective_batch_size=1, pixel_transform=None,
+                       context_transforms={}).save("mymodel")
+        monkeypatch.setattr(sys, "argv", ["save_dataset_maxvals", "myrun", "--model", "mymodel"])
+
+        with warnings.catch_warnings():
+            # runpy warns that the module is already imported, as this file imports it
+            warnings.filterwarnings("ignore", message=".*found in sys.modules", category=RuntimeWarning)
+            runpy.run_module("diffracc.dataset_prep.save_dataset_maxvals", run_name="__main__")
+
+        np.testing.assert_allclose(np.load(paths.maxvals_file("myrun")), [1.0, 2.0, 3.0])

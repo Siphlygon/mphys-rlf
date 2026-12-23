@@ -256,11 +256,7 @@ class TestConfigs:
         assert paths.CONFIGS_PARENT == paths.BASE_PARENT / "diffracc" / "configs"
 
     def test_every_config_file_is_in_the_configs_folder(self):
-        """
-        Test that the program config, each stage's top-level settings and the model presets all sit in the config
-        folder.
-        """
-        assert paths.PROGRAM_CONFIG == paths.CONFIGS_PARENT / "config.ini"
+        """Test that each stage's top-level settings and the model presets all sit in the config folder."""
         assert paths.COSMOLOGY_CONFIG == paths.CONFIGS_PARENT / "cosmology.toml"
         assert paths.PYBDSF_CONFIG == paths.CONFIGS_PARENT / "pybdsf.toml"
         assert paths.COMPLETENESS_CONFIG == paths.CONFIGS_PARENT / "completeness.toml"
@@ -271,7 +267,6 @@ class TestConfigs:
 
     def test_the_config_files_exist(self):
         """Test that the config files are where paths.py says, and that the model presets are found there."""
-        assert paths.PROGRAM_CONFIG.is_file()
         assert paths.COSMOLOGY_CONFIG.is_file()
         assert paths.PYBDSF_CONFIG.is_file()
         assert paths.COMPLETENESS_CONFIG.is_file()
@@ -346,8 +341,7 @@ class TestDatasetsAndModels:
         assert paths.dataset_cache_dir(name) == folder / "cache"
 
     def test_dataset_name_inverts_dataset_h5(self, workspace):
-        """Test that a dataset's name is recovered from its HDF5 file, given as a Path or as a string (as config.ini
-        gives it)."""
+        """Test that a dataset's name is recovered from its HDF5 file, given as a Path or as a string."""
         name = "snr5_peak500_inclusive_clean"
         assert paths.dataset_name(paths.dataset_h5(name)) == name
         assert paths.dataset_name(str(paths.dataset_h5(name))) == name

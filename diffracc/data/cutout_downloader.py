@@ -1,5 +1,4 @@
 import argparse
-import configparser
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -34,17 +33,11 @@ class CutoutDownloader:
 
     def __init__(self):
         """
-        Initialises the CutoutDownloader by setting up logging, reading parameters from the config.ini file, and
-        creating a reusable requests session with connection pooling. It also initializes a counter for recent errors
-        and a timestamp for the last request to implement rate limiting.
+        Initialises the CutoutDownloader by setting up logging and creating a reusable requests session with connection
+        pooling. It also initializes a counter for recent errors and a timestamp for the last request to implement rate
+        limiting.
         """
         self.logger = get_logger("CutoutDownloader", LoggingLevels.DEBUG.value)
-
-        # Read parameters from the config.ini file
-        config = configparser.ConfigParser()
-        config.read(paths.PROGRAM_CONFIG)
-        de_config = config['DEFAULT']
-        self.folder_size = int(de_config['FOLDER_SIZE'])
 
         # Reusable session with connection pooling
         self.session = requests.Session()
@@ -108,7 +101,7 @@ class CutoutDownloader:
         Path
             The path to the created folder.
         """
-        folder_name = f"{folder_num*self.folder_size}-{(folder_num+1)*self.folder_size-1}"
+        folder_name = f"{folder_num*paths.IMAGE_BIN_SIZE}-{(folder_num+1)*paths.IMAGE_BIN_SIZE-1}"
         folder_path = directory_path / folder_name
         if not os.path.exists(folder_path):
             self.logger.info(f'Creating directory {folder_path}...')
@@ -267,8 +260,8 @@ class CutoutDownloader:
         # On a slurm cluster, this list will be sliced according to the number of nodes, and distributed accordingly
         image_nums = distribute(sorted(hdc_positions))
 
-        # Cutout images will be stored in folders of configurable size, by image index, inside the target directory
-        folder_index = image_nums[0] // self.folder_size
+        # Cutout images will be stored in folders of paths.IMAGE_BIN_SIZE, by image index, inside the target directory
+        folder_index = image_nums[0] // paths.IMAGE_BIN_SIZE
         folder_path = self._make_folder(folder_index, directory_path=target_directory)
 
         # Build a list of tasks for downloading cutouts, each task is a tuple of (index, RA, DEC, path)
@@ -276,7 +269,7 @@ class CutoutDownloader:
         tasks = []
         for i in tqdm(image_nums, desc="Building task list..."):
             ra, dec = hdc_positions[i]
-            new_index = i // self.folder_size
+            new_index = i // paths.IMAGE_BIN_SIZE
 
             # if we've crossed a folder boundary, check the new folder exists and update the current folder index
             if new_index != folder_index:

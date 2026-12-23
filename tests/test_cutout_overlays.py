@@ -60,3 +60,16 @@ def test_draw_cutout_handles_no_components():
     assert len(ax.patches) == 0
     assert colours == {}
     plt.close(fig)
+
+
+def test_each_cutout_is_looked_for_where_the_downloader_puts_it(cutout_downloader_factory, tmp_path):
+    """
+    Test that the plotter looks for each cutout in the folder the cutout downloader writes it to, either side of a
+    folder boundary (the factory's folders hold 100 cutouts each).
+    """
+    downloader = cutout_downloader_factory()
+    plotter = object.__new__(co.CutoutOverlayPlotter)  # skips loading the catalogues, which cutout_path never uses
+    plotter.cutouts_path = tmp_path
+    for index in (0, 99, 100, 12345):
+        folder = downloader._make_folder(index // co.paths.IMAGE_BIN_SIZE, directory_path=tmp_path)
+        assert plotter.cutout_path(index) == folder / f"cutout{index}.fits"

@@ -1,4 +1,3 @@
-import configparser
 from pathlib import Path
 
 from indexed import IndexedOrderedDict
@@ -23,18 +22,13 @@ ANALYSIS_PARENT = STORAGE_PARENT / "analysis_results"
 DR2 = "dr2"
 DR2_PARENT = SURVEY_PARENT / DR2
 
-# The folder of every editable config file: the program config, the model presets, and each pipeline stage's top-level
-# settings TOML (read by diffracc/settings/)
+# The folder of every editable config file: the model presets, and each pipeline stage's top-level settings TOML
+# (read by diffracc/settings/)
 CONFIGS_PARENT = BASE_PARENT / "diffracc/configs"
 
 # Model configuration presets
 MODEL_CONFIG_PARENT = CONFIGS_PARENT / "models"
 MODEL_CONFIGS = IndexedOrderedDict({f.stem: f for f in MODEL_CONFIG_PARENT.glob("*.json")})
-
-# Config file
-PROGRAM_CONFIG = CONFIGS_PARENT / "config.ini"
-config = configparser.ConfigParser()
-config.read( PROGRAM_CONFIG )
 
 # Each pipeline stage's top-level settings, read by diffracc/settings/. Each is frozen under the same file name into the
 # folder of the work that uses it, which reads its frozen copy from then on.
@@ -48,10 +42,6 @@ SAMPLING_CONFIG = CONFIGS_PARENT / "sampling.toml"
 # Model Names of models to download and copy
 MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
 
-# Folders for different kinds of fits image data
-SUBDIRS = [config['DEFAULT']['dataset_subdir']]
-SUBDIRS.extend(config[section_name]['generated_subdir'] for section_name in config.sections())
-SUBDIRS.append(DR2)
 COLOURS = ['b', 'g', 'm', 'k', 'y', 'c']
 
 
@@ -270,7 +260,8 @@ def images_dir(run: str, create: bool = False) -> Path:
     return _dir(folder, create)
 
 
-# How many of a run's sampled images each folder of its images folder holds, by index, so no one folder holds them all
+# How many images each folder of an images folder holds, by index, so no one folder holds them all: a run's sampled
+# images, and DR2's downloaded cutouts
 IMAGE_BIN_SIZE = 10000
 
 

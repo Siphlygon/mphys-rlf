@@ -1,10 +1,9 @@
 """
 Shared pytest fixtures for the diffracc test suite.
 
-Several classes in diffracc read a live config.ini and other on-disk files at construction time. Rather than depend on
-the real program config, paths.PROGRAM_CONFIG (which is tuned for full-scale runs - e.g. N_MC_PTS = 100000 - and would
-make unit tests slow), these fixtures write small temp files and monkeypatch diffracc.utils.paths so the code under test
-believes it's reading the real thing.
+Several classes in diffracc read settings TOMLs and other on-disk files at construction time. Rather than depend on the
+real ones (which are tuned for full-scale runs, and would make unit tests slow), these fixtures write small temp files
+and monkeypatch diffracc.utils.paths so the code under test believes it's reading the real thing.
 """
 import dataclasses
 import itertools
@@ -307,19 +306,14 @@ def cutout_preprocessor_factory(workspace, cosmology_toml, preprocessing_toml):
 
 
 @pytest.fixture
-def cutout_downloader_config_path(tmp_path):
-    """Write a minimal config.ini [DEFAULT] section with only the FOLDER_SIZE key CutoutDownloader.__init__ reads."""
-    config_path = tmp_path / "cutout_downloader_config.ini"
-    config_path.write_text("[DEFAULT]\nFOLDER_SIZE = 100\n", encoding="utf-8")
-    return config_path
-
-
-@pytest.fixture
-def cutout_downloader_factory(monkeypatch, cutout_downloader_config_path):
-    """Returns a factory function that builds a CutoutDownloader against the temp FOLDER_SIZE-only config."""
+def cutout_downloader_factory(monkeypatch):
+    """
+    Returns a factory function that builds a CutoutDownloader whose cutout folders hold 100 cutouts each
+    (paths.IMAGE_BIN_SIZE), so tests reach a folder boundary with small indices.
+    """
     from diffracc.data.cutout_downloader import CutoutDownloader
 
-    monkeypatch.setattr(paths, "PROGRAM_CONFIG", cutout_downloader_config_path)
+    monkeypatch.setattr(paths, "IMAGE_BIN_SIZE", 100)
 
     def _make() -> CutoutDownloader:
         return CutoutDownloader()

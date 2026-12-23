@@ -1,10 +1,14 @@
+"""
+Write the brightest pixel of each of a model's training images into a run's maxvals file, from which the run's 'dataset'
+peak-flux distribution is drawn (see SamplingSettings).
+"""
 import argparse
-import configparser
 from pathlib import Path
 
 import h5py
 import numpy as np
 
+from ..model.training_record import TrainingRecord
 from ..utils import paths
 from ..utils.logger import get_logger
 
@@ -12,10 +16,10 @@ logger = get_logger(__name__)
 
 def write_maxvals_of_h5_to_file(outfile: Path, infile: Path):
     """
-    A function to go through an input h5 file, select the 'images' category, and sum along axes 1 and 2 to get an array
-    of the maximum pixel values of each image, then save the numpy array to an output file. This saves the maximum pixel
-    values neccesary for the box-cox power transform in a much more portable format, shrinking the file size by 6400x
-    and allowing it to be copied for access by multiple nodes.
+    A function to go through an input h5 file, select the 'images' category, and take the maximum over axes 1 and 2
+    to get an array of the maximum pixel values of each image, then save the numpy array to an output file. This
+    saves the maximum pixel values, from which a run's 'dataset' peak-flux distribution is drawn, in a much more
+    portable format, shrinking the file size by 6400x and allowing it to be copied for access by multiple nodes.
 
     Parameters
     ----------
@@ -34,20 +38,13 @@ def write_maxvals_of_h5_to_file(outfile: Path, infile: Path):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config",
-                        help=f"Which config to use for obtaining training dataset maxvals, as defined in "
-                        f"{paths.PROGRAM_CONFIG.name}", type=str, required=True)
+    parser = argparse.ArgumentParser(description="Write the brightest pixels of a model's training images into a run's "
+                                                 "maxvals file, for the run's 'dataset' peak-flux distribution")
+    parser.add_argument("run", help="The run whose maxvals file is written, by its folder name (paths.run_dir)")
+    parser.add_argument("--model", required=True,
+                        help="The model the run is sampled from, by its folder name (paths.model_dir): the training "
+                             "dataset named in its training record is read")
     args = parser.parse_args()
 
-    config = configparser.ConfigParser()
-    config.read(paths.PROGRAM_CONFIG)
-    specific_config = config[args.config]
-
-    # train_data_path = paths.LOFAR_DATA_PATH
-    assert specific_config['train_data_path'] is not None, "(currently) train_data_path must be specified in the config"
-    train_data_path = specific_config['train_data_path']
-
-    logger.info("Starting to write maxvals for training data")
-    write_maxvals_of_h5_to_file(paths.maxvals_file(specific_config['generated_subdir'], create=True), train_data_path)
-    logger.info("Finished writing maxvals for training data")
+    dataset = TrainingRecord.load(args.model).dataset
+    write_maxvals_of_h5_to_file(paths.maxvals_file(args.run, create=True), paths.dataset_h5(dataset))

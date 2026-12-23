@@ -60,21 +60,16 @@ if __name__ == '__main__':
     parser.add_argument("--pybdsf-ncores", type=int, default=1,
                         help="Cores PyBDSF uses within a single image. Default: 1, since each worker process already "
                              "takes one CPU.")
-    parser.add_argument("SUBDIRS",
-                        help="Any number of run names, or 0 to use utils.paths.SUBDIRS", nargs='*')
+    parser.add_argument("runs", nargs='+',
+                        help=f"The runs to analyze, by name, or {paths.DR2} for the DR2 cutouts")
     args = parser.parse_args()
 
     # argparse can't express "0 means None"; translate here so --max-tasks-per-child 0 disables recycling.
     max_tasks_per_child = args.max_tasks_per_child or None
 
-    if len(args.SUBDIRS) > 0:
-        logger.info(f"Analyzing {len(args.SUBDIRS)} custom subdirs")
-        for subdir in args.SUBDIRS:
-            logger.info(f"    {subdir}")
-        logger.info(f"fits input directory {args.input_dir}")
-        analyze(args.SUBDIRS, args.input_dir, n_cpus=args.n_cpus, max_tasks_per_child=max_tasks_per_child,
-                pybdsf_ncores=args.pybdsf_ncores)
-    else:
-        logger.info("Analyzing default subdirectories from utils.paths.SUBDIRS")
-        analyze(paths.SUBDIRS, n_cpus=args.n_cpus, max_tasks_per_child=max_tasks_per_child,
-                pybdsf_ncores=args.pybdsf_ncores)
+    logger.info(f"Analyzing {len(args.runs)} runs")
+    for run in args.runs:
+        logger.info(f"    {run}")
+    logger.info(f"fits input directory {args.input_dir}")
+    analyze(args.runs, args.input_dir, n_cpus=args.n_cpus, max_tasks_per_child=max_tasks_per_child,
+            pybdsf_ncores=args.pybdsf_ncores)
