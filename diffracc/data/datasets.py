@@ -8,16 +8,16 @@ from typing import TYPE_CHECKING
 import h5py
 import numpy as np
 import torch
-from sklearn.preprocessing import PowerTransformer
 
 from ..plotting.image_plots import plot_image_grid
 from ..utils.logger import get_logger
+from ..utils.power_transform import PowerTransform
 from .transforms import TrainTransformNoScale
 
 if TYPE_CHECKING:
     import torchvision.transforms as T
 
-    from .flux_transforms import _GlobalFluxTransform
+    from .pixel_transforms import _GlobalPixelTransform
 
 # Assuming this is in datasets.datasets or a similar module
 logger = get_logger(__name__)
@@ -69,15 +69,15 @@ class ImagePathDataset(torch.utils.data.Dataset):
         # Set up attributes
         self.transforms = transforms
         self._context = []
-        # Global, invertible flux-space transform (see data.flux_transforms). None means the raw pixel values are used
+        # Global, invertible pixel transform (see data.pixel_transforms). None means the raw pixel values are used
         # unchanged.
-        self.flux_transform = None
+        self.pixel_transform = None
 
         # Documenting future attributes for type checking and clarity
         self.data : torch.Tensor
         self.max_values : torch.Tensor
-        self.max_values_tr : torch.Tensor
-        self.box_cox_lambda : np.ndarray
+        self.max_values_tr : np.ndarray
+        self.max_power_transformer : PowerTransform
         self.las_values : torch.Tensor
 
         self._load_images_h5py(n_subset,
@@ -241,10 +241,8 @@ class ImagePathDataset(torch.utils.data.Dataset):
     @staticmethod
     def _power_transform(values):
         """
-        Fit a sklearn PowerTransformer to a 1-D context quantity and standardise it to ~N(0, 1).
-
-        Uses Box-Cox for strictly-positive data (matching the original peak-flux treatment) and falls back to
-        Yeo-Johnson if any value is <= 0 (Box-Cox requires positivity).
+        Fit a power transform to a 1-D context quantity and standardise it to ~N(0, 1) (see
+        :class:`~diffracc.utils.power_transform.PowerTransform`).
 
         Parameters
         ----------
@@ -253,14 +251,12 @@ class ImagePathDataset(torch.utils.data.Dataset):
 
         Returns
         -------
-        tuple[np.ndarray, PowerTransformer]
-            The standardised values (numpy, same shape as ``values``) and the fitted transformer (kept so a physical
+        tuple[np.ndarray, PowerTransform]
+            The standardised values (numpy, same shape as ``values``) and the fitted transform (kept so a physical
             prompt can be mapped into the same standardised space at sampling time).
         """
-        method = "yeo-johnson" if bool((values <= 0).any()) else "box-cox"
-        pt = PowerTransformer(method=method)
-        transformed = pt.fit_transform(values.view(-1, 1))
-        return transformed.reshape(tuple(values.shape)), pt
+        transform = PowerTransform.fit(values)
+        return transform.transform(values), transform
 
 
     def transform_max_vals(self):
@@ -274,8 +270,7 @@ class ImagePathDataset(torch.utils.data.Dataset):
         if not hasattr(self, "max_values"):
             self.set_max_values()
         self.max_values_tr, self.max_power_transformer = self._power_transform(self.max_values)
-        self.box_cox_lambda = self.max_power_transformer.lambdas_
-        print(f"Max values transformed with power transform ({self.max_power_transformer.lambdas_}).")
+        print(f"Max values transformed with power transform ({self.max_power_transformer}).")
 
 
     def transform_las_vals(self):
@@ -291,30 +286,29 @@ class ImagePathDataset(torch.utils.data.Dataset):
         """
         assert hasattr(self, "las_values"), "LAS values not set; call set_las_values before transform_las_vals."
         self.las_values_tr, self.las_power_transformer = self._power_transform(self.las_values)
-        self.las_box_cox_lambda = self.las_power_transformer.lambdas_
-        print(f"LAS values transformed with power transform ({self.las_power_transformer.lambdas_}).")
+        print(f"LAS values transformed with power transform ({self.las_power_transformer}).")
 
 
-    def apply_flux_transform(self, transform: _GlobalFluxTransform) -> None:
+    def apply_pixel_transform(self, transform: _GlobalPixelTransform) -> None:
         """
-        Apply a global, invertible flux-space transform (see :mod:`diffracc.data.flux_transforms`) in place to every
+        Apply a global, invertible pixel transform (see :mod:`diffracc.data.pixel_transforms`) in place to every
         image in the dataset.
 
         This must be called after ``set_max_values`` so that ``self.max_values`` (the peak-flux conditioning signal)
         remains in physical Jy/beam units, letting the model be prompted with real fluxes while it trains on transformed
-        pixels. The transform is stored on ``self.flux_transform`` so it can be recorded with the model and inverted at
+        pixels. The transform is stored on ``self.pixel_transform`` so it can be recorded with the model and inverted at
         sampling time.
 
         Parameters
         ----------
-        transform : flux_transforms._GlobalFluxTransform
-            A fitted flux transform exposing ``forward`` / ``inverse``.
+        transform : pixel_transforms._GlobalPixelTransform
+            A fitted pixel transform exposing ``forward`` / ``inverse``.
         """
         if not hasattr(self, "max_values"):
             self.set_max_values()
         self.data = transform.forward(self.data)
-        self.flux_transform = transform
-        logger.info(f"Applied flux transform to dataset images: {transform.to_dict()}")
+        self.pixel_transform = transform
+        logger.info(f"Applied pixel transform to dataset images: {transform.to_dict()}")
 
 
     def set_las_values(self, las_values):
@@ -360,7 +354,7 @@ class TrainDatasetNoScale(ImagePathDataset):
 
 class TrainDatasetScaled(ImagePathDataset):
     """
-    A subclass of ImagePathDataset that applies invertible flux-space transforms to the images. This is used for
+    A subclass of ImagePathDataset that applies invertible pixel transforms to the images. This is used for
     training models that benefit from using scaled inputs, such as diffusion models.
     
     This is used for our program as we do not implement per-image relative scaling to be able to feed images that stand
@@ -369,7 +363,7 @@ class TrainDatasetScaled(ImagePathDataset):
     def __init__(self,
                  path: str | Path,
                  img_size: int = 80,
-                 flux_transform: str | Path | dict | _GlobalFluxTransform | None = None,
+                 pixel_transform: str | Path | dict | _GlobalPixelTransform | None = None,
                  **kwargs):
         """
         Initialises the TrainDatasetScaled class.
@@ -380,14 +374,15 @@ class TrainDatasetScaled(ImagePathDataset):
             Path to the dataset (see :class:`ImagePathDataset`).
         img_size : int, optional
             Image size for the augmentation transforms, by default 80.
-        flux_transform : str | Path | dict | _GlobalFluxTransform | None, optional
-            A global, invertible flux-space transform to apply to every image (an instance, a parameter dict, or a
-            path/directory to a saved ``flux_transform.json``; see :func:`diffracc.data.flux_transforms.load`). 
+        pixel_transform : str | Path | dict | _GlobalPixelTransform | None, optional
+            A global, invertible pixel transform to apply to every image (an instance, a parameter dict, or a
+            path to a saved transform file such as ``paths.dataset_pixel_transform(name)``; see
+            :func:`diffracc.data.pixel_transforms.load`).
             ``None`` (default) keeps raw pixel values, reproducing the original no-scaling behaviour.
         """
         super().__init__(path, transforms=TrainTransformNoScale(img_size), **kwargs)
 
-        if flux_transform is not None:
+        if pixel_transform is not None:
             # Imported here to avoid a circular import at module load time.
-            from .flux_transforms import load as load_flux_transform
-            self.apply_flux_transform(load_flux_transform(flux_transform))
+            from .pixel_transforms import load as load_pixel_transform
+            self.apply_pixel_transform(load_pixel_transform(pixel_transform))

@@ -10,7 +10,7 @@ from ..completeness.angular_size_finder import AngularSizeFinder
 from ..completeness.completeness_estimator import CompletenessEstimator
 from ..utils import paths
 from ..utils.functions import sigmoid
-from ..utils.img_data_arrays import SubdirData
+from ..utils.img_data_arrays import ImageSetArrays
 from ..utils.logger import LoggingLevels, get_logger
 from ..utils.recursive_file_analyzer import RecursiveFileAnalyzer
 
@@ -71,8 +71,8 @@ class SizeBinnedCompleteness(CompletenessEstimator):
                                             " [ang_size_path, model_image_path, model_flux_path]")
             assert output_file is not None, "You must provide an output file if override_data is True"
 
-            self.data = SubdirData()
-            self.orig_data = SubdirData()
+            self.data = ImageSetArrays()
+            self.orig_data = ImageSetArrays()
 
             # Get sizes
             self.logger.info("Getting angular sizes...")

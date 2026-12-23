@@ -1,4 +1,5 @@
 import contextlib
+import dataclasses
 import logging
 import os
 from datetime import datetime
@@ -17,10 +18,18 @@ from ..data.splits import save_split
 from ..model import unet
 from ..model.config import ModelConfig
 from ..model.model_utils import load_parameters
+from ..model.training_record import TrainingRecord
 from ..utils import paths
 from ..utils.device_utils import visible_gpus_by_space
 from .output_manager import OutputManager
 from .train_utils import UseEMA, edm_loss, get_power_ema_avg_fn, load_data
+
+# Each value a preset's "context" can condition the model on, and the dataset attribute holding the transform fitted to
+# it, which the training record keeps under the same name
+_CONTEXT_TRANSFORMS = {
+    "max_values_tr": "max_power_transformer",
+    "las_values_tr": "las_power_transformer",
+}
 
 # Module-level logger, for the code paths that must not depend on instance state (self.logger is only bound once
 # __init__ has run, and load_state is reachable on partially-constructed trainers).
@@ -120,8 +129,9 @@ class DiffusionTrainer:
         no model name is specified, the model will not be loaded and no training will happen.
 
         If pickup is False, the model will be initialized from the config and training will start from the beginning.
-        The output directory is the model's folder, `paths.model_dir(model_name)`. The training data path
-        will be added to the config and the training data will be split into training and validation sets.
+        The output directory is the model's folder, `paths.model_dir(model_name)`. The training data will be split into
+        training and validation sets, and what the model is trained on recorded in its training record (see
+        `save_training_record`).
 
         The EMA model will be initialized after 500 iterations in the training loop.
         """
@@ -137,8 +147,6 @@ class DiffusionTrainer:
             config.iterations = iterations
         self.config = config
         self.validate_ema = self.config.validate_ema
-        # Add training data path to config so it is recorded in the output files
-        self.config.training_data = str(dataset.path)
 
         # Initialize output manager
         self.OM = OutputManager(
@@ -183,11 +191,8 @@ class DiffusionTrainer:
         if self.primary:
             self.OM.set_writing_status(True)
 
-        # Initialize iteration count
+        # Initialize iteration count; a resumed run takes it from the checkpoint (see load_state)
         self.iter_start = 0
-        if pickup:
-            self.iter_start = self.OM.read_iter_count()
-            self.logger.info(f"Starting training at iteration {self.iter_start}.")
 
         # Initialize Model
         self.model = unet.EDMPrecond.from_config(self.config)
@@ -229,22 +234,16 @@ class DiffusionTrainer:
 
         # Initialize data
         self.dataset = dataset
-        # Record the dataset's global flux transform (if any) in the config, so it is saved with the model and can be
-        # inverted at sampling time to recover physical Jy/beam images.
-        if getattr(self.dataset, "flux_transform", None) is not None:
-            self.config.flux_transform = self.dataset.flux_transform.to_dict()
-            self.logger.info(f"Recording flux transform in config: {self.config.flux_transform}")
 
-        # EDM preconditioning assumes sigma_data ~ std of the training pixels; a large mismatch (e.g. a flux transform
-        # that was expected but never applied) trains a model whose samples are pure noise. Checked independently of the
-        # block above so it fires precisely in the dangerous case: no transform applied.
+        # EDM preconditioning assumes sigma_data ~ std of the training pixels; a large mismatch (e.g. a pixel transform
+        # that was expected but never applied) trains a model whose samples are pure noise.
         if (sigma_data := getattr(self.config, "sigma_data", None)) is not None:
             data_std = float(self.dataset.data.std())
             if not 1 / 5 <= data_std / float(sigma_data) <= 5:
                 self.logger.warning(
                     f"Training data pixel std ({data_std:.3g}) is more than 5x away from config sigma_data "
-                    f"({float(sigma_data):.3g}). EDM preconditioning assumes sigma_data ~ data std - if a flux "
-                    "transform was intended, it has not been applied to this dataset."
+                    f"({float(sigma_data):.3g}). EDM preconditioning assumes sigma_data ~ data std - if a pixel "
+                    "transform was intended, the config's pixel_transform does not name one."
                 )
 
         if hasattr(self.config, "context"):
@@ -255,11 +254,11 @@ class DiffusionTrainer:
                 self.dataset.transform_las_vals()
             self.dataset.set_context(*self.config.context)
         self.config.batch_size = int(self.config.batch_size)
-        # Record the effective (global) batch size - the optimization-relevant quantity - so it is logged once and
-        # saved to the run config, rather than left implicit in the product of three separate fields.
-        self.config.effective_batch_size = self.compute_effective_batch_size()
+        # The effective (global) batch size - the optimization-relevant quantity - depends on how many GPUs this run
+        # has, which the config doesn't say, so it is kept in the training record (see save_training_record).
+        self.effective_batch_size = self.compute_effective_batch_size()
         self.logger.info(
-            f"Effective batch size: {self.config.effective_batch_size} "
+            f"Effective batch size: {self.effective_batch_size} "
             f"(= per-GPU batch {self.config.batch_size} x {self.n_gpus} GPU(s) x "
             f"{int(getattr(self.config, 'accumulation_steps', 1))} accumulation step(s))."
         )
@@ -268,6 +267,7 @@ class DiffusionTrainer:
                           else self.config.log_interval
         )
         self.init_data_sets(split=bool(self.val_every))
+        self.save_training_record(pickup)
 
         # Initialize optimizer
         self.optimizer: torch.optim.Optimizer
@@ -395,6 +395,53 @@ class DiffusionTrainer:
         )
 
 
+    def save_training_record(self, pickup: bool = False):
+        """
+        Record what the model is trained on, its effective batch size, and the transforms fitted to its dataset, in
+        the model's training record (`paths.model_training_file`), from the primary process only. Sampling reads the
+        record to prompt the model and to return its images in physical units.
+
+        The transforms are fitted to the whole dataset, validation images included. A resumed model must be trained as
+        it was trained before, so on pickup a record that differs from the one already written stops training: on a
+        different dataset, say, or on a number of GPUs that changes the effective batch size.
+
+        Parameters
+        ----------
+        pickup : bool, optional
+            Whether training is resuming a model, by default False.
+
+        Raises
+        ------
+        ValueError
+            If the model is conditioned on a value with no fitted transform, or a resumed model's existing record
+            differs from this run's.
+        """
+        if not self.is_primary():
+            return
+        context = getattr(self.config, "context", ())
+        unknown = [column for column in context if column not in _CONTEXT_TRANSFORMS]
+        if unknown:
+            raise ValueError(f"Context {unknown} has no fitted transform to record; a model can be conditioned on "
+                             f"{list(_CONTEXT_TRANSFORMS)}.")
+        pixel_transform = getattr(self.dataset, "pixel_transform", None)
+        record = TrainingRecord(
+            dataset=paths.dataset_name(self.dataset.path),
+            n_images=len(self.dataset),
+            effective_batch_size=self.effective_batch_size,
+            pixel_transform=None if pixel_transform is None else pixel_transform.to_dict(),
+            context_transforms={column: getattr(self.dataset, _CONTEXT_TRANSFORMS[column]) for column in context},
+        )
+        if pickup and paths.model_training_file(self.OM.model_name).exists():
+            existing = TrainingRecord.load(self.OM.model_name)
+            changed = [field.name for field in dataclasses.fields(record)
+                       if getattr(existing, field.name) != getattr(record, field.name)]
+            if changed:
+                raise ValueError(f"Resuming model {self.OM.model_name!r} would change what it is trained on: its "
+                                 f"training record's {', '.join(changed)}.")
+        path = record.save(self.OM.model_name)
+        self.logger.info(f"Recorded what the model is trained on in {path}: {record}")
+
+
     def compute_effective_batch_size(self) -> int:
         """
         Compute the effective (global) batch size seen per optimizer step.
@@ -477,7 +524,8 @@ class DiffusionTrainer:
 
     def load_state(self):
         """
-        Load the model, EMA model, optimizer and PowerEMA models (if used) from the output directory.
+        Load the model, EMA model, optimizer and PowerEMA models (if used) from the output directory, and the number
+        of iterations already trained, which training resumes from.
 
         Uses ``self.OM.expected_parameters_file()`` rather than ``self.OM.parameters_file``: the latter is only set
         once ``_setup_files()`` has run, which requires ``write_output=True`` - restricted to the primary rank under
@@ -493,6 +541,8 @@ class DiffusionTrainer:
         self.inner_model.load_state_dict(checkpoint["model"])
         self.ema_model.load_state_dict(checkpoint["ema_model"])
         self.optimizer.load_state_dict(checkpoint["optimizer"])
+        self.iter_start = checkpoint["iteration"]
+        logger.info(f"Starting training at iteration {self.iter_start}.")
 
         # .get(): checkpoints written before the scaler was persisted have no "scaler" key. Falling back to the
         # freshly-constructed scaler reproduces the old resume behaviour rather than failing the pickup.
@@ -608,6 +658,8 @@ class DiffusionTrainer:
         if write_output:
             OM = OM or self.OM
             OM.init_training_loop()
+            if not OM.pickup:
+                OM.save_config(self.config.param_dict)
         else:
             self.logger.warning("No output files will be written.\n")
 
@@ -652,12 +704,13 @@ class DiffusionTrainer:
                 # A plain dict (not the ModelConfig object) so every key round-trips through wandb's config exactly
                 # as written - both the model hyperparameters and job metadata (SLURM job/node, file locations) end
                 # up queryable via the wandb API (e.g. api.run(path).config["slurm_job_id"]).
-                config={**self.config.param_dict, **self._wandb_job_metadata()},
+                config={**self.config.param_dict, "effective_batch_size": self.effective_batch_size,
+                        **self._wandb_job_metadata()},
             )
 
             if write_output and self.OM.ready_to_write and run_id is None:
                 # First time this model has initialised wandb - persist the new run id so a future pickup can
-                # reattach to it. Written eagerly (not gated on log_interval, unlike the config JSON), so it's
+                # reattach to it. Written eagerly (not gated on log_interval), so it's
                 # available even if training crashes shortly after starting.
                 self._wandb_run_id_file().write_text(wandb.run.id, encoding="utf-8")
 
@@ -706,7 +759,8 @@ class DiffusionTrainer:
             ):
                 self.logger.info(f"Saving snapshot at iteration {i+1}...")
                 OM.save_snapshot(
-                    f"iter_{i+1:08d}", self.inner_model, self.ema_model, self.optimizer, scaler=self.scaler
+                    f"iter_{i+1:08d}", self.inner_model, self.ema_model, self.optimizer, scaler=self.scaler,
+                    iteration=i+1,
                 )
 
             # Save power ema models at power ema interval if desired
@@ -980,8 +1034,8 @@ class DiffusionTrainer:
                 self.power_ema_models if self.power_ema else [],
                 self.power_ema_gammas if self.power_ema else [],
                 scaler=self.scaler,
+                iteration=i+1,
             )
-        OM.save_config(self.config.param_dict, iterations=i+1)
         loss_buffer.clear()
 
 

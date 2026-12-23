@@ -1,4 +1,3 @@
-import configparser
 from pathlib import Path
 
 from indexed import IndexedOrderedDict
@@ -23,18 +22,13 @@ ANALYSIS_PARENT = STORAGE_PARENT / "analysis_results"
 DR2 = "dr2"
 DR2_PARENT = SURVEY_PARENT / DR2
 
-# The folder of every editable config file: the program config, the model presets, and each pipeline stage's top-level
-# settings TOML (read by diffracc/settings/)
+# The folder of every editable config file: the model presets, and each pipeline stage's top-level settings TOML
+# (read by diffracc/settings/)
 CONFIGS_PARENT = BASE_PARENT / "diffracc/configs"
 
 # Model configuration presets
 MODEL_CONFIG_PARENT = CONFIGS_PARENT / "models"
 MODEL_CONFIGS = IndexedOrderedDict({f.stem: f for f in MODEL_CONFIG_PARENT.glob("*.json")})
-
-# Config file
-PROGRAM_CONFIG = CONFIGS_PARENT / "config.ini"
-config = configparser.ConfigParser()
-config.read( PROGRAM_CONFIG )
 
 # Each pipeline stage's top-level settings, read by diffracc/settings/. Each is frozen under the same file name into the
 # folder of the work that uses it, which reads its frozen copy from then on.
@@ -43,14 +37,11 @@ PYBDSF_CONFIG = CONFIGS_PARENT / "pybdsf.toml"
 COMPLETENESS_CONFIG = CONFIGS_PARENT / "completeness.toml"
 RLF_CONFIG = CONFIGS_PARENT / "rlf.toml"
 PREPROCESSING_CONFIG = CONFIGS_PARENT / "preprocessing.toml"
+SAMPLING_CONFIG = CONFIGS_PARENT / "sampling.toml"
 
 # Model Names of models to download and copy
 MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
 
-# Folders for different kinds of fits image data
-SUBDIRS = [config['DEFAULT']['dataset_subdir']]
-SUBDIRS.extend(config[section_name]['generated_subdir'] for section_name in config.sections())
-SUBDIRS.append(DR2)
 COLOURS = ['b', 'g', 'm', 'k', 'y', 'c']
 
 
@@ -269,6 +260,41 @@ def images_dir(run: str, create: bool = False) -> Path:
     return _dir(folder, create)
 
 
+# How many images each folder of an images folder holds, by index, so no one folder holds them all: a run's sampled
+# images, and DR2's downloaded cutouts
+IMAGE_BIN_SIZE = 10000
+
+
+def generated_image_file(run: str, index: int, create: bool = False) -> Path:
+    """
+    One sampled image of a run, in the folder of the IMAGE_BIN_SIZE indices it falls among.
+
+    Parameters
+    ----------
+    run : str
+        A run name. DR2 is not a run: its images are downloaded cutouts, not sampled.
+    index : int
+        The image's index in the run, from 0.
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The image path: ``RUN_PARENT/<run>/images/<first>-<last>/image<index>.fits``, where first and last are the
+        indices the folder holds, e.g. ``0-9999/image42.fits``.
+
+    Raises
+    ------
+    ValueError
+        If run is DR2, DR2's cutout folder name, or not a plain folder name.
+    """
+    if _check_run(run) == DR2:
+        raise ValueError(f"DR2's images are downloaded cutouts, not sampled; they are in {images_dir(DR2)}")
+    first = index // IMAGE_BIN_SIZE * IMAGE_BIN_SIZE
+    return _file(images_dir(run) / f"{first}-{first + IMAGE_BIN_SIZE - 1}" / f"image{index}.fits", create)
+
+
 def pybdsf_root(run: str, create: bool = False) -> Path:
     """
     The folder of a run's PyBDSF files, or DR2's: the PyBDSF settings frozen for it, and a folder per kind of output.
@@ -316,13 +342,13 @@ COMPLETENESS_KINDS = ("flux", "size")
 
 def completeness_dir(run: str, kind: str, create: bool = False) -> Path:
     """
-    The folder of one kind of completeness estimated for a run, or for DR2: the completeness settings frozen for it,
-    and the results they produced.
+    The folder of one kind of completeness estimated for a run: the completeness settings frozen for it, and the results
+    they produced.
 
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name. DR2 is not a run: completeness is estimated from generated images only.
     kind : str
         "flux" (completeness binned by flux) or "size" (binned by flux and size).
     create : bool, optional
@@ -331,17 +357,17 @@ def completeness_dir(run: str, kind: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The completeness folder: ``RUN_PARENT/<run>/completeness/<kind>``, or for DR2
-        ``DR2_PARENT/completeness/<kind>``.
+        The completeness folder: ``RUN_PARENT/<run>/completeness/<kind>``.
 
     Raises
     ------
     ValueError
-        If kind is not one of the kinds of completeness.
+        If kind is not one of the kinds of completeness, or run is DR2, DR2's cutout folder name, or not a plain
+        folder name.
     """
     if kind not in COMPLETENESS_KINDS:
         raise ValueError(f"completeness kind must be one of {COMPLETENESS_KINDS}, got {kind!r}")
-    return _dir(_run_or_dr2_dir(run) / "completeness" / kind, create)
+    return _dir(run_dir(run) / "completeness" / kind, create)
 
 
 def completeness_fit_file(run: str, kind: str, create: bool = False) -> Path:
@@ -352,7 +378,7 @@ def completeness_fit_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         "flux" or "size" (see completeness_dir).
     create : bool, optional
@@ -373,7 +399,7 @@ def completeness_binned_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         "flux" or "size" (see completeness_dir).
     create : bool, optional
@@ -394,7 +420,7 @@ def completeness_mocks_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         "flux" or "size" (see completeness_dir).
     create : bool, optional
@@ -415,7 +441,7 @@ def completeness_plot_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         "flux" or "size" (see completeness_dir).
     create : bool, optional
@@ -431,13 +457,13 @@ def completeness_plot_file(run: str, kind: str, create: bool = False) -> Path:
 
 def rlf_dir(run: str, kind: str, create: bool = False) -> Path:
     """
-    The folder of the RLF corrected by one kind of completeness estimated for a run, or for DR2: the RLF and cosmology
-    settings frozen for it, and the results they produced.
+    The folder of the RLF corrected by one kind of completeness estimated for a run: the RLF and cosmology settings
+    frozen for it, and the results they produced.
 
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name. DR2 is not a run, and has no completeness to correct an RLF by.
     kind : str
         The kind of completeness the RLF is corrected by (see completeness_dir): "flux" or "size".
     create : bool, optional
@@ -446,16 +472,17 @@ def rlf_dir(run: str, kind: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The RLF folder: ``RUN_PARENT/<run>/rlf/<kind>``, or for DR2 ``DR2_PARENT/rlf/<kind>``.
+        The RLF folder: ``RUN_PARENT/<run>/rlf/<kind>``.
 
     Raises
     ------
     ValueError
-        If kind is not one of the kinds of completeness.
+        If kind is not one of the kinds of completeness, or run is DR2, DR2's cutout folder name, or not a plain
+        folder name.
     """
     if kind not in COMPLETENESS_KINDS:
         raise ValueError(f"completeness kind must be one of {COMPLETENESS_KINDS}, got {kind!r}")
-    return _dir(_run_or_dr2_dir(run) / "rlf" / kind, create)
+    return _dir(run_dir(run) / "rlf" / kind, create)
 
 
 def rlf_file(run: str, kind: str, create: bool = False) -> Path:
@@ -466,7 +493,7 @@ def rlf_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         The kind of completeness the RLF is corrected by (see rlf_dir).
     create : bool, optional
@@ -487,7 +514,7 @@ def rlf_plot_file(run: str, kind: str, create: bool = False) -> Path:
     Parameters
     ----------
     run : str
-        A run name, or DR2.
+        A run name.
     kind : str
         The kind of completeness the RLF is corrected by (see rlf_dir).
     create : bool, optional
@@ -544,7 +571,7 @@ def maxvals_file(run: str, create: bool = False) -> Path:
 def dataset_dir(name: str, create: bool = False) -> Path:
     """
     A training dataset's folder: its HDF5 file, its cuts summary, the preprocessing and cosmology settings frozen for
-    it, its flux transform and its cache.
+    it, its pixel transform and its cache.
 
     Parameters
     ----------
@@ -626,9 +653,9 @@ def dataset_cuts(name: str, create: bool = False) -> Path:
     return _file(dataset_dir(name) / "cuts.txt", create)
 
 
-def dataset_flux_transform(name: str, create: bool = False) -> Path:
+def dataset_pixel_transform(name: str, create: bool = False) -> Path:
     """
-    The flux transform fitted on a training dataset.
+    The pixel transform fitted on a training dataset.
 
     Parameters
     ----------
@@ -640,9 +667,9 @@ def dataset_flux_transform(name: str, create: bool = False) -> Path:
     Returns
     -------
     Path
-        The flux transform JSON file path: ``DATASET_PARENT/<name>/flux_transform.json``.
+        The pixel transform JSON file path: ``DATASET_PARENT/<name>/pixel_transform.json``.
     """
-    return _file(dataset_dir(name) / "flux_transform.json", create)
+    return _file(dataset_dir(name) / "pixel_transform.json", create)
 
 
 def dataset_cache_dir(name: str, create: bool = False) -> Path:
@@ -759,6 +786,26 @@ def model_split_file(name: str, create: bool = False) -> Path:
         The split file path: ``MODEL_PARENT/<name>/split.npz``.
     """
     return _file(model_dir(name) / "split.npz", create)
+
+
+def model_training_file(name: str, create: bool = False) -> Path:
+    """
+    The record of what a model was trained on and the transforms fitted to it (see ``model.training_record``), which
+    sampling reads to prompt the model and to return its images in physical units.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the model folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The training record path: ``MODEL_PARENT/<name>/training.json``.
+    """
+    return _file(model_dir(name) / "training.json", create)
 
 
 def model_train_losses_file(name: str, create: bool = False) -> Path:

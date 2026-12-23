@@ -4,11 +4,11 @@ detectable based on a peak-flux limit. The completeness is calculated as the fra
 flux, and confidence intervals are calculated using Poisson statistics. The completeness curve can be fitted with a
 specified function (default is sigmoid) and the fitted parameters can be saved for later use.
 
-How the estimate is made is set by the completeness settings (completeness.toml), frozen into the completeness folder of
-the run (or DR2) whose images are used, where the command line also writes the results.
+Completeness is estimated for a run, from its generated images. How the estimate is made is set by the completeness
+settings (completeness.toml), frozen into the run's completeness folder, where the command line also writes the
+results.
 """
 import argparse
-import configparser
 import inspect
 from collections.abc import Callable
 from pathlib import Path
@@ -25,9 +25,34 @@ from ..data.catalogue_distributions import RMSDistribution
 from ..settings.completeness import CompletenessSettings
 from ..utils import paths
 from ..utils.functions import sigmoid
-from ..utils.img_data_arrays import ImageDataArrays, SubdirData
+from ..utils.img_data_arrays import ImageDataArrays, ImageSetArrays
 from ..utils.logger import LoggingLevels, get_logger
 from .completeness_io import X_SPACE_LOG10_MJY, CompletenessFit, write_completeness_fit
+
+# LoTSS-DR2's completeness, from Shimwell et al. 2022 (A&A 659, A1), Fig. 16, bottom panel: the fraction of injected
+# sources detected at each integrated flux density, for real point-like sources injected as their deconvolution models.
+# The fraction detected at each flux (blue curve) is what estimate_completeness measures, and deconvolution models are
+# the nearer to the PyBDSF models of generated sources than the top panel's ideal point sources. The paper gives no
+# table, so the values are measured from the figure's pixels, to about 0.005, on the panel's left axis (the one
+# consistent with its completeness above a flux limit). Columns: flux density (mJy), completeness.
+SHIMWELL_2022_COMPLETENESS = np.array([
+    [0.218, 0.016],
+    [0.243, 0.021],
+    [0.270, 0.042],
+    [0.301, 0.070],
+    [0.335, 0.123],
+    [0.373, 0.182],
+    [0.418, 0.269],
+    [0.464, 0.357],
+    [0.517, 0.457],
+    [0.575, 0.544],
+    [0.642, 0.631],
+    [0.714, 0.705],
+    [0.795, 0.766],
+    [0.885, 0.819],
+    [0.986, 0.860],
+    [1.099, 0.896],
+])
 
 
 class CompletenessEstimator:
@@ -39,38 +64,25 @@ class CompletenessEstimator:
     KIND = "flux"
 
     def __init__(self,
-                 config_str: str,
-                 which_dataset: str | None = "GENERATED_SUBDIR",
+                 run: str,
                  override_data: bool = False):
         """
-        A class to estimate the completeness of the dataset by creating mock images with noise and checking if they are
-        detectable based on a peak-flux limit. 
+        A class to estimate the completeness of a run by creating mock images with noise from its generated images and
+        checking if they are detectable based on a peak-flux limit.
 
-        The completeness settings are frozen into the completeness folder of the run (or DR2) whose images are used,
-        the first time that run's completeness is estimated, and read from there afterwards.
+        The completeness settings are frozen into the run's completeness folder the first time the run's completeness
+        is estimated, and read from there afterwards.
 
         Parameters
         ----------
-        config_str : str
-            The section of the program config naming the run (or DR2) whose images are used.
-        which_dataset : str | None, optional
-            Which of the section's two subdirs to use: "GENERATED_SUBDIR" (a run) or "DATASET_SUBDIR" (DR2). Defaults
-            to "GENERATED_SUBDIR".
+        run : str
+            The run whose generated images are used.
         override_data : bool, optional
             Whether to not use ImageDataArrays as the source of data. Defaults to False.
         """
         self.logger = get_logger("CompletenessEstimator", LoggingLevels.DEBUG.value)
 
-        assert which_dataset in ["GENERATED_SUBDIR", "DATASET_SUBDIR"], (
-            "which_dataset must be either 'GENERATED_SUBDIR' or 'DATASET_SUBDIR'")
-
-        # The run (or DR2) whose images are used, named by the config section
-        _config = configparser.ConfigParser()
-        _config.read(paths.PROGRAM_CONFIG)
-        self.config = _config[config_str]
-        self.run = self.config[which_dataset]
-        self.which_dataset = which_dataset.split("_")[0].lower()  # "generated" or "dataset"
-
+        self.run = run
         self.settings = CompletenessSettings.load(paths.completeness_dir(self.run, self.KIND))
         self.sigma_threshold = self.settings.sigma_threshold
         self.num_flux_bins = self.settings.n_flux_bins
@@ -81,13 +93,11 @@ class CompletenessEstimator:
         self.rms_dist = RMSDistribution(percentage_threshold=self.settings.rms_kept_fraction)
 
         if not override_data:
-            # Extract all the relevant arrays from the specified dataset
-            self.logger.info("Extracting data arrays for dataset")
-            # Build only the side this estimator uses, so the other side's inputs needn't exist
-            config_data_arrays = ImageDataArrays(config_str, only=self.which_dataset)
-            self.data = getattr(config_data_arrays, self.which_dataset + "_data")
+            # Extract all the relevant arrays from the run's generated images
+            self.logger.info(f"Extracting data arrays for run {run}")
+            self.data = ImageDataArrays(run=run).generated_data
         else:
-            self.data = SubdirData()
+            self.data = ImageSetArrays()
 
 
 
@@ -229,7 +239,7 @@ class CompletenessEstimator:
                 popt=np.asarray(popt, dtype=float),
                 pcov=np.asarray(pcov, dtype=float),
                 param_names=param_names,
-                provenance=(f"CompletenessEstimator on {self.which_dataset} dataset, "
+                provenance=(f"CompletenessEstimator on run {self.run}, "
                             f"{self.sigma_threshold}-sigma detection, {self.num_noise_patches} noise patches/image"),
             )
             write_completeness_fit(output_file, fit)
@@ -243,9 +253,10 @@ class CompletenessEstimator:
                           yerr: np.ndarray,
                           function: Callable = sigmoid,
                           popt: list[float] | np.ndarray | None = None,
-                          save_name: str | Path | None = None):
+                          save_name: str | Path | None = None,
+                          show_shimwell: bool = True):
         """
-        Plot the completeness data points and the fitted function.
+        Plot the completeness data points and the fitted function, with LoTSS-DR2's completeness for comparison.
 
         Parameters
         ----------
@@ -261,6 +272,9 @@ class CompletenessEstimator:
             The fitted parameters for the given function. If None, the function will not be plotted. Defaults to None.
         save_name : str | Path | None, optional
             The file to save the plot to. If None, the plot will not be saved. Defaults to None.
+        show_shimwell : bool, optional
+            Whether to plot LoTSS-DR2's completeness (Shimwell et al. 2022: SHIMWELL_2022_COMPLETENESS) for comparison.
+            Defaults to True.
         """
         assert popt is not None, "You need a fitted completeness function to plot."
 
@@ -277,8 +291,12 @@ class CompletenessEstimator:
         completeness_fit = function(smooth_log_flux, *popt)
         plt.plot(smooth_flux, completeness_fit, color='c', label=f'{function.__name__} fit')
 
+        if show_shimwell:
+            plt.plot(SHIMWELL_2022_COMPLETENESS[:, 0], SHIMWELL_2022_COMPLETENESS[:, 1], marker='p', color='r',
+                     label='Shimwell et al. 2022 (LoTSS-DR2)')
+
         plt.xscale('log')
-        plt.xlabel("Integrated Flux Density (mJy/beam)")
+        plt.xlabel("Integrated Flux Density (mJy)")
         plt.ylabel("Completeness")
         plt.legend()
         if save_name is not None:
@@ -587,14 +605,11 @@ class CompletenessEstimator:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--config",
-        help=f"Which config to to use for Dataset/Generated subdirs, as defined in {paths.PROGRAM_CONFIG.name}",
-        type=str)
+    parser = argparse.ArgumentParser(description="Estimate a run's completeness from its generated images")
+    parser.add_argument("run", help="The run whose generated images are used")
     args = parser.parse_args()
 
-    completeness_estim = CompletenessEstimator(args.config)
+    completeness_estim = CompletenessEstimator(args.run)
     run, kind = completeness_estim.run, completeness_estim.KIND
     completeness_estim.estimate_completeness(comp_output_file=paths.completeness_binned_file(run, kind, create=True),
                                              func_output_file=paths.completeness_fit_file(run, kind, create=True),

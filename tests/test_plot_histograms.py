@@ -1,4 +1,5 @@
 """Unit tests for diffracc/plotting/plot_histograms.py."""
+import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -78,7 +79,7 @@ class TestHistogramPlotterSetUpFigure:
 
     def test_returns_four_axes_matching_titles_and_labels(self):
         """Test that set_up_figure returns four axes with titles and labels matching the provided arguments."""
-        plotter = HistogramPlotter(generated_subdir="gen", dataset_subdir="dset")
+        plotter = HistogramPlotter("gen", "clean")
         titles = ["A", "B", "C", "D"]
         ranges = [(0, 1), (0, 2), (0, 3), (0, 4)]
         xlabels = ["xa", "xb", "xc", "xd"]
@@ -93,12 +94,14 @@ class TestHistogramPlotterSetUpFigure:
             assert ax.get_ylabel() == ylabel
             assert ax.get_yscale() == "log"
 
-    def test_init_stores_config(self):
-        """Test that the HistogramPlotter constructor correctly stores the provided configuration parameters."""
-        plotter = HistogramPlotter(generated_subdir="gen", dataset_subdir="dset", config_name="cfg", bin_count=10)
-        assert plotter.generated_subdir == "gen"
-        assert plotter.dataset_subdir == "dset"
-        assert plotter.config_name == "cfg"
+    def test_init_stores_its_two_sides(self):
+        """
+        Test that the plotter's two sides are the run given and DR2, whose images are the HDF5 file of the dataset
+        given.
+        """
+        plotter = HistogramPlotter("gen", "clean", bin_count=10)
+        assert plotter.run == "gen"
+        assert plotter.train_data_path == paths.dataset_h5("clean")
         assert plotter.bin_count == 10
 
 
@@ -106,42 +109,34 @@ class TestHistogramPlotterSetUpFigure:
 class TestHistogramPlotterPlotHistograms:
     """Tests for the plot_histograms method of the HistogramPlotter class."""
 
-    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path, workspace):
-        """Test that the plot_histograms method runs without error and saves a figure to the current directory."""
+    def test_runs_without_error_and_saves_a_figure_named_for_the_run(self, monkeypatch, tmp_path, workspace):
+        """
+        Test that the plot_histograms method runs without error and saves a figure, named for the run, to the current
+        directory.
+        """
         rng = np.random.default_rng(0)
-        for subdir in ("generated", "dataset"):
-            cache = paths.cache_dir(subdir, create=True)
+        for name in ("generated", paths.DR2):
+            cache = paths.cache_dir(name, create=True)
             np.save(cache / "integrated_fluxes_normalized.npy", rng.uniform(1, 10, 20))
             np.save(cache / "histogram_data.npy", rng.normal(0, 0.05, size=(20, 4, 4)))
 
         monkeypatch.chdir(tmp_path)
 
-        plotter = HistogramPlotter(generated_subdir="generated", dataset_subdir="dataset", config_name="cfg")
-        plotter.plot_histograms()
+        HistogramPlotter("generated", "clean").plot_histograms()
 
-        assert (tmp_path / "hist_cfg.png").exists()
+        assert (tmp_path / "hist_generated.png").exists()
 
-    def test_uses_plain_hist_filename_when_no_config_name(self, monkeypatch, tmp_path, workspace):
-        """Test that the plot_histograms method uses 'hist.png' as the filename when no config_name is provided."""
-        rng = np.random.default_rng(0)
-        for subdir in ("generated", "dataset"):
-            cache = paths.cache_dir(subdir, create=True)
-            np.save(cache / "integrated_fluxes_normalized.npy", rng.uniform(1, 10, 20))
-            np.save(cache / "histogram_data.npy", rng.normal(0, 0.05, size=(20, 4, 4)))
-
-        monkeypatch.chdir(tmp_path)
-
-        plotter = HistogramPlotter(generated_subdir="generated", dataset_subdir="dataset")
-        plotter.plot_histograms()
-
-        assert (tmp_path / "hist.png").exists()
-
-    def test_computes_missing_arrays_and_caches_them_in_new_cache_folders(self, monkeypatch, tmp_path, workspace):
+    def test_computes_missing_arrays_from_each_sides_own_images(self, monkeypatch, tmp_path, workspace):
         """
-        Test that with nothing cached yet, the fluxes are read from each subdir's PyBDSF logs and the images from its
-        images folder, and both are cached in the subdir's cache folder, which is made if it does not exist yet.
+        Test that with nothing cached yet, each side's fluxes are read from its PyBDSF logs and cached in its cache
+        folder, which is made if it does not exist yet. The run's images are read from its images folder and cached;
+        DR2's are the dataset's HDF5 images, which are not copied into a cache. The run's histograms must show the run's
+        own images, not the dataset's.
         """
         rng = np.random.default_rng(0)
+        run_images = rng.normal(0, 0.05, size=(20, 4, 4))
+        with h5py.File(paths.dataset_h5("clean", create=True), "w") as f:
+            f["images"] = rng.normal(1, 0.05, size=(20, 4, 4))
         read_from = []
 
         class FakeResults:
@@ -149,23 +144,25 @@ class TestHistogramPlotterPlotHistograms:
                 self.results = results
 
         class FakeRecursiveFileAnalyzer:
-            """Stands in for RecursiveFileAnalyzer: returns fluxes for a PyBDSF log folder, else images."""
+            """Stands in for RecursiveFileAnalyzer: returns fluxes for a PyBDSF log folder, else the run's images."""
             def __init__(self, path):
                 self.path = path
                 read_from.append(path)
 
             def run_pipeline(self, **kwargs):
-                if self.path in {paths.pybdsf_dir(subdir, "logs") for subdir in ("generated", "dataset")}:
+                if self.path in {paths.pybdsf_dir(name, "logs") for name in ("generated", paths.DR2)}:
                     return FakeResults(rng.uniform(1, 10, 20))
-                return FakeResults(rng.normal(0, 0.05, size=(20, 4, 4)))
+                return FakeResults(run_images)
 
         monkeypatch.setattr(plot_histograms, "RecursiveFileAnalyzer", FakeRecursiveFileAnalyzer)
         monkeypatch.chdir(tmp_path)
 
-        HistogramPlotter(generated_subdir="generated", dataset_subdir="dataset").plot_histograms()
+        HistogramPlotter("generated", "clean").plot_histograms()
 
-        for subdir in ("generated", "dataset"):
-            assert paths.pybdsf_dir(subdir, "logs") in read_from
-            assert paths.images_dir(subdir) in read_from
-            assert (paths.cache_dir(subdir) / "integrated_fluxes_normalized.npy").exists()
-            assert (paths.cache_dir(subdir) / "histogram_data.npy").exists()
+        for name in ("generated", paths.DR2):
+            assert paths.pybdsf_dir(name, "logs") in read_from
+            assert (paths.cache_dir(name) / "integrated_fluxes_normalized.npy").exists()
+        assert paths.images_dir("generated") in read_from
+        np.testing.assert_array_equal(np.load(paths.cache_dir("generated") / "histogram_data.npy"), run_images)
+        assert paths.images_dir(paths.DR2) not in read_from
+        assert not (paths.cache_dir(paths.DR2) / "histogram_data.npy").exists()

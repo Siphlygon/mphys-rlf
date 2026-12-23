@@ -10,49 +10,43 @@ from ..utils import paths
 from ..utils.img_data_arrays import ImageDataArrays
 
 
-def plot_peak_vs_model_flux(config_name: str):
+def plot_peak_vs_model_flux(run: str, dataset: str):
     """
-    Plot peak flux against PyBDSF-measured integrated (model) flux for the dataset and generated images, for
-    data verification.
+    Plot the peak-flux prompt (a generated image's PEAKJY, a cutout's brightest pixel) against PyBDSF-measured
+    integrated (model) flux for a run's generated images and a training dataset's DR2 cutouts, for data verification.
 
     Parameters
     ----------
-    config_name : str
-        The name of the config to use for the analysis, as defined in utils.paths.PROGRAM_CONFIG
+    run : str
+        The run whose generated images are plotted
+    dataset : str
+        The training dataset whose DR2 cutouts are plotted
     """
-    config = paths.config[config_name]
-    dataset_subdir = config['dataset_subdir']
-    generated_subdir = config['generated_subdir']
-
     xticks = np.logspace(-5, 5, 11)
     yticks = np.logspace(-5, 5, 11)
-    config_data_arrays = ImageDataArrays(config_name)
+    data = ImageDataArrays(run=run, dataset=dataset)
 
-    for subdir, c, data_arrays in zip([generated_subdir, dataset_subdir],
-                                      ['g', 'b'],
-                                      [config_data_arrays.generated_data, config_data_arrays.dataset_data]):
-        plt.scatter(data_arrays.peak_fluxes, data_arrays.model_fluxes, label=subdir, c=c, s=0.01)
+    for name, c, data_arrays in zip([run, paths.DR2], ['g', 'b'], [data.generated_data, data.dataset_data]):
+        plt.scatter(data_arrays.peak_flux_prompts, data_arrays.model_fluxes, label=name, c=c, s=0.01)
 
     plt.plot(xticks, yticks, c='r')
     plt.xscale('log')
     plt.yscale('log')
     plt.xlabel('Peak Flux (mJy/beam)')
     plt.ylabel('Integrated Flux (mJy)')
-    plt.title(f'Peak vs Integrated Flux {config_name}')
+    plt.title(f'Peak vs Integrated Flux {run}')
     plt.grid(True)
     plt.xticks(xticks)
     plt.yticks(yticks)
     plt.legend(markerscale=100)
-    plt.savefig(f'peak_vs_model_flux_{config_name}.png')
+    plt.savefig(f'peak_vs_model_flux_{run}.png')
     plt.show()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config",
-                        help=f"Which config to to use for Dataset/Generated subdirs, as defined in "
-                        f" {paths.PROGRAM_CONFIG.name}",
-                        type=str)
+    parser.add_argument("run", help="The run whose generated images are plotted")
+    parser.add_argument("--dataset", required=True, help="The training dataset whose DR2 cutouts are plotted")
     args = parser.parse_args()
 
-    plot_peak_vs_model_flux(args.config)
+    plot_peak_vs_model_flux(args.run, args.dataset)

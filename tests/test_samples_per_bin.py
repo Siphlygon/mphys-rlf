@@ -5,7 +5,6 @@ import numpy as np
 import pytest
 
 from diffracc.plotting import samples_per_bin as spb
-from diffracc.utils import paths
 
 
 class TestGetNoise:
@@ -100,31 +99,36 @@ class TestCreateNoiseLOFAR:
         assert np.std(noise) == pytest.approx(spb.RMS_LOFAR, rel=0.05)
 
 
-class _FakeSubdirData:
-    """A fake object to simulate the data arrays for a subdirectory (dataset or generated)."""
-    def __init__(self, images: np.ndarray, model_fluxes: np.ndarray):
-        self.images = images
+class _FakeImageSetArrays:
+    """
+    A fake object to simulate the arrays of one set of images (a run's, or a dataset's). It has only the model fluxes,
+    so using any other array (such as loading every image) fails.
+    """
+    def __init__(self, model_fluxes: np.ndarray):
         self.model_fluxes = model_fluxes
 
 
 class _FakeImageDataArrays:
-    """A fake object to simulate the ImageDataArrays class."""
-    def __init__(self, config_name: str):
-        self.generated_data = _FakeSubdirData(
-            images=np.zeros((5, 4, 4)),
-            model_fluxes=np.array([0.05, 1.0, 10.0, 100.0, 1000.0]),
-        )
+    """A fake object to simulate the ImageDataArrays class, recording the run it is given in `given`."""
+    given = []
+
+    def __init__(self, run: str):
+        _FakeImageDataArrays.given.append(run)
+        self.generated_data = _FakeImageSetArrays(model_fluxes=np.array([0.05, 1.0, 10.0, 100.0, 1000.0]))
 
 
 class TestGetCompletenessEstim:
     """Unit tests for the get_completeness_estim function."""
 
     def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path):
-        """Test that the function runs without error and saves a figure."""
-        monkeypatch.setattr(paths, "config", {"my_config": {"generated_subdir": "generated"}})
+        """
+        Test that the function runs without error and saves a figure, from the model fluxes of the run given alone.
+        """
+        monkeypatch.setattr(_FakeImageDataArrays, "given", [])
         monkeypatch.setattr(spb, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)
 
-        spb.get_completeness_estim("my_config")
+        spb.get_completeness_estim("generated")
 
         assert (tmp_path / "sources_per_bin.png").exists()
+        assert _FakeImageDataArrays.given == ["generated"]

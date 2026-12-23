@@ -3,20 +3,25 @@ Unit tests for the pure, CPU-testable logic of diffracc/training/trainer.py.
 
 A full DiffusionTrainer.__init__ builds a UNet, picks CUDA devices and (under DDP) joins a process group, none of
 which is available on a CPU-only box. So these tests target the self-contained methods - effective-batch-size
-arithmetic, batch unpacking, the primary-process flag, and the module-level EMA update function - by instantiating a
-bare trainer via __new__ and setting only the attributes each method reads. The training loop itself (training_step,
-validation_loss, batch_loss) needs a GPU/DDP and is verified on the cluster, not here.
+arithmetic, batch unpacking, the primary-process flag, the split and training record, and the module-level EMA update
+function - by instantiating a bare trainer via __new__ and setting only the attributes each method reads. The training
+loop itself (training_step, validation_loss, batch_loss) needs a GPU/DDP and is verified on the cluster, not here.
 """
+import logging
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
+from diffracc.data.pixel_transforms import GlobalAsinhScale
 from diffracc.data.splits import load_split
 from diffracc.model.config import ModelConfig
+from diffracc.model.training_record import TrainingRecord
 from diffracc.training.trainer import DiffusionTrainer, get_ema_avg_fn
 from diffracc.utils import paths
+from diffracc.utils.power_transform import PowerTransform
 
 
 def _fake_om(**attrs):
@@ -237,7 +242,8 @@ class TestLoadState:
 
         checkpoint_path = tmp_path / "parameters_mymodel.pt"
         torch.save(
-            {"model": model.state_dict(), "ema_model": ema_model.state_dict(), "optimizer": optimizer.state_dict()},
+            {"model": model.state_dict(), "ema_model": ema_model.state_dict(), "optimizer": optimizer.state_dict(),
+             "iteration": 100},
             checkpoint_path,
         )
 
@@ -256,13 +262,17 @@ class TestLoadState:
         assert fresh_optimizer.state_dict()["state"].keys() == optimizer.state_dict()["state"].keys()
 
     def _checkpoint_with(self, tmp_path, model, **extra) -> Path:
-        """Write a minimal pickup checkpoint, optionally carrying extra keys (e.g. a saved scaler state)."""
+        """
+        Write a minimal pickup checkpoint, 100 iterations in, with extra keys (e.g. a saved scaler state) added or
+        replacing the defaults.
+        """
         checkpoint_path = tmp_path / "parameters_mymodel.pt"
         torch.save(
             {
                 "model": model.state_dict(),
                 "ema_model": model.state_dict(),
                 "optimizer": torch.optim.Adam(model.parameters()).state_dict(),
+                "iteration": 100,
                 **extra,
             },
             checkpoint_path,
@@ -310,6 +320,28 @@ class TestLoadState:
         self._trainer_for(checkpoint_path, stub_scaler).load_state()
 
         assert loaded == []
+
+    def test_resumes_from_the_checkpoints_iteration_count(self, tmp_path):
+        """Testing a resumed run starts at the iteration count saved with the checkpoint it resumes from."""
+        checkpoint_path = self._checkpoint_with(tmp_path, torch.nn.Linear(2, 2), iteration=34_000)
+        trainer = self._trainer_for(checkpoint_path, types.SimpleNamespace(load_state_dict=lambda state: None))
+
+        trainer.load_state()
+
+        assert trainer.iter_start == 34_000
+
+    def test_checkpoint_without_an_iteration_count_is_refused(self, tmp_path):
+        """
+        Testing a checkpoint holding no iteration count stops the resume, rather than restarting the count (and the
+        learning-rate and EMA schedules keyed to it) at zero on trained weights.
+        """
+        checkpoint_path = tmp_path / "parameters_mymodel.pt"
+        model = torch.nn.Linear(2, 2)
+        torch.save({"model": model.state_dict(), "ema_model": model.state_dict(),
+                    "optimizer": torch.optim.Adam(model.parameters()).state_dict()}, checkpoint_path)
+
+        with pytest.raises(KeyError, match="iteration"):
+            self._trainer_for(checkpoint_path, types.SimpleNamespace(load_state_dict=lambda state: None)).load_state()
 
 
 class _TinyDataset(torch.utils.data.Dataset):
@@ -363,3 +395,115 @@ class TestSplitFile:
         """Testing only the primary rank writes the split file."""
         self._trainer("mymodel", primary=False).init_data_sets()
         assert not paths.model_split_file("mymodel").exists()
+
+
+class _ContextDataset:
+    """A stand-in for a training dataset holding what save_training_record() reads: its path, its length, its pixel
+    transform, and the transforms fitted to its peak fluxes and LAS."""
+
+    def __init__(self, pixel_transform=None):
+        rng = np.random.default_rng(0)
+        self.path = paths.dataset_h5("tiny")
+        self.pixel_transform = pixel_transform
+        self.max_power_transformer = PowerTransform.fit(rng.lognormal(-5, 1, 20))
+        self.las_power_transformer = PowerTransform.fit(rng.uniform(6, 120, 20))
+
+    def __len__(self):
+        return 20
+
+
+class TestSaveTrainingRecord:
+    """
+    Tests for save_training_record(), which records what a model is trained on in its training record. Every paths.py
+    location points at a temporary workspace (the workspace fixture).
+    """
+
+    def _trainer(self, context=("max_values_tr", "las_values_tr"), primary=True, dataset=None,
+                 effective_batch_size=256):
+        """A bare trainer holding just what save_training_record() reads."""
+        return _bare_trainer(
+            dataset=dataset or _ContextDataset(),
+            effective_batch_size=effective_batch_size,
+            config=types.SimpleNamespace(context=list(context)),
+            OM=types.SimpleNamespace(model_name="mymodel"),
+            primary=primary,
+            logger=logging.getLogger(__name__),
+        )
+
+    def test_records_the_dataset_and_its_context_transforms(self, workspace):
+        """
+        Testing the record names the dataset, counts its images, holds the effective batch size, and keeps the
+        dataset's fitted transform for each context value under its name in the preset, in the preset's order.
+        """
+        dataset = _ContextDataset()
+        self._trainer(context=["las_values_tr", "max_values_tr"], dataset=dataset).save_training_record()
+
+        record = TrainingRecord.load("mymodel")
+        assert record.dataset == "tiny"
+        assert record.n_images == 20
+        assert record.effective_batch_size == 256
+        assert record.pixel_transform is None
+        assert record.context_transforms == {"las_values_tr": dataset.las_power_transformer,
+                                             "max_values_tr": dataset.max_power_transformer}
+        assert list(record.context_transforms) == ["las_values_tr", "max_values_tr"]
+
+    def test_records_only_the_context_the_model_takes(self, workspace):
+        """Testing a model conditioned on peak flux alone records no LAS transform, and an unconditional one none."""
+        self._trainer(context=["max_values_tr"]).save_training_record()
+        assert list(TrainingRecord.load("mymodel").context_transforms) == ["max_values_tr"]
+
+        self._trainer(context=[]).save_training_record()
+        assert TrainingRecord.load("mymodel").context_transforms == {}
+
+    def test_records_the_pixel_transform(self, workspace):
+        """Testing the dataset's pixel transform is recorded as its parameters, for sampling to invert."""
+        transform = GlobalAsinhScale(beta=3.36e-4, k=0.658)
+        self._trainer(dataset=_ContextDataset(pixel_transform=transform)).save_training_record()
+
+        assert TrainingRecord.load("mymodel").pixel_transform == transform.to_dict()
+
+    def test_non_primary_rank_writes_no_record(self, workspace):
+        """Testing only the primary rank writes the training record."""
+        self._trainer(primary=False).save_training_record()
+        assert not paths.model_training_file("mymodel").exists()
+
+    def test_context_without_a_transform_is_refused(self, workspace):
+        """Testing a preset conditioning on a value with no fitted transform stops training before any record is
+        written, rather than recording a model whose prompt can't be mapped."""
+        with pytest.raises(ValueError, match="int_flux_tr"):
+            self._trainer(context=["max_values_tr", "int_flux_tr"]).save_training_record()
+        assert not paths.model_training_file("mymodel").exists()
+
+    def test_pickup_with_the_same_record_continues(self, workspace):
+        """Testing a resumed model trained on what it was trained on before keeps its record."""
+        self._trainer().save_training_record()
+        self._trainer().save_training_record(pickup=True)
+
+        assert TrainingRecord.load("mymodel").dataset == "tiny"
+
+    def test_pickup_that_changes_the_record_is_refused(self, workspace):
+        """Testing resuming a model on different terms stops training, names what changed, and keeps the old record."""
+        self._trainer().save_training_record()
+        before = paths.model_training_file("mymodel").read_text(encoding="utf-8")
+
+        transform = GlobalAsinhScale(beta=3.36e-4, k=0.658)
+        trainer = self._trainer(context=["max_values_tr"], dataset=_ContextDataset(pixel_transform=transform))
+        with pytest.raises(ValueError, match="pixel_transform, context_transforms"):
+            trainer.save_training_record(pickup=True)
+        assert paths.model_training_file("mymodel").read_text(encoding="utf-8") == before
+
+    def test_pickup_on_a_different_effective_batch_size_is_refused(self, workspace):
+        """
+        Testing resuming a model on a number of GPUs that changes its effective batch size stops training, since the
+        optimisation would no longer be the one the model was trained with.
+        """
+        self._trainer(effective_batch_size=256).save_training_record()
+
+        with pytest.raises(ValueError, match="effective_batch_size"):
+            self._trainer(effective_batch_size=128).save_training_record(pickup=True)
+        assert TrainingRecord.load("mymodel").effective_batch_size == 256
+
+    def test_pickup_without_a_record_writes_one(self, workspace):
+        """Testing a resumed model that has no record yet gets one, with nothing to compare against."""
+        self._trainer().save_training_record(pickup=True)
+        assert paths.model_training_file("mymodel").exists()

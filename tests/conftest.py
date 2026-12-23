@@ -1,10 +1,9 @@
 """
 Shared pytest fixtures for the diffracc test suite.
 
-Several classes in diffracc read a live config.ini and other on-disk files at construction time. Rather than depend on
-the real program config, paths.PROGRAM_CONFIG (which is tuned for full-scale runs - e.g. N_MC_PTS = 100000 - and would
-make unit tests slow), these fixtures write small temp files and monkeypatch diffracc.utils.paths so the code under test
-believes it's reading the real thing.
+Several classes in diffracc read settings TOMLs and other on-disk files at construction time. Rather than depend on the
+real ones (which are tuned for full-scale runs, and would make unit tests slow), these fixtures write small temp files
+and monkeypatch diffracc.utils.paths so the code under test believes it's reading the real thing.
 """
 import dataclasses
 import itertools
@@ -203,22 +202,6 @@ def workspace(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def completeness_config_path(tmp_path):
-    """
-    Write a minimal config.ini [DEFAULT] section naming the run (GENERATED_SUBDIR, "completeness_run") and DR2
-    (DATASET_SUBDIR) whose images CompletenessEstimator uses, and return its path.
-    """
-    config_path = tmp_path / "completeness_config.ini"
-    config_path.write_text(
-        "[DEFAULT]\n"
-        "GENERATED_SUBDIR = completeness_run\n"
-        f"DATASET_SUBDIR = {paths.DR2}\n",
-        encoding="utf-8",
-    )
-    return config_path
-
-
-@pytest.fixture
 def completeness_settings() -> CompletenessSettings:
     """Small completeness settings for reuse across tests: 3 noise patches per image, and 5 flux bins over 0.1-10 mJy."""
     return CompletenessSettings(sigma_threshold=5.0, n_noise_patches=3, rms_kept_fraction=0.95, n_flux_bins=5,
@@ -261,20 +244,19 @@ def fake_rms_distribution(monkeypatch):
 
 
 @pytest.fixture
-def completeness_estimator_factory(monkeypatch, completeness_config_path, completeness_toml, fake_rms_distribution):
+def completeness_estimator_factory(completeness_toml, fake_rms_distribution):
     """
-    Returns a factory function that builds a CompletenessEstimator with override_data=True (skipping
-    ImageDataArrays entirely) against the temp config, the test completeness settings (frozen into the temporary
-    workspace) and a fake RMSDistribution, so tests never touch the real dataset, catalogue or workspace.
+    Returns a factory function that builds a CompletenessEstimator for a run ("completeness_run" unless given) with
+    override_data=True (skipping ImageDataArrays entirely), against the test completeness settings (frozen into the
+    temporary workspace) and a fake RMSDistribution, so tests never touch the real dataset, catalogue or workspace.
     """
     from diffracc.completeness import completeness_estimator as ce_module
 
-    monkeypatch.setattr(paths, "PROGRAM_CONFIG", completeness_config_path)
     fake_rms_distribution(ce_module)
 
-    def _make(config_str: str = "DEFAULT", **kwargs) -> "ce_module.CompletenessEstimator":
+    def _make(run: str = "completeness_run", **kwargs) -> "ce_module.CompletenessEstimator":
         kwargs.setdefault("override_data", True)
-        return ce_module.CompletenessEstimator(config_str, **kwargs)
+        return ce_module.CompletenessEstimator(run, **kwargs)
 
     return _make
 
@@ -324,19 +306,14 @@ def cutout_preprocessor_factory(workspace, cosmology_toml, preprocessing_toml):
 
 
 @pytest.fixture
-def cutout_downloader_config_path(tmp_path):
-    """Write a minimal config.ini [DEFAULT] section with only the FOLDER_SIZE key CutoutDownloader.__init__ reads."""
-    config_path = tmp_path / "cutout_downloader_config.ini"
-    config_path.write_text("[DEFAULT]\nFOLDER_SIZE = 100\n", encoding="utf-8")
-    return config_path
-
-
-@pytest.fixture
-def cutout_downloader_factory(monkeypatch, cutout_downloader_config_path):
-    """Returns a factory function that builds a CutoutDownloader against the temp FOLDER_SIZE-only config."""
+def cutout_downloader_factory(monkeypatch):
+    """
+    Returns a factory function that builds a CutoutDownloader whose cutout folders hold 100 cutouts each
+    (paths.IMAGE_BIN_SIZE), so tests reach a folder boundary with small indices.
+    """
     from diffracc.data.cutout_downloader import CutoutDownloader
 
-    monkeypatch.setattr(paths, "PROGRAM_CONFIG", cutout_downloader_config_path)
+    monkeypatch.setattr(paths, "IMAGE_BIN_SIZE", 100)
 
     def _make() -> CutoutDownloader:
         return CutoutDownloader()
@@ -348,7 +325,8 @@ def cutout_downloader_factory(monkeypatch, cutout_downloader_config_path):
 def make_tiny_model_dir(workspace):
     """
     Returns a factory that builds a real (but tiny) model folder in the workspace (paths.model_dir): its config file
-    (paths.model_config_file) plus a real EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint.
+    (paths.model_config_file), a training record holding the given pixel transform (paths.model_training_file), plus a
+    real EDMPrecond+Unet instance ready to be saved as a snapshot checkpoint.
     init_channels=32/channel_mults=[1] is the smallest configuration that satisfies ResidualLinearAttention's hardcoded
     GroupNorm(32, ...) in the U-Net's (always-present) middle block, keeping a full forward pass fast enough for real
     end-to-end tests (~0.1-0.5s for a handful of images/timesteps) without needing to fake diffusion.edm_sampling or
@@ -357,9 +335,10 @@ def make_tiny_model_dir(workspace):
     import json
 
     from diffracc.model.config import ModelConfig
+    from diffracc.model.training_record import TrainingRecord
     from diffracc.model.unet import EDMPrecond
 
-    def _make(model_name="tinymodel", context=None, flux_transform=None, **extra_config):
+    def _make(model_name="tinymodel", context=None, pixel_transform=None, **extra_config):
         model_dir = paths.model_dir(model_name, create=True)
 
         config_dict = {
@@ -368,11 +347,11 @@ def make_tiny_model_dir(workspace):
         }
         if context is not None:
             config_dict["context"] = context
-        if flux_transform is not None:
-            config_dict["flux_transform"] = flux_transform
         config_dict.update(extra_config)
 
         paths.model_config_file(model_name).write_text(json.dumps(config_dict), encoding="utf-8")
+        TrainingRecord(dataset="tiny_dataset", n_images=10, effective_batch_size=4, pixel_transform=pixel_transform,
+                       context_transforms={}).save(model_name)
 
         config = ModelConfig(**config_dict)
         model = EDMPrecond.from_config(config).eval()

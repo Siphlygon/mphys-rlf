@@ -7,10 +7,10 @@ import h5py
 import numpy as np
 import torch
 from scipy.stats import rv_histogram
-from sklearn.preprocessing import PowerTransformer
 
 from ..utils import device_utils, paths
 from ..utils.logger import get_logger
+from ..utils.power_transform import PowerTransform
 from . import diffusion, model_utils
 
 
@@ -58,10 +58,10 @@ class Sampler:
             # Output setup
             "comment": "",
             "return_steps": True,
-            # Optional global flux transform (instance, param dict, or path to flux_transform.json). If set, its inverse
-            # is applied to the generated images to map them back to physical Jy/beam. None leaves the model's output
-            # space untouched.
-            "flux_transform": None,
+            # Optional global pixel transform (instance, param dict, or path to its JSON file). If set, its
+            # inverse is applied to the generated images to map them back to physical Jy/beam. None leaves the model's
+            # output space untouched.
+            "pixel_transform": None,
             # Solver setup
             "timesteps": 25,
             "guidance_strength": 0.1,
@@ -80,7 +80,7 @@ class Sampler:
             "compile_model": True,
         }
         self.settings_not_save = [
-            "n_samples", "n_devices", "samples_per_device", "flux_transform", "compile_model"
+            "n_samples", "n_devices", "samples_per_device", "pixel_transform", "compile_model"
         ]
 
         # Update settings with user input
@@ -392,12 +392,12 @@ class Sampler:
         else:
             imgs = torch.concat(batch_list).cpu().numpy()
 
-        # Invert the global flux transform (if any) to map samples back to physical Jy/beam.
+        # Invert the global pixel transform (if any) to map samples back to physical Jy/beam.
         # Applied to every step, since the transform is a monotonic bijection.
-        if self.settings.get("flux_transform") is not None:
-            from ..data.flux_transforms import load as load_flux_transform  # import if necessary
-            transform = load_flux_transform(self.settings["flux_transform"])
-            self.logger.info(f"Inverting flux transform on samples: {transform.to_dict()}")
+        if self.settings.get("pixel_transform") is not None:
+            from ..data.pixel_transforms import load as load_pixel_transform  # import if necessary
+            transform = load_pixel_transform(self.settings["pixel_transform"])
+            self.logger.info(f"Inverting pixel transform on samples: {transform.to_dict()}")
             imgs = transform.inverse(imgs)
 
         # Release GPU memory
@@ -450,12 +450,9 @@ class Sampler:
         if isinstance( max_vals, Path ):
             max_vals = np.load( max_vals )
 
-        # Mirror ImagePathDataset._power_transform's method selection (Box-Cox needs strictly-positive input), so the
-        # sampled context distribution lives in the same standardised space the model was trained on.
-        method = "yeo-johnson" if bool((max_vals <= 0).any()) else "box-cox"
-        pt = PowerTransformer(method=method)
-        pt.fit(max_vals.reshape(-1, 1))
-        max_values_tr = pt.transform(max_vals.reshape(-1, 1)).reshape(max_vals.shape)
+        # The transform ImagePathDataset._power_transform fits, so the sampled context distribution lives in the same
+        # standardised space the model was trained on.
+        max_values_tr = PowerTransform.fit(max_vals).transform(max_vals)
         hist_tr = np.histogram(max_values_tr, bins=100)
         model_dist = rv_histogram(hist_tr, density=False)
 
@@ -466,10 +463,9 @@ class Sampler:
         Build a sampler over standardised LAS values from the training set, mirroring :meth:`get_fpeak_model_dist`.
 
         LAS is standardised with the same power transform used during training (see
-        ``TrainDatasetNoScale.transform_las_vals``): Box-Cox for strictly-positive values, else Yeo-Johnson. Use the
-        returned function to draw LAS conditioning prompts consistent with the training distribution, so the joint
-        (peak flux, LAS) prompts stay on the training manifold. To prompt a *specific* physical LAS instead, fit the
-        same transform and call ``pt.transform([[physical_las]])``.
+        ``TrainDatasetNoScale.transform_las_vals``). Use the returned function to draw LAS conditioning prompts
+        consistent with the training distribution, so the joint (peak flux, LAS) prompts stay on the training manifold.
+        To prompt a *specific* physical LAS instead, fit the same transform and call ``pt.transform(physical_las)``.
 
         Parameters
         ----------
@@ -488,10 +484,8 @@ class Sampler:
             with h5py.File(train_set_path, "r") as f:
                 las_values = f["cat_info"][:]["LAS"]
 
-        arr = np.asarray(las_values, dtype=float).reshape(-1, 1)
-        method = "yeo-johnson" if (arr <= 0).any() else "box-cox"
-        pt = PowerTransformer(method=method)
-        las_tr = pt.fit_transform(arr).reshape(-1)
+        las_values = np.asarray(las_values, dtype=float).reshape(-1)
+        las_tr = PowerTransform.fit(las_values).transform(las_values)
         hist_tr = np.histogram(las_tr, bins=100)
         model_dist = rv_histogram(hist_tr, density=False)
 

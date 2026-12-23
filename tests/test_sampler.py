@@ -39,7 +39,7 @@ class TestInit:
         """Test that the settings_not_save list contains the expected keys."""
         s = Sampler()
         assert set(s.settings_not_save) == {
-            "n_samples", "n_devices", "samples_per_device", "flux_transform", "compile_model"
+            "n_samples", "n_devices", "samples_per_device", "pixel_transform", "compile_model"
         }
 
 
@@ -118,8 +118,8 @@ class TestGetLasModelDist:
     Tests for Sampler.get_las_model_dist(), which returns a callable distribution function for generating LAS values.
     """
 
-    def test_uses_box_cox_for_strictly_positive_values(self):
-        """Test that the distribution uses a Box-Cox transformation when all LAS values are strictly positive."""
+    def test_from_las_values_array(self):
+        """Test that the distribution can be created from a numpy array of LAS values."""
         s = Sampler()
         rng = np.random.default_rng(0)
         las = np.abs(rng.normal(10, 2, 100)) + 1.0
@@ -127,13 +127,12 @@ class TestGetLasModelDist:
         samples = dist(10)
         assert samples.shape == (10,)
 
-    def test_uses_yeo_johnson_when_non_positive_values_present(self):
-        """Test that the distribution uses a Yeo-Johnson transformation when any LAS values are non-positive."""
+    def test_non_positive_values_are_refused(self):
+        """Test that LAS values of zero or below, which no physical size has, are refused rather than transformed."""
         s = Sampler()
-        las = np.array([-1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
-        dist = s.get_las_model_dist(train_set_path=None, las_values=las)
-        samples = dist(5)
-        assert samples.shape == (5,)
+        las = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+        with pytest.raises(ValueError, match="positive, finite values"):
+            s.get_las_model_dist(train_set_path=None, las_values=las)
 
     def test_from_train_set_h5_file(self, tmp_path):
         """Test that the distribution can be created from a path to an HDF5 file containing LAS values."""
@@ -373,25 +372,25 @@ class TestQuickSample:
         s.quick_sample("mymodel", latents=latents)
         assert _fake_edm_sampling.calls[0]["latents"] is not None
 
-    def test_flux_transform_inverse_is_applied(self, patched_sampling_deps, monkeypatch):
+    def test_pixel_transform_inverse_is_applied(self, patched_sampling_deps, monkeypatch):
         """
-        Test that quick_sample applies the inverse of the flux_transform to the sampled images before returning them.
+        Test that quick_sample applies the inverse of the pixel_transform to the sampled images before returning them.
         """
-        from diffracc.data import flux_transforms
+        from diffracc.data import pixel_transforms
 
         class _FakeTransform:
-            """Fake flux transform that multiplies images by 1000 in its inverse method."""
+            """Fake pixel transform that multiplies images by 1000 in its inverse method."""
             def to_dict(self):
                 return {"name": "fake"}
 
             def inverse(self, imgs):
                 return imgs * 1000.0
 
-        monkeypatch.setattr(flux_transforms, "load", lambda spec: _FakeTransform())
+        monkeypatch.setattr(pixel_transforms, "load", lambda spec: _FakeTransform())
         s = Sampler(n_samples=2, samples_per_device=2, n_devices=1, timesteps=2, image_size=8,
-                    flux_transform="fake_spec")
+                    pixel_transform="fake_spec")
         imgs = s.quick_sample("mymodel")
-        # fake edm_sampling fills every step with float(i); the flux_transform should multiply everything by 1000
+        # fake edm_sampling fills every step with float(i); the pixel_transform should multiply everything by 1000
         assert imgs.max() == pytest.approx((imgs.shape[1] - 1) * 1000.0)
 
 

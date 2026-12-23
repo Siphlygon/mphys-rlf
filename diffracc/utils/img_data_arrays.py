@@ -1,645 +1,674 @@
+"""
+The per-image arrays, in physical units, of a run's generated images and of a training dataset's DR2 cutouts, gathered
+from the images and their PyBDSF outputs and cached as one .npy file per array.
+
+Arrays are fetched as they are used: each is loaded from its cache the first time it is used, and built first if it is
+not cached. A build reads each data source it needs (e.g. the PyBDSF logs) once, for every array that source gives,
+opening each file once, and caches those arrays before reading the next source, so at most one source's arrays are in
+memory at a time. Every cached array is aligned to the cached image numbers (indices.npy), which a complete build writes
+last: a cache without them is incomplete, and is rebuilt.
+"""
 import argparse
 import logging
-from dataclasses import dataclass, field
-from functools import reduce
+import os
+from collections.abc import Callable, Iterable
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
 import h5py
 import numpy as np
 
-from ..analysis.log_analyzer import (
-    get_model_flux,
-    get_rms,
-    get_sigma_clipped_mean,
-    get_sigma_clipped_rms,
-)
+from ..analysis.log_analyzer import get_model_flux_and_clipped_stats
 from ..las.angular_size_estimator import AngularSizeEstimator
 from ..utils import paths
-from .distributed import DistributedUtils
 from .logger import get_logger
-from .power_transform import PeakFluxPowerTransformer
 from .recursive_file_analyzer import (
     RecursiveFileAnalyzer,
     get_fits_primaryhdu_data,
-    get_fits_primaryhdu_header,
+    get_fits_primaryhdu_data_and_header,
 )
 
+# Every image is 80x80 pixels. The image stacks are cached as float32, the precision of the FITS images they come from,
+# and every other array as float64.
+_IMAGE_SHAPE = (80, 80)
+_STACKS = ('images', 'residual_images', 'model_images')
+# Images, and PyBDSF's fluxes, are read in Jy (Jy/beam) and cached in mJy (mJy/beam)
+_MJY_PER_JY = 1000
+# The image number in a file's name: FITS images and catalogs are named <name><number>.fits, and PyBDSF logs
+# <name><number>.fits.pybdsf.log
+_FITS_PATTERN = r'.*?\D+(\d+)\.fits$'
+_LOG_PATTERN = r'.*?\D*(\d+)\.fits\.pybdsf\.log$'
+# The cached image numbers every other cached array is aligned to
+_INDICES = 'indices'
 
-def _empty_array() -> np.ndarray:
-    return np.array([])
 
-
-@dataclass
-class SubdirData:
+class ImageSetArrays:
     """
-    A class to hold the numpy arrays for a specific subdirectory. Each attribute corresponds to a specific array name
-    extracted from the subdirectory.
+    The per-image arrays of one set of images, a run's generated images or a training dataset's DR2 cutouts, aligned to
+    the same images in the same order. An array is either given, or fetched the first time it is used, so only the
+    arrays a caller uses are ever read.
     """
-    images: np.ndarray = field(default_factory=_empty_array)
-    residual_images: np.ndarray = field(default_factory=_empty_array)
-    model_images: np.ndarray = field(default_factory=_empty_array)
-    model_fluxes: np.ndarray = field(default_factory=_empty_array)
-    peak_fluxes: np.ndarray = field(default_factory=_empty_array)
-    sigma_clipped_means: np.ndarray = field(default_factory=_empty_array)
-    sigma_clipped_rmsds: np.ndarray = field(default_factory=_empty_array)
-    image_scale_factors: np.ndarray = field(default_factory=_empty_array)
-    las_values: np.ndarray = field(default_factory=_empty_array)
+    indices: np.ndarray  # Each image's number
+    images: np.ndarray  # mJy/beam
+    residual_images: np.ndarray  # PyBDSF's Gaussian residual images, mJy/beam
+    model_images: np.ndarray  # PyBDSF's Gaussian model images, mJy/beam
+    model_fluxes: np.ndarray  # The total flux of PyBDSF's model, mJy
+    model_peak_fluxes: np.ndarray  # The brightest pixel of PyBDSF's Gaussian model image, mJy/beam
+    peak_pixels: np.ndarray  # The brightest pixel of the image, mJy/beam
+    # The peak flux the image was prompted with, mJy/beam: a run's images' PEAKJY headers, and for a dataset's cutouts,
+    # the values the model was trained on, their brightest pixels
+    peak_flux_prompts: np.ndarray
+    sigma_clipped_means: np.ndarray  # PyBDSF's sigma-clipped mean of the image, mJy/beam
+    sigma_clipped_rmsds: np.ndarray  # PyBDSF's sigma-clipped rms of the image, mJy/beam: the noise it detects against
+    # The LAS, arcsec: a run's estimated from its PyBDSF catalogs, a dataset's cutouts' from the DR2 catalogue
+    las_values: np.ndarray
+    # The LAS the image was prompted with, arcsec: a run's images' LASIZE headers (NaN for a model not prompted with
+    # LAS), and for a dataset's cutouts, the values the model was trained on, their catalogue LAS
+    las_prompts: np.ndarray
+    # The arrays' names, as annotated above. Annotating an array does not set it, so it is still fetched when first used
+    NAMES = tuple(__annotations__)
 
-
-    def get_array_names(self) -> list[str]:
+    def __init__(self, fetch: Callable[[str], np.ndarray] | None = None, **arrays: np.ndarray):
         """
-        Get the names of the numpy arrays in the SubdirData class.
+        Parameters
+        ----------
+        fetch : Callable[[str], np.ndarray] | None, optional
+            Returns an array by name, for each array not given, by default None (only the arrays given exist).
+        **arrays : np.ndarray
+            Arrays given by name.
 
-        Returns
-        -------
-        list[str]
-            A list of the names of the numpy arrays in the SubdirData class.
+        Raises
+        ------
+        TypeError
+            If an array is given under a name not in NAMES.
         """
-        array_names = []
-        for attr_name in self.__dict__:
-            if isinstance(getattr(self, attr_name), np.ndarray):
-                array_names.append(attr_name)
-        return array_names
+        unknown = sorted(set(arrays) - set(self.NAMES))
+        if unknown:
+            raise TypeError(f'Not image set arrays: {unknown}')
+        self._fetch = fetch
+        for name, array in arrays.items():
+            setattr(self, name, array)
+
+    def __getattr__(self, name: str) -> np.ndarray:
+        # Python calls this only for an attribute not set yet: here, an array neither given nor fetched yet. Setting
+        # the array fetched as an attribute means every later use finds it directly, without coming back here.
+        # (self.__dict__ is read directly because self._fetch, if it were missing, would come back here forever.)
+        fetch = self.__dict__.get('_fetch')
+        if name not in ImageSetArrays.NAMES:
+            raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
+        if fetch is None:
+            raise AttributeError(f"The array '{name}' was not given, and there is no cache to fetch it from")
+        array = fetch(name)
+        setattr(self, name, array)
+        return array
 
 
-class NamedArrays(NamedTuple):
+class _DataSource(NamedTuple):
     """
-    The not-yet-aligned output of a single data source (log analyzer, residual/model images, dataset, or catalog):
-    its arrays keyed by name, and the per-array index each entry corresponds to. `_align_arrays` uses the indices to
-    restrict every source to a common set of entries and merges the named arrays into one dict, so callers never have
-    to track which position in a list belongs to which source. `name` labels the source in the dropped-image log.
+    One data source of an image set's arrays, such as its PyBDSF logs, read in one pass for every array it gives.
     """
-    arrays: dict[str, Any]
-    indices: np.ndarray
-    name: str = 'unnamed'
+    label: str  # Names the data source in the log
+    array_labels: tuple[str, ...]  # The arrays it gives
+    # Reads its arrays for the images numbered (sorted), returning them by label, and which of those images it read: it
+    # reads none of an image it has no file for, or cannot read
+    read: Callable[[np.ndarray], tuple[dict[str, np.ndarray], np.ndarray]]
+
+
+def _find(numbers: np.ndarray, wanted: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Find wanted numbers among sorted numbers.
+
+    Parameters
+    ----------
+    numbers : np.ndarray
+        The numbers to search, sorted.
+    wanted : np.ndarray
+        The numbers to find.
+
+    Returns
+    -------
+    rows : np.ndarray
+        The positions in `wanted` of the numbers found.
+    positions : np.ndarray
+        The positions in `numbers` of the numbers found.
+    """
+    positions = np.searchsorted(numbers, wanted)
+    found = positions < len(numbers)
+    found[found] = numbers[positions[found]] == wanted[found]
+    return np.flatnonzero(found), positions[found]
+
+
+def _new_array(label: str, n_images: int) -> np.ndarray:
+    """
+    A new array to read into, NaN until read: an image stack in float32, otherwise one float64 per image.
+
+    Parameters
+    ----------
+    label : str
+        The array's label.
+    n_images : int
+        The number of images.
+
+    Returns
+    -------
+    np.ndarray
+        The array.
+    """
+    if label in _STACKS:
+        return np.full((n_images, *_IMAGE_SHAPE), np.nan, dtype=np.float32)
+    return np.full(n_images, np.nan)
+
+
+def _extract_image_and_prompts(path: Path) -> tuple[np.ndarray, float, float, float]:
+    """
+    Extract a generated image, its brightest pixel, and the prompts it was sampled with (its PEAKJY and LASIZE
+    headers), opening its FITS file once.
+
+    Parameters
+    ----------
+    path : Path
+        The generated image's FITS file.
+
+    Returns
+    -------
+    tuple[np.ndarray, float, float, float]
+        The image, its brightest pixel and its peak-flux prompt, in mJy/beam, and its LAS prompt, in arcsec (NaN if
+        it was not prompted with LAS).
+    """
+    image, header = get_fits_primaryhdu_data_and_header(path, expected_shape=_IMAGE_SHAPE)
+    image = image * _MJY_PER_JY
+    return image, np.max(image), header['PEAKJY'] * _MJY_PER_JY, header.get('LASIZE', np.nan)
+
+
+def _extract_log(path: Path) -> tuple[float, float, float]:
+    """
+    Extract a PyBDSF log's model flux and sigma-clipped mean and rms, reading it once.
+
+    Parameters
+    ----------
+    path : Path
+        The PyBDSF log.
+
+    Returns
+    -------
+    tuple[float, float, float]
+        The total flux of the model (mJy), and the sigma-clipped mean and rms of the image (mJy/beam).
+    """
+    model_flux_jy, clipped_mean, clipped_rms = get_model_flux_and_clipped_stats(path)
+    return model_flux_jy * _MJY_PER_JY, clipped_mean, clipped_rms
+
+
+def _extract_residual_image(path: Path) -> tuple[np.ndarray]:
+    """
+    Extract a PyBDSF Gaussian residual image.
+
+    Parameters
+    ----------
+    path : Path
+        The residual image's FITS file.
+
+    Returns
+    -------
+    tuple[np.ndarray]
+        The residual image, in mJy/beam.
+    """
+    return (get_fits_primaryhdu_data(path, expected_shape=_IMAGE_SHAPE) * _MJY_PER_JY,)
+
+
+def _extract_model_image(path: Path) -> tuple[np.ndarray, float]:
+    """
+    Extract a PyBDSF Gaussian model image and its brightest pixel, opening its FITS file once.
+
+    Parameters
+    ----------
+    path : Path
+        The model image's FITS file.
+
+    Returns
+    -------
+    tuple[np.ndarray, float]
+        The model image, and its brightest pixel, in mJy/beam.
+    """
+    model_image = get_fits_primaryhdu_data(path, expected_shape=_IMAGE_SHAPE) * _MJY_PER_JY
+    return model_image, np.max(model_image)
 
 
 class ImageDataArrays:
     """
-    A class to collect unscaled (physical units) image data arrays for images in subdirs from the original files and
-    from the PyBDSF analysis, which is used for calculating the completeness correction.
+    The per-image arrays, in physical units, used for calculating the completeness correction, of a run's generated
+    images (the 'generated' side) and of a training dataset's DR2 cutouts (the 'dataset' side, whose images and LAS come
+    from the dataset's HDF5 file and whose PyBDSF outputs are DR2's). Each side's arrays are fetched from its cache as
+    they are used, and any not cached are built from their data sources and cached first.
     """
 
     def __init__(self,
-                 config_name: str,
-                 load_from_files: bool = True,
-                 mmap_mode: Literal['r+', 'r', 'w+', 'c'] | None = None,
-                 only: Literal['generated', 'dataset'] | None = None):
+                 run: str | None = None,
+                 dataset: str | None = None,
+                 mmap_mode: Literal['r+', 'r', 'w+', 'c'] | None = None):
         """
-        Initializes the ImageDataArrays class by loading or generating the necessary numpy arrays for the specified
-        subdirectories based on the provided configuration. If load_from_files is True, it attempts to load the arrays
-        from existing numpy files; otherwise, it generates the arrays from the original files and saves them to disk.
+        Initializes the ImageDataArrays class for each side named. No array is read until it is used.
 
         Parameters
         ----------
-        config_name : str
-            The name of the configuration to use from the config.ini file, which will determine which subdir to use and
-            where to save the numpy arrays. The config file is expected to be in the same directory as the program and
-            named config.ini, and the subdir should be specified in the config file under the key 'generated_subdir' or
-            'dataset_subdir' depending on which subdir is being used.
-        load_from_files : bool, optional
-            Whether to attempt loading from existing numpy files, by default True
+        run : str | None, optional
+            The run whose generated images make the 'generated' side, by default None (no generated side). Its arrays
+            are cached in the run's cache folder (`paths.cache_dir`).
+        dataset : str | None, optional
+            The training dataset whose DR2 cutouts make the 'dataset' side, by default None (no dataset side). Its
+            arrays are cached in the dataset's cache folder (`paths.dataset_cache_dir`).
         mmap_mode : Literal['r+', 'r', 'w+', 'c'] | None, optional
-            The memory mapping mode for loading numpy arrays, by default None
-        only : Literal['generated', 'dataset'] | None, optional
-            Build or load only one side of the config, leaving the other side's attribute as None, by default None
-            (both). Use it when a consumer needs one side only (e.g. completeness on the generated images), so the
-            other side's PyBDSF outputs and dataset neither need to exist nor get loaded.
+            The memory mapping mode cached arrays are loaded with, by default None (read into memory). With 'r', an
+            array is read from its file only where it is used, and cannot be written to.
+
+        Raises
+        ------
+        ValueError
+            If neither a run nor a dataset is given.
         """
         self.logger = get_logger(__name__, logging.DEBUG)
-        self.du = DistributedUtils()
-        self.config = paths.config[config_name]
 
-        if only not in (None, 'generated', 'dataset'):
-            raise ValueError(f"only must be None, 'generated' or 'dataset', got {only!r}")
+        if run is None and dataset is None:
+            raise ValueError("ImageDataArrays needs a run, a dataset, or both")
+        self.run = run
+        self.dataset = dataset
+        self.mmap_mode = mmap_mode
 
-        self.generated_data: SubdirData | None = None
-        self.dataset_data: SubdirData | None = None
-
-        sides = {'generated': self.config['generated_subdir'], 'dataset': self.config['dataset_subdir']}
-        if only is not None:
-            sides = {only: sides[only]}
-
-        any_dirty = False
-
-        for side, subdir in sides.items():
-            self.logger.debug(f'Entering image data arrays for {side} subdir {subdir}')
-
-            subdir_data = None
-            if load_from_files:
-                try:
-                    subdir_data = self.load_from_cache(subdir, mmap_mode=mmap_mode)
-                    self.logger.debug(f'Loaded from files for subdir {subdir}')
-                except Exception:
-                    self.logger.debug(f'Failed to load cache for {subdir}, regenerating from source files')
-
-            if subdir_data is None:
-                any_dirty = True
-                use_dataset_h5 = self._uses_dataset_h5(subdir)
-
-                # Gather the source arrays from the various data sources (log analyzer, residual/model images,
-                # dataset, and catalog if not using HDF5), align them to a common set of indices, and build the
-                # SubdirData object
-                sources = self._gather_source_arrays(subdir, use_dataset_h5)
-                aligned = self._align_arrays(sources, subdir=subdir)
-                subdir_data = self._build_subdir_data(subdir, aligned, use_dataset_h5)
-                self.save_arrays(subdir, **vars(subdir_data))
-
-            setattr(self, f'{side}_data', subdir_data)
-
-        if any_dirty:
-            self.logger.debug('Done! Regenerated and saved image data arrays for subdirs missing a cache.')
-        else:
-            self.logger.debug('Done! All image data arrays loaded from cache; not re-saving.')
+        # A side not named has no arrays, so its PyBDSF outputs and files need not exist
+        self.generated_data = ImageSetArrays(partial(self._fetch, run)) if run is not None else None
+        self.dataset_data = ImageSetArrays(partial(self._fetch, paths.DR2)) if dataset is not None else None
 
 
-    # ---------- CACHE LOCATION ----------
-    def _uses_dataset_h5(self, subdir: str) -> bool:
+    def cache_all(self) -> None:
         """
-        Whether a subdir's arrays come from the configured HDF5 dataset: true for the dataset subdir unless
-        train_data_path is 'None' (the dr2 cutouts, which have no dataset h5 file).
+        Build and cache every array not cached yet, of each side named.
+        """
+        for name in ([self.run] if self.run is not None else []) + ([paths.DR2] if self.dataset is not None else []):
+            self._ensure_cached(name, ImageSetArrays.NAMES)
+
+
+    # ---------- CACHE ----------
+    def _uses_dataset_h5(self, run: str) -> bool:
+        """
+        Whether the arrays of a run, or DR2, come from the training dataset's HDF5 file: true for DR2, the dataset
+        side, whose images and LAS are the dataset's, and false for a run.
 
         Parameters
         ----------
-        subdir : str
-            The subdirectory name.
+        run : str
+            A run name, or DR2.
 
         Returns
         -------
         bool
-            Whether the subdir's dataset arrays are read from the configured HDF5 file.
+            Whether its images and LAS are read from the dataset's HDF5 file.
         """
-        return subdir == self.config['dataset_subdir'] and self.config['train_data_path'] != 'None'
+        return run == paths.DR2
 
 
-    def _cache_dir(self, subdir: str) -> Path:
+    def _cache_dir(self, run: str) -> Path:
         """
-        The directory a subdir's cached arrays are saved to and loaded from.
+        The folder the cached arrays of a run, or DR2, are saved to and loaded from.
 
-        Arrays read from an HDF5 dataset are cached per dataset, in the dataset's cache folder
-        (`paths.dataset_cache_dir`). Configs share a dataset subdir but not a training set, so caching on the subdir
-        alone would hand every config the arrays of whichever dataset happened to be cached first. Everything else is
-        cached in the subdir's cache folder (`paths.cache_dir`).
+        DR2's arrays pair DR2's PyBDSF outputs with one training dataset's images and LAS, so they are cached per
+        dataset: each dataset caches its own DR2 arrays, never shared with another dataset's.
 
         Parameters
         ----------
-        subdir : str
-            The subdirectory name.
+        run : str
+            A run name, or DR2.
 
         Returns
         -------
         Path
-            The cache directory for the subdir.
+            The cache folder for the run, or DR2.
         """
-        if self._uses_dataset_h5(subdir):
-            return paths.dataset_cache_dir(paths.dataset_name(self.config['train_data_path']))
-        return paths.cache_dir(subdir)
+        if self._uses_dataset_h5(run):
+            return paths.dataset_cache_dir(self.dataset)
+        return paths.cache_dir(run)
 
 
-    # ---------- DATA EXTRACTION ----------
-    def load_from_cache(self,
-                        subdir: str,
-                        mmap_mode: Literal['r+', 'r', 'w+', 'c'] | None = None) -> SubdirData:
+    def _fetch(self, run: str, array: str) -> np.ndarray:
         """
-        Load the numpy arrays from files for a specific subdirectory.
+        Load an array of a run, or DR2, from its cache, building and caching it first if it is not cached.
 
         Parameters
         ----------
-        subdir : str
-            The subdirectory name where the arrays will be loaded from.
-        mmap_mode : Literal['r+', 'r', 'w+', 'c'] | None, optional
-            The memory mapping mode for loading numpy arrays, by default None
+        run : str
+            A run name, or DR2.
+        array : str
+            The array's name, one of ImageSetArrays.NAMES.
 
         Returns
         -------
-        SubdirData
-            An instance of SubdirData containing the loaded numpy arrays.
+        np.ndarray
+            The array, loaded with the memory mapping mode given.
         """
-        cache_dir = self._cache_dir(subdir)
-        self.logger.debug(f'Attempting to load from files in {cache_dir}')
-        subdir_data = SubdirData()
-        for array_name in subdir_data.get_array_names():
-            try:
-                array = np.load(
-                    cache_dir / (array_name + '.npy'),
-                    mmap_mode=mmap_mode,
-                    allow_pickle=False,
-                )
-                setattr(subdir_data, array_name, array)
-            except OSError as exc:
-                self.logger.debug(f'{subdir}/{array_name} does not exist')
-                raise FileNotFoundError(f"Array {array_name} not found in {subdir}.") from exc
-        return subdir_data
+        self._ensure_cached(run, [array])
+        return np.load(self._cache_dir(run) / f'{array}.npy', mmap_mode=self.mmap_mode, allow_pickle=False)
 
 
-    def _gather_source_arrays(self, subdir: str, use_dataset_h5: bool) -> list[NamedArrays]:
+    def _ensure_cached(self, run: str, arrays: Iterable[str]) -> None:
         """
-        Fetch the raw arrays from every data source for a subdirectory (PyBDSF logs, residual/model FITS images, the
-        training dataset, and, unless using the HDF5 dataset, the PyBDSF catalogs), fixing up any inhomogeneous
-        PyBDSF images along the way. The returned sources are not yet aligned to a common set of indices.
+        Build and cache whichever of the arrays named are not cached for a run, or DR2. Without cached image numbers,
+        every array is built. Otherwise only the data sources of the missing arrays are read, for the cached images.
 
         Parameters
         ----------
-        subdir : str
-            The name of the subdirectory to gather arrays for.
-        use_dataset_h5 : bool
-            Whether to read dataset arrays from the configured HDF5 file rather than individual FITS files (and,
-            correspondingly, skip the PyBDSF-catalog source, since it is only needed to estimate LAS for the
-            non-HDF5 case).
+        run : str
+            A run name, or DR2.
+        arrays : Iterable[str]
+            The names of the arrays that must be cached.
+        """
+        cache_dir = self._cache_dir(run)
+        sources = self._data_sources(run)
+        if not (cache_dir / f'{_INDICES}.npy').exists():
+            self._build(run, sources, indices=None)
+            return
+
+        wanted = set(arrays)
+        stale = [source for source in sources
+                 if any(label in wanted and not (cache_dir / f'{label}.npy').exists() for label in source.array_labels)]
+        if stale:
+            self._build(run, stale, indices=np.load(cache_dir / f'{_INDICES}.npy'))
+
+
+    def _build(self, run: str, sources: list[_DataSource], indices: np.ndarray | None) -> None:
+        """
+        Read each data source once, in turn, caching its arrays before reading the next.
+
+        With `indices` None, the images are every image there is: a run's generated images, or the cutouts in the
+        dataset's HDF5 file. Each data source is read only for the images every earlier source read, and an image a
+        source has no file for, or cannot read, is dropped from every array. The numbers of the images kept are cached
+        last, completing the cache. Otherwise the data sources are read for the cached images, every one of which they
+        must read.
+
+        Parameters
+        ----------
+        run : str
+            A run name, or DR2.
+        sources : list[_DataSource]
+            The data sources to read, in the order to read them.
+        indices : np.ndarray | None
+            The cached image numbers, or None to build the whole cache.
+
+        Raises
+        ------
+        ValueError
+            If the run, or the dataset, has no images.
+        RuntimeError
+            If a data source cannot read every cached image: its files no longer match the cache.
+        """
+        cache_dir = self._cache_dir(run)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        complete_build = indices is None
+        try:
+            if complete_build:
+                # Delete the cached image numbers, if any: until the new ones are written, the cache is incomplete,
+                # whatever a failed build leaves in it
+                (cache_dir / f'{_INDICES}.npy').unlink(missing_ok=True)
+                indices = self._image_numbers(run)
+            if len(indices) == 0:
+                raise ValueError(f'{run} has no images')
+
+            # Which images are still kept (every source read so far read them), and the images each array was built for
+            kept = np.ones(len(indices), dtype=bool)
+            built_for = {}
+            for source in sources:
+                arrays, read = source.read(indices[kept])
+                for label, array in arrays.items():
+                    np.save(cache_dir / f'{label}.partial.npy', array)
+                    built_for[label] = kept.copy()
+                # Free this source's arrays (an image stack can be several GB) before reading the next source
+                del arrays
+
+                if not read.all():
+                    if not complete_build:
+                        unread = indices[kept][~read]
+                        raise RuntimeError(f'{source.label} could not read {len(unread)} of the {len(indices)} cached '
+                                           f'images of {run} (first: image {unread[0]}), so its files no longer match '
+                                           f'the cache: delete {cache_dir} to rebuild it')
+                    self.logger.warning(f'{source.label}: no file for, or could not read, {np.count_nonzero(~read)} of '
+                                        f'the {len(read)} images of {run} every earlier source read; dropping them')
+                    # Of the images still kept (in order), stop keeping those this source did not read
+                    kept[np.flatnonzero(kept)[~read]] = False
+
+            # Each array was built for the images kept when its source was read; of those, keep the ones still kept
+            for label, rows in built_for.items():
+                self._commit(cache_dir, label, kept[rows])
+            if complete_build:
+                np.save(cache_dir / f'{_INDICES}.partial.npy', indices[kept])
+                os.replace(cache_dir / f'{_INDICES}.partial.npy', cache_dir / f'{_INDICES}.npy')
+                self.logger.info(f'Cached {np.count_nonzero(kept)} of the {len(kept)} images of {run}')
+        finally:
+            # Delete whatever a failed build left half made
+            for unfinished in cache_dir.glob('*.partial.npy'):
+                unfinished.unlink()
+
+
+    @staticmethod
+    def _commit(cache_dir: Path, label: str, keep: np.ndarray) -> None:
+        """
+        Move a built array into the cache, in place of any array cached before it, keeping only the images to keep.
+
+        When every image is kept, the built file is renamed into place, without copying (and atomically: a reader sees
+        either the old array or the new one). When a data source read after this array's dropped some images, the rows
+        kept are read back from the built file, memory mapped so the rows dropped are never loaded, and saved in its
+        place first: at most one array's kept rows are in memory.
+
+        Parameters
+        ----------
+        cache_dir : Path
+            The cache folder.
+        label : str
+            The array's label.
+        keep : np.ndarray
+            Which of the images the array was built for to keep.
+        """
+        built = cache_dir / f'{label}.partial.npy'
+        if not keep.all():
+            kept_rows = np.load(built, mmap_mode='r')[keep]
+            built.unlink()
+            np.save(built, kept_rows)
+            del kept_rows
+        os.replace(built, cache_dir / f'{label}.npy')
+
+
+    # ---------- DATA SOURCES ----------
+    def _image_numbers(self, run: str) -> np.ndarray:
+        """
+        The numbers of every image there is: a run's generated images, or the cutouts in the dataset's HDF5 file.
+
+        Parameters
+        ----------
+        run : str
+            A run name, or DR2.
 
         Returns
         -------
-        list[NamedArrays]
-            One NamedArrays per data source.
+        np.ndarray
+            The images' numbers, sorted.
         """
-        la_arrays = self._get_log_analyzer_arrays(subdir)
-        self.logger.debug(f'Log analyzer length: {len(la_arrays.indices)}')
+        if self._uses_dataset_h5(run):
+            with h5py.File(paths.dataset_h5(self.dataset), 'r') as h5:
+                return h5['indices'][:]
+        return RecursiveFileAnalyzer(paths.images_dir(run)).get_unwrapped_list(pattern=_FITS_PATTERN,
+                                                                              return_nums=True).numbers
 
-        resid_arrays = self.get_residual_arrays(subdir)
-        self.logger.debug(f'Gaussian residual files length: {len(resid_arrays.indices)}')
 
-        model_img_arrays = self.get_model_arrays(subdir)
-        self.logger.debug(f'Gaussian model files length: {len(model_img_arrays.indices)}')
+    def _data_sources(self, run: str) -> list[_DataSource]:
+        """
+        The data sources of the arrays of a run, or DR2, in the order to read them: the cheap ones first, so the image
+        stacks are read only for the images every other source read.
 
-        # Note the difference in data source due to the fact that estimated angular sizes for non-DR2 cutouts requires
-        # PyBDSF catalogs, which are not available for every image and so require a different set of indices
-        if use_dataset_h5:
-            dataset_arrays = self.get_dataset_arrays_from_h5()
+        Parameters
+        ----------
+        run : str
+            A run name, or DR2.
+
+        Returns
+        -------
+        list[_DataSource]
+            Its data sources.
+        """
+        sources = [_DataSource('pybdsf_logs', ('model_fluxes', 'sigma_clipped_means', 'sigma_clipped_rmsds'),
+                               partial(self._extract_from_files, paths.pybdsf_dir(run, 'logs'), _LOG_PATTERN,
+                                       _extract_log, ('model_fluxes', 'sigma_clipped_means', 'sigma_clipped_rmsds')))]
+        if self._uses_dataset_h5(run):
+            sources.append(_DataSource('dataset_h5',
+                                       ('images', 'peak_pixels', 'peak_flux_prompts', 'las_values', 'las_prompts'),
+                                       self._read_dataset_h5))
         else:
-            dataset_arrays = self.get_dataset_arrays_from_files(subdir)
-        self.logger.debug(f'Data files length: {len(dataset_arrays.indices)}')
-
-        sources = [la_arrays, dataset_arrays, resid_arrays, model_img_arrays]
-        if not use_dataset_h5:
-            catalog = self.get_catalog_arrays(subdir)
-            self.logger.debug(f'Catalog files length: {len(catalog.indices)}')
-            sources.append(catalog)
-
+            # A run's LAS is estimated from its PyBDSF catalogs: unlike a dataset, it has no other record of it
+            sources.append(_DataSource('pybdsf_catalogs', ('las_values',), partial(self._read_catalog_las, run)))
+            image_labels = ('images', 'peak_pixels', 'peak_flux_prompts', 'las_prompts')
+            sources.append(_DataSource('generated_images', image_labels,
+                                       partial(self._extract_from_files, paths.images_dir(run), _FITS_PATTERN,
+                                               _extract_image_and_prompts, image_labels)))
+        sources.append(_DataSource('pybdsf_gaus_resid', ('residual_images',),
+                                   partial(self._extract_from_files, paths.pybdsf_dir(run, 'gaus_resid'),
+                                           _FITS_PATTERN, _extract_residual_image, ('residual_images',))))
+        model_labels = ('model_images', 'model_peak_fluxes')
+        sources.append(_DataSource('pybdsf_gaus_model', model_labels,
+                                   partial(self._extract_from_files, paths.pybdsf_dir(run, 'gaus_model'),
+                                           _FITS_PATTERN, _extract_model_image, model_labels)))
         return sources
 
 
-    def _align_arrays(self, sources: list[NamedArrays], subdir: str | None = None) -> dict[str, np.ndarray]:
+    def _extract_from_files(self,
+                            folder: Path,
+                            pattern: str,
+                            extract: Callable[[Path], tuple[Any, ...]],
+                            labels: tuple[str, ...],
+                            numbers: np.ndarray) -> tuple[dict[str, np.ndarray], np.ndarray]:
         """
-        Restrict every source to the intersection of indices present in all sources, and merge their named arrays
-        into a single dict keyed by array name, ordered consistently with that shared set of indices. Any image
-        missing from at least one source (e.g. one PyBDSF failed on) is dropped, and the drop is logged per source.
+        Apply an extraction function to the file of each image numbered, in a folder (searched recursively), opening
+        each file once. The folder's files are listed only to find each image's file.
 
         Parameters
         ----------
-        sources : list[NamedArrays]
-            The not-yet-aligned arrays from each data source, as returned by `_gather_source_arrays`.
-        subdir : str | None, optional
-            The subdirectory being aligned, used only to label the log message, by default None
+        folder : Path
+            The folder.
+        pattern : str
+            The pattern its files' names match, capturing their image number.
+        extract : Callable[[Path], tuple[Any, ...]]
+            Extracts one value per label from a file.
+        labels : tuple[str, ...]
+            The labels of the arrays the values make.
+        numbers : np.ndarray
+            The numbers of the images, sorted.
 
         Returns
         -------
-        dict[str, np.ndarray]
-            Every named array from every source, restricted and reordered to the shared indices.
+        tuple[dict[str, np.ndarray], np.ndarray]
+            The arrays, by label, and which images had a file that could be read.
         """
-        intersect = reduce(lambda x, y: np.intersect1d(x, y, assume_unique=True),
-                           (source.indices for source in sources))
-        self._log_dropped(sources, intersect, subdir)
+        arrays = {label: _new_array(label, len(numbers)) for label in labels}
+        read = np.zeros(len(numbers), dtype=bool)
+        listing = RecursiveFileAnalyzer(folder).get_unwrapped_list(pattern=pattern, return_nums=True)
+        rows, positions = _find(listing.numbers, numbers)
+        if len(rows) == 0:
+            return arrays, read
 
-        aligned: dict[str, np.ndarray] = {}
-        for source in sources:
-            indices = np.asarray(source.indices)
-            sorter = np.argsort(indices)
-            order = sorter[np.searchsorted(indices, intersect, sorter=sorter)]
-            for name, values in source.arrays.items():
-                aligned[name] = np.asarray(values)[order]
-        return aligned
-
-
-    def _log_dropped(self, sources: list[NamedArrays], kept: np.ndarray, subdir: str | None = None) -> None:
-        """
-        Log how many images alignment kept, and, when any were dropped, how many each source was missing. Dropped
-        images never reach a downstream consumer (e.g. completeness), so this is the only record that they existed.
-
-        Parameters
-        ----------
-        sources : list[NamedArrays]
-            The not-yet-aligned arrays from each data source.
-        kept : np.ndarray
-            The indices present in every source.
-        subdir : str | None, optional
-            The subdirectory being aligned, used only to label the message, by default None
-        """
-        label = f' for {subdir}' if subdir else ''
-        union = reduce(np.union1d, (np.asarray(source.indices) for source in sources))
-        n_dropped = len(union) - len(kept)
-        if n_dropped == 0:
-            self.logger.info(f'Aligned all {len(kept)} images{label}; none dropped')
-            return
-
-        missing = ', '.join(f'{source.name} {len(np.setdiff1d(union, source.indices))}' for source in sources)
-        self.logger.warning(f'Aligned {len(kept)} of {len(union)} images{label}; dropped {n_dropped} missing from at '
-                            f'least one source (missing per source: {missing})')
-
-
-    def _compute_peak_fluxes(self,
-                             aligned: dict[str, np.ndarray],
-                             use_dataset_h5: bool,
-                             subdir: str) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Compute the peak flux (mJy) for the aligned images, together with each image's raw maximum pixel value. The
-        two data sources encode peak flux differently: HDF5 dataset images are already in physical units, so the
-        peak flux is just the image max; images from individual FITS files store peak flux as a power-transformed,
-        normalised value that must be inverted via PeakFluxPowerTransformer. That inversion needs the training set's
-        maxvals file in the subdir's cache folder (see `diffracc.dataset_prep.save_dataset_maxvals`); without it this
-        raises rather than fitting the transform to these images' own maxima, which would silently mis-scale every peak
-        flux.
-
-        Parameters
-        ----------
-        aligned : dict[str, np.ndarray]
-            The aligned arrays from all sources, keyed by array name.
-        use_dataset_h5 : bool
-            Whether the dataset arrays were read from the configured HDF5 file rather than individual FITS files (and,
-            correspondingly, whether the LAS values were read from the HDF5 file rather than estimated from the PyBDSF
-            catalogs).
-        subdir : str
-            The name of the subdirectory being processed, for logging purposes.
-            
-        Returns
-        -------
-        peak_fluxes_mjy : np.ndarray
-            The peak fluxes in mJy for each image.
-        image_max : np.ndarray
-            The raw maximum pixel value for each image.
-        """
-        images = aligned['images']
-        image_max = np.max(images, axis=(1, 2))
-
-        if use_dataset_h5:
-            peak_fluxes_mjy = image_max * 1000
-        else:
-            pt = PeakFluxPowerTransformer(subdir)
-            peak_fluxes_mjy = pt.inverse_transform(aligned['peak_fluxes_transformed']) * 1000
-
-        return peak_fluxes_mjy, image_max
-
-
-    def _build_subdir_data(self,
-                           subdir: str,
-                           aligned: dict[str, np.ndarray],
-                           use_dataset_h5: bool) -> SubdirData:
-        """
-        Turn the aligned, still-normalised arrays into a SubdirData of physical units (mJy), applying the per-image
-        scale factor recovered from the peak flux if do_unscaling is enabled for this config (e.g. for normalised
-        Martinez data).
-        
-        Parameters
-        ----------
-        subdir : str
-            The name of the subdirectory being processed, for logging purposes.
-        aligned : dict[str, np.ndarray]
-            The aligned arrays from all sources, keyed by array name.
-        use_dataset_h5 : bool
-            Whether the dataset arrays were read from the configured HDF5 file rather than individual FITS files (and,
-            correspondingly, whether the LAS values were read from the HDF5 file rather than estimated from the PyBDSF
-            catalogs).
-        
-        Returns
-        -------
-        SubdirData
-            An instance of SubdirData containing the physical-unit numpy arrays for the subdirectory.
-        """
-        peak_fluxes_mjy, image_max = self._compute_peak_fluxes(aligned, use_dataset_h5, subdir)
-
-        if self.config['do_unscaling'] == 'True':
-            # Scale from current image maxes (~1) to what the values should be as per peak fluxes
-            image_scale_factors = peak_fluxes_mjy / image_max
-        else:
-            image_scale_factors = np.ones(aligned['images'].shape[0])
-
-        data = SubdirData()
-        data.images = aligned['images'] * image_scale_factors[:, np.newaxis, np.newaxis]
-        data.residual_images = aligned['residual_images'] * image_scale_factors[:, np.newaxis, np.newaxis]
-        data.model_images = aligned['model_images'] * image_scale_factors[:, np.newaxis, np.newaxis]
-        data.model_fluxes = aligned['normalized_model_fluxes'] * image_scale_factors
-        data.peak_fluxes = peak_fluxes_mjy
-        data.las_values = aligned['las_values']
-        data.sigma_clipped_means = aligned['sigma_clipped_means'] * image_scale_factors
-        data.sigma_clipped_rmsds = aligned['sigma_clipped_rmsds'] * image_scale_factors
-        data.image_scale_factors = image_scale_factors
-        return data
-
-
-    def _get_log_analyzer_arrays(self, subdir: str) -> NamedArrays:
-        """
-        Get the log analyzer arrays for a specific subdirectory, notably:
-
-        - normalized_model_fluxes: The normalized model fluxes obtained from the PyBDSF log file.
-        - sigma_clipped_means: The sigma clipped means obtained from the PyBDSF log file.
-        - sigma_clipped_rmsds: The sigma clipped RMSDs obtained from the PyBDSF log file.
-        - unclipped_rmsds: The unclipped RMSs obtained from the PyBDSF log file.
-
-        Parameters
-        ----------
-        subdir : str
-            The name of the subdirectory where the log analyzer arrays will be retrieved from.
-
-        Returns
-        -------
-        NamedArrays
-            The named log analyzer arrays and the indexes they correspond to.
-        """
-        la_pattern = r'.*?\D*(\d+)\.fits\.pybdsf\.log$'
-        rfa = RecursiveFileAnalyzer(paths.pybdsf_dir(subdir, 'logs'))
-        norm_model_fluxes, log_ana_inds = rfa.run_pipeline(function=get_model_flux,
-                                                           pattern=la_pattern,
-                                                           return_nums=True)
-
-        sigma_clipped_means = rfa.run_pipeline(function=get_sigma_clipped_mean,
-                                               pattern=la_pattern).results / 1000 #normalized Jy units
-        sigma_clipped_rmsds = rfa.run_pipeline(function=get_sigma_clipped_rms,
-                                               pattern=la_pattern).results / 1000 #normalized Jy units
-        unclipped_rmsds = rfa.run_pipeline(function=get_rms, pattern=la_pattern).results
-
-        arrays = {
-            'normalized_model_fluxes': norm_model_fluxes,
-            'sigma_clipped_means': sigma_clipped_means,
-            'sigma_clipped_rmsds': sigma_clipped_rmsds,
-            'unclipped_rmsds': unclipped_rmsds,
-        }
-        return NamedArrays(arrays, log_ana_inds, 'pybdsf_logs')
-
-
-    def get_residual_arrays(self, subdir: str) -> NamedArrays:
-        """
-        Get the residual arrays for a specific subdirectory, notably:
-
-        - residual_images: The residual images obtained from the Gaussian residual files.
-
-        Parameters
-        ----------
-        subdir : str
-            The name of the subdirectory where the residual arrays will be retrieved from.
-
-        Returns
-        -------
-        NamedArrays
-            The named residual arrays and the indexes they correspond to.
-        """
-        rfa = RecursiveFileAnalyzer(paths.pybdsf_dir(subdir, 'gaus_resid'))
-        residual_images, residual_indexes = rfa.run_pipeline(function=get_fits_primaryhdu_data,
-                                                             pattern=r'.*?\D+(\d+)\.fits$',
-                                                             return_nums=True,
-                                                             expected_shape=(80, 80))
-        return NamedArrays({'residual_images': residual_images}, residual_indexes, 'pybdsf_residual_images')  # type: ignore
-
-
-    def get_model_arrays(self, subdir: str) -> NamedArrays:
-        """
-        Get the model arrays for a specific subdirectory, notably:
-
-        - model_images: The model images obtained from the Gaussian model files.
-
-        Parameters
-        ----------
-        subdir : str
-            The name of the subdirectory where the model arrays will be retrieved from.
-
-        Returns
-        -------
-        NamedArrays
-            The named model arrays and the indexes they correspond to.
-        """
-        rfa = RecursiveFileAnalyzer(paths.pybdsf_dir(subdir, 'gaus_model'))
-        model_images, model_indexes = rfa.run_pipeline(function=get_fits_primaryhdu_data,
-                                                       pattern=r'.*?\D+(\d+)\.fits$',
-                                                       return_nums=True,
-                                                       expected_shape=(80, 80))
-        return NamedArrays({'model_images': model_images}, model_indexes, 'pybdsf_model_images')  # type: ignore
-
-
-    def get_dataset_arrays_from_h5(self) -> NamedArrays:
-        """
-        Get the dataset arrays for a specific subdirectory, notably:
-
-        - images: The images obtained from the HDF5 dataset.
-        - las_values: The LAS values obtained from the HDF5 dataset.
-
-        Returns
-        -------
-        NamedArrays
-            The named dataset arrays and the indexes they correspond to.
-        """
-        self.logger.debug(f'Using h5 dataset {self.config["train_data_path"]}')
-        with h5py.File(self.config['train_data_path'], 'r') as train_data:
-            images = train_data['images'][:]
-            data_inds = train_data['indices'][:]
-            las_values = train_data['cat_info']['LAS'][:]
-        return NamedArrays({'images': images, 'las_values': las_values}, data_inds, 'dataset_h5')  # type: ignore
-
-
-    def get_dataset_arrays_from_files(self, subdir: str) -> NamedArrays:
-        """
-        Get the dataset arrays for a specific subdirectory from individual files, notably:
-
-        - images: The images obtained from the individual files.
-        - peak_fluxes_transformed: The transformed peak flux values obtained from the individual files.
-
-        Parameters
-        ----------
-        subdir : str
-            The name of the subdirectory where the dataset arrays will be retrieved from.
-
-        Returns
-        -------
-        NamedArrays
-            The named dataset arrays and the indexes they correspond to.
-        """
-        self.logger.debug(f'Not using dataset h5 for {subdir}')
-        rfa = RecursiveFileAnalyzer(paths.images_dir(subdir))
-        images, data_inds = rfa.run_pipeline(function=get_fits_primaryhdu_data,
-                                             pattern=r'.*?\D+(\d+)\.fits$',
-                                             return_nums=True)
-
-        peak_fluxes_tr = rfa.run_pipeline(function=get_fits_primaryhdu_header,
-                                          pattern=r'.*?\D+(\d+)\.fits$',
-                                          key='FXSCLD').results
-
-        arrays = {'images': images, 'peak_fluxes_transformed': peak_fluxes_tr}
-        return NamedArrays(arrays, data_inds, 'fits_files')
-
-
-    def get_catalog_arrays(self, subdir: str) -> NamedArrays:
-        """
-        Get the catalog arrays for a specific subdirectory, notably:
-
-        - las_values: The LAS values obtained from the PyBDSF catalogs.
-
-        Parameters
-        ----------
-        subdir : str
-            The name of the subdirectory where the catalog arrays will be retrieved from.
-
-        Returns
-        -------
-        NamedArrays
-            The named catalog arrays and the indexes they correspond to.
-        """
-        asf = AngularSizeEstimator()
-        output_file = paths.cache_dir(subdir, create=True) / 'las_values.csv'
-        # estimate_angular_sizes returns (indices, sizes), in that order
-        catalog_indexes, las_values = asf.estimate_angular_sizes(output_file=output_file,
-                                                                 fits_dir=paths.pybdsf_dir(subdir, 'catalogs'),
-                                                                 pattern=r'.*?\D+(\d+)\.fits$')
-        return NamedArrays({'las_values': las_values}, catalog_indexes, 'pybdsf_catalogs')
-
-
-    # ---------- SAVING ----------
-    def save_all_arrays(self, only_subdirs: set[str] | None = None):
-        """
-        Save all numpy arrays to files for ease of loading.
-
-        Parameters
-        ----------
-        only_subdirs : set[str] | None, optional
-            Which specific subdirectories to save arrays for, by default None
-        """
-        for subdir_data, subdir in zip([self.dataset_data, self.generated_data],
-                                       [self.config['dataset_subdir'], self.config['generated_subdir']]):
-            # A side that was not built (see `only` in __init__) has nothing to save
-            if subdir_data is None:
+        files = [listing.paths[position] for position in positions]
+        extracted = RecursiveFileAnalyzer(folder).iter_pipeline(function=extract, file_paths_override=files,
+                                                                progress_bar_desc=f'Reading {folder}')
+        for row, values in zip(rows, extracted):
+            if values is None:  # the file could not be read
                 continue
-            if only_subdirs is not None and subdir not in only_subdirs:
-                continue
-            self.save_arrays(subdir, **vars(subdir_data))
+            for label, value in zip(labels, values):
+                arrays[label][row] = value
+            read[row] = True
+        return arrays, read
 
 
-    def save_arrays(self, subdir: str, **arrays: np.ndarray):
+    def _read_dataset_h5(self, numbers: np.ndarray) -> tuple[dict[str, np.ndarray], np.ndarray]:
         """
-        Save specific arrays to a file for ease of loading
+        Read the cutouts numbered, with their brightest pixels and catalogue LAS, from the training dataset's HDF5 file,
+        whose cutouts are sorted by number. Their prompts are the values the model was trained on: their brightest
+        pixels and catalogue LAS.
+
+        The file's images are compressed in chunks of many cutouts by a few pixels, so one cutout is spread over many
+        chunks, each shared with many other cutouts. Read one at a time, a chunk would be decompressed once per cutout
+        in it, so they are read a block of whole chunks at a time, decompressing each chunk once.
 
         Parameters
         ----------
-        subdir : str
-            The subdirectory name where the arrays will be saved.
-        arrays : np.ndarray
-            The numpy arrays to be saved, passed as keyword arguments where the key is the array name and the value is
-            the numpy array itself.
+        numbers : np.ndarray
+            The numbers of the cutouts, sorted.
+
+        Returns
+        -------
+        tuple[dict[str, np.ndarray], np.ndarray]
+            The images, brightest pixels and peak-flux prompts (mJy/beam), and LAS and LAS prompts (arcsec), by label,
+            and which cutouts were read: all of them.
+
+        Raises
+        ------
+        ValueError
+            If the file does not have every cutout numbered.
         """
-        cache_dir = self._cache_dir(subdir)
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        for key, val in arrays.items():
-            if isinstance(val, np.ndarray):
-                np.save(cache_dir / ( key + '.npy' ), val)
+        h5_file = paths.dataset_h5(self.dataset)
+        with h5py.File(h5_file, 'r') as h5:
+            h5_numbers = h5['indices'][:]
+            # The file's rows holding the cutouts, in order
+            rows = np.minimum(np.searchsorted(h5_numbers, numbers), len(h5_numbers) - 1)
+            if not np.array_equal(h5_numbers[rows], numbers):
+                raise ValueError(f'{h5_file} does not have every cutout asked for, sorted by number')
+
+            h5_images = h5['images']
+            block = h5_images.chunks[0] if h5_images.chunks else len(h5_numbers)
+            images = _new_array('images', len(numbers))
+            for start in range(0, len(h5_numbers), block):
+                # The cutouts wanted in this block of the file's rows, if any
+                first, last = np.searchsorted(rows, [start, start + block])
+                if first < last:
+                    images[first:last] = h5_images[start:start + block][rows[first:last] - start]
+            las_values = h5['cat_info']['LAS'][rows]
+
+        images *= _MJY_PER_JY
+        peak_pixels = np.max(images, axis=(1, 2)).astype(np.float64)
+        return ({'images': images, 'peak_pixels': peak_pixels, 'peak_flux_prompts': peak_pixels,
+                 'las_values': las_values, 'las_prompts': las_values},
+                np.ones(len(numbers), dtype=bool))
+
+
+    def _read_catalog_las(self, run: str, numbers: np.ndarray) -> tuple[dict[str, np.ndarray], np.ndarray]:
+        """
+        Estimate the LAS of each image numbered from its PyBDSF catalog. The estimator reads every catalog of the run,
+        in a pass of its own.
+
+        Parameters
+        ----------
+        run : str
+            The run.
+        numbers : np.ndarray
+            The numbers of the images, sorted.
+
+        Returns
+        -------
+        tuple[dict[str, np.ndarray], np.ndarray]
+            The LAS (arcsec), by label, and which images had a catalog to estimate it from.
+        """
+        catalog_numbers, estimated = AngularSizeEstimator().estimate_angular_sizes(
+            fits_dir=paths.pybdsf_dir(run, 'catalogs'), pattern=_FITS_PATTERN)
+        # The estimator gives its results in its own order
+        order = np.argsort(catalog_numbers)
+        rows, positions = _find(np.asarray(catalog_numbers)[order], numbers)
+        las_values = _new_array('las_values', len(numbers))
+        las_values[rows] = np.asarray(estimated)[order][positions]
+        read = np.zeros(len(numbers), dtype=bool)
+        read[rows] = True
+        return {'las_values': las_values}, read
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--config",
-                        help=f"Which config to use for image data arrays, as defined in {paths.PROGRAM_CONFIG.name}",
-                        type=str)
-    parser.add_argument("--only",
-                        help="Build only one side of the config, 'generated' or 'dataset' (default: both)",
-                        choices=['generated', 'dataset'],
-                        default=None)
+    parser = argparse.ArgumentParser(description="Build and cache the image data arrays of a run, a dataset, or both")
+    parser.add_argument("--run", help="The run whose generated images make the 'generated' side")
+    parser.add_argument("--dataset", help="The training dataset whose DR2 cutouts make the 'dataset' side")
     args = parser.parse_args()
+    if args.run is None and args.dataset is None:
+        parser.error("give --run, --dataset, or both")
 
-    # constructing the object saves the numpy arrays if they don't exist
-    ImageDataArrays(args.config, only=args.only)
+    ImageDataArrays(run=args.run, dataset=args.dataset).cache_all()
     print("done")

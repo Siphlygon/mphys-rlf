@@ -4,7 +4,6 @@ import astropy.stats
 import matplotlib.pyplot as plt
 import numpy as np
 
-from ..utils import paths
 from ..utils.img_data_arrays import ImageDataArrays
 
 RMS_LOFAR = 71e-6 * 1e3
@@ -83,24 +82,20 @@ def create_noise_lofar(shape: tuple = (80,80), rms: float = RMS_LOFAR) -> np.nda
     return np.random.normal(loc=0.0, scale=rms, size=shape)
 
 
-def get_completeness_estim(config_name: str):
+def get_completeness_estim(run: str):
     """
-    A function to plot the number of samples per flux bin for the dataset and generated images, for comparison.
+    A function to plot the number of a run's generated images per integrated-flux bin.
 
     Parameters
     ----------
-    config_name : str
-        The name of the configuration to use
+    run : str
+        The run whose generated images are counted
     """
-    config = paths.config[config_name]
-    config_data_arrays = ImageDataArrays(config_name)
+    data = ImageDataArrays(run=run)
 
     plt.figure(figsize = (8, 5))
-    for subdir, data_arrays in zip([config['generated_subdir']], [config_data_arrays.generated_data]):
-        images = data_arrays.images
+    for name, data_arrays in zip([run], [data.generated_data]):
         model_fluxes = data_arrays.model_fluxes
-
-        detectable = np.empty((images.shape[0]), dtype=bool)
 
         # Define flux bins and get the average samples per bin for > 10 mJy (before we start having issues)
         flux_bins = np.logspace(-2, 4, num=25)
@@ -131,7 +126,7 @@ def get_completeness_estim(config_name: str):
 
         #plt.errorbar(bin_centers, completeness, yerr, fmt='.', color='b' if subdir is utils.paths.DATASET_SUBDIR else 'g')
 
-        plt.plot(bin_centers, samples_per_bin, marker='.', label = f'{subdir} counts', color='g')
+        plt.plot(bin_centers, samples_per_bin, marker='.', label = f'{name} counts', color='g')
 
     plt.xscale('log')
     plt.xlabel("Integrated Flux Density (mJy)")
@@ -145,7 +140,7 @@ def get_completeness_estim(config_name: str):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", help=f"Which config to use, as defined in {paths.PROGRAM_CONFIG.name}", type=str)
+    parser.add_argument("run", help="The run whose generated images are counted")
     args = parser.parse_args()
 
-    get_completeness_estim(config_name=args.config)
+    get_completeness_estim(run=args.run)

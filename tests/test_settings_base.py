@@ -230,12 +230,68 @@ class TestLoad:
 
         assert recorded == []
 
-    def test_overrides_on_a_frozen_stage_are_refused(self, workspace, top_level):
-        """Test that overriding an already-frozen stage is refused, since the override would not be recorded."""
+    def test_an_override_is_not_logged_as_a_difference(self, workspace, top_level, recorded):
+        """
+        Test that a frozen stage loaded with the override it was frozen with logs nothing, here for a key the top-level
+        file leaves out, as sampling's model is: the key differs from the top-level file by design, not because the file
+        changed.
+        """
+        top_level.write_text(tomli_w.dumps({key: value for key, value in FLAT.items() if key != "label"}))
+        stage = workspace / "stage"
+        FlatSettings.load(stage, overrides={"label": "y"})
+        recorded.clear()
+
+        FlatSettings.load(stage, overrides={"label": "y"})
+
+        assert recorded == []
+
+    def test_a_changed_key_is_logged_beside_an_override(self, workspace, top_level, recorded):
+        """Test that a key changed in the top-level file is still logged when the stage is loaded with an override."""
+        stage = workspace / "stage"
+        FlatSettings.load(stage, overrides={"n_bins": 3})
+        top_level.write_text(tomli_w.dumps(FLAT | {"threshold": 7.0}))
+        recorded.clear()
+
+        FlatSettings.load(stage, overrides={"n_bins": 3})
+
+        assert len(recorded) == 1 and recorded[0][1].endswith("in: threshold")
+
+    def test_an_override_differing_from_a_frozen_stage_is_refused(self, workspace, top_level):
+        """
+        Test that an override differing from what a frozen stage holds is refused, naming both values, since the frozen
+        copy could not record it.
+        """
         stage = workspace / "stage"
         FlatSettings.load(stage)
-        with pytest.raises(ValueError, match="already frozen"):
+        with pytest.raises(ValueError, match="already frozen.*n_bins is 15 there, 3 given"):
             FlatSettings.load(stage, overrides={"n_bins": 3})
+
+    def test_an_override_a_frozen_stage_holds_is_accepted(self, workspace, top_level):
+        """
+        Test that an override a frozen stage already holds is accepted, wherever its key sits in the file, and leaves
+        the frozen copy as it was. Every run of a stage can then give the same overrides: each job of a SLURM array that
+        finds the stage frozen by another, and any later run that picks it up again.
+        """
+        top_level.write_text(tomli_w.dumps(SECTIONED))
+        stage = workspace / "stage"
+        FlatSettings.load(stage, overrides={"threshold": 3.0})
+        frozen_text = (stage / "flat.toml").read_text()
+
+        assert FlatSettings.load(stage, overrides={"threshold": 3.0}).threshold == 3.0
+        assert (stage / "flat.toml").read_text() == frozen_text
+
+    def test_an_override_for_a_key_a_frozen_copy_lacks_is_refused(self, workspace, top_level):
+        """Test that an override for a key the frozen copy does not have is refused, since it could not record it."""
+        stage = workspace / "stage"
+        FlatSettings.load(stage)
+        with pytest.raises(ValueError, match="colour is not set there, 'red' given"):
+            FlatSettings.load(stage, overrides={"colour": "red"})
+
+    def test_a_tuple_override_matches_the_array_it_was_frozen_as(self, workspace, top_level):
+        """Test that a tuple override is accepted by a stage frozen with it, where it was written as a TOML array."""
+        stage = workspace / "stage"
+        FlatSettings.load(stage, overrides={"box": (30, 10)})
+        assert FlatSettings.load(stage, overrides={"box": (30, 10)}).box == (30, 10)
 
     def test_invalid_settings_are_not_frozen(self, workspace, top_level):
         """Test that settings failing their checks raise before anything is written to the stage folder."""

@@ -1,17 +1,17 @@
 """
-Fit a global, invertible flux transform to a training dataset, verify it is non-destructive, and save it for use during
+Fit a global, invertible pixel transform to a training dataset, verify it is non-destructive, and save it for use during
 training and sampling.
 
 Example
 -------
-Fit the recommended asinh transform (sigma_data = 0.5) to the cleaned Hardcastle set and save it as that dataset's flux
-transform, ``paths.dataset_flux_transform("clean_hardcastle_catalogue")``::
+Fit the recommended asinh transform (sigma_data = 0.5) to the cleaned Hardcastle set and save it as that dataset's pixel
+transform, ``paths.dataset_pixel_transform("clean_hardcastle_catalogue")``::
 
-    python -m diffracc.dataset_prep.fit_flux_transform \
+    python -m diffracc.dataset_prep.fit_pixel_transform \
         --dataset datasets/clean_hardcastle_catalogue.h5 --kind asinh --sigma_data 0.5
 
-The saved file can then be passed to ``TrainDatasetNoScale(path, flux_transform=<dir or json>)`` and to the ``Sampler``
-via the ``flux_transform`` setting (both accept the same argument).
+The saved file can then be passed to ``TrainDatasetScaled(path, pixel_transform=<json file>)`` and to the ``Sampler``
+via the ``pixel_transform`` setting (both accept the same argument).
 """
 import argparse
 from pathlib import Path
@@ -19,11 +19,11 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from ..data import flux_transforms as ft
+from ..data import pixel_transforms as pxt
 from ..utils import paths
 from ..utils.logger import get_logger
 
-logger = get_logger("fit_flux_transform")
+logger = get_logger("fit_pixel_transform")
 
 
 def _load_images(dataset_path: Path, key: str, sample_images: int, seed: int) -> np.ndarray:
@@ -66,16 +66,16 @@ def fit_and_report(
     sample_images: int = 4000,
     output: Path | None = None,
     seed: int = 0,
-) -> ft._GlobalFluxTransform:
+) -> pxt._GlobalPixelTransform:
     """
-    Fit a flux transform, print a diagnostic report, verify invertibility, and save it.
+    Fit a pixel transform, print a diagnostic report, verify invertibility, and save it.
     
     Parameters
     ----------
     dataset_path : Path
         Path to the HDF5 file containing the training images.
     kind : str
-        Type of flux transform to fit. Options are "asinh" or "linear". Default is "asinh".
+        Type of pixel transform to fit. Options are "asinh" or "linear". Default is "asinh".
     sigma_data : float
         Target standard deviation of the transformed data. Default is 0.5.
     beta : float | None
@@ -88,22 +88,22 @@ def fit_and_report(
     sample_images : int
         Number of images to subsample for fitting. If 0, use all images. Default is 4000.
     output : Path | None
-        Path to save the fitted flux transform JSON file. If ``None``, it is saved as the dataset's flux transform,
-        ``paths.dataset_flux_transform(paths.dataset_name(dataset_path))``. Default is ``None``.
+        Path to save the fitted pixel transform JSON file. If ``None``, it is saved as the dataset's pixel transform,
+        ``paths.dataset_pixel_transform(paths.dataset_name(dataset_path))``. Default is ``None``.
     seed : int
         Random seed for reproducibility. Default is 0.
     
     Returns
     -------
-    ft._GlobalFluxTransform
-        The fitted flux transform object.
+    pxt._GlobalPixelTransform
+        The fitted pixel transform object.
     
     Raises
     ------
     ValueError
         If an unknown transform kind is specified.
     """
-    logger.info(f"Fitting a {kind} flux transform to the dataset at {dataset_path}...")
+    logger.info(f"Fitting a {kind} pixel transform to the dataset at {dataset_path}...")
     logger.info(f"Loading images from key '{key}' with sample size {sample_images} and seed {seed}...")
     imgs = _load_images(dataset_path, key, sample_images, seed)
     finite = imgs[np.isfinite(imgs)]
@@ -111,17 +111,17 @@ def fit_and_report(
     # Compute the raw standard deviation of the finite pixels and estimate the robust background noise
     logger.info(f"Computing raw std and robust noise estimate for {finite.size} finite pixels...")
     raw_std = float(finite.std())
-    noise = ft.robust_noise(ft._flat_sample(imgs, 100_000, seed))
+    noise = pxt.robust_noise(pxt._flat_sample(imgs, 100_000, seed))
     logger.info(f"Loaded {imgs.shape[0]} images from {dataset_path}.")
     logger.info(f"Raw pooled std = {raw_std:.4e} Jy/beam,  robust background noise ~ {noise:.4e} Jy/beam "
                 f"({noise * 1e6:.1f} uJy/beam).")
 
     if kind == "asinh":
-        transform = ft.GlobalAsinhScale.fit(
+        transform = pxt.GlobalAsinhScale.fit(
             imgs, sigma_data=sigma_data, beta=beta, noise=noise, beta_scale=beta_scale, seed=seed
         )
     elif kind == "linear":
-        transform = ft.GlobalLinearScale.fit(imgs, sigma_data=sigma_data, seed=seed)
+        transform = pxt.GlobalLinearScale.fit(imgs, sigma_data=sigma_data, seed=seed)
     else:
         raise ValueError(f"Unknown kind '{kind}'. Choose 'asinh' or 'linear'.")
 
@@ -133,7 +133,7 @@ def fit_and_report(
     roundtrip_err = transform.max_abs_roundtrip_error(imgs, seed=seed)
     rel_err = roundtrip_err / (np.abs(finite).max() + 1e-30)
 
-    logger.info("\n================ flux transform report ================")
+    logger.info("\n================ pixel transform report ================")
     logger.info(f"dataset            : {dataset_path}")
     logger.info(f"kind               : {transform.name}")
     logger.info(f"params             : {transform.to_dict()}")
@@ -157,8 +157,8 @@ def fit_and_report(
     if roundtrip_err > 1e-3 * (np.abs(finite).max() + 1e-30): 
         logger.warning("Round-trip error is larger than expected; check the transform / dtype.")
 
-    out_path = output if output is not None else paths.dataset_flux_transform(paths.dataset_name(dataset_path),
-                                                                              create=True)
+    out_path = output if output is not None else paths.dataset_pixel_transform(paths.dataset_name(dataset_path),
+                                                                               create=True)
     saved = transform.save(out_path)
     logger.info(f"Saved transform to: {saved}")
     return transform
@@ -187,8 +187,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sample_images", type=int, default=4000,
                         help="Number of images to subsample for fitting. Default 4000. Use 0 for all.")
     parser.add_argument("--output", type=Path, default=None,
-                        help="Where to save flux_transform.json (file or directory). Default: the dataset's flux "
-                             "transform, paths.dataset_flux_transform(paths.dataset_name(<dataset>)).")
+                        help="The JSON file to save the transform to. Default: the dataset's pixel "
+                             "transform, paths.dataset_pixel_transform(paths.dataset_name(<dataset>)).")
     parser.add_argument("--seed", type=int, default=0, help="Random seed. Default 0.")
     return parser
 

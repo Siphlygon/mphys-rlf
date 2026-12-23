@@ -165,7 +165,8 @@ class CutoutOverlayPlotter:
 
     def cutout_path(self, index: int) -> Path:
         """
-        Path to `cutout{index}.fits` (assuming files are bucketed into 10k-index subfolders).
+        Path to `cutout{index}.fits`, in the folder of `paths.IMAGE_BIN_SIZE` indices it falls among, as the cutout
+        downloader writes it.
         
         Parameters
         ----------
@@ -177,8 +178,8 @@ class CutoutOverlayPlotter:
         Path
             The path to the cutout FITS file for the given index.
         """
-        base = (index // 10000) * 10000
-        return self.cutouts_path / f"{base}-{base + 9999}" / f"cutout{index}.fits"
+        base = (index // paths.IMAGE_BIN_SIZE) * paths.IMAGE_BIN_SIZE
+        return self.cutouts_path / f"{base}-{base + paths.IMAGE_BIN_SIZE - 1}" / f"cutout{index}.fits"
 
     def _load_cutout(self, index: int) -> tuple[np.ndarray, WCS]:
         """

@@ -91,7 +91,10 @@ class TestRenameFiles:
 
 
 class TestRuns:
-    """Tests for the run functions: run_dir, images_dir, pybdsf_root, pybdsf_dir, cache_dir and maxvals_file."""
+    """
+    Tests for the run functions: run_dir, images_dir, generated_image_file, pybdsf_root, pybdsf_dir, cache_dir and
+    maxvals_file.
+    """
 
     def test_run_locations(self, workspace):
         """Test that a run's images, PyBDSF folder (its settings, and a folder per kind of output), cache and maxvals all
@@ -115,13 +118,33 @@ class TestRuns:
             assert paths.pybdsf_dir(paths.DR2, kind) == folder / "pybdsf" / kind
         assert paths.cache_dir(paths.DR2) == folder / "cache"
 
+    @pytest.mark.parametrize("index, folder", [(0, "0-9999"), (9999, "0-9999"), (10000, "10000-19999"),
+                                               (199999, "190000-199999")])
+    def test_generated_images_sit_in_folders_of_ten_thousand(self, workspace, index, folder):
+        """
+        Test that each sampled image sits in its run's images folder, in the folder named for the 10,000 indices it
+        falls among, including at the edges of those folders.
+        """
+        expected = workspace / "runs" / "r" / "images" / folder / f"image{index}.fits"
+        assert paths.generated_image_file("r", index) == expected
+
+    def test_generated_image_folders_follow_the_bin_size(self, workspace, monkeypatch):
+        """Test that the image folders are as large as IMAGE_BIN_SIZE says, so the size is set in one place."""
+        monkeypatch.setattr(paths, "IMAGE_BIN_SIZE", 10)
+        images = paths.images_dir("r")
+        assert paths.generated_image_file("r", 9) == images / "0-9" / "image9.fits"
+        assert paths.generated_image_file("r", 10) == images / "10-19" / "image10.fits"
+
     def test_dr2_is_not_a_run(self, workspace):
-        """Test that DR2 has no run folder and no maxvals, so no runs/dr2 folder can be made."""
+        """Test that DR2 has no run folder, no maxvals and no sampled images, so no runs/dr2 folder can be made."""
         with pytest.raises(ValueError):
             paths.run_dir(paths.DR2, create=True)
         with pytest.raises(ValueError):
             paths.maxvals_file(paths.DR2, create=True)
+        with pytest.raises(ValueError, match="downloaded cutouts"):
+            paths.generated_image_file(paths.DR2, 0, create=True)
         assert not (workspace / "runs").exists()
+        assert not (workspace / "surveys").exists()
 
     def test_dr2_cutout_folder_name_is_refused(self, workspace):
         """Test that DR2's cutout folder name is refused rather than taken as a run name, so no
@@ -132,6 +155,8 @@ class TestRuns:
                 location(name, create=True)
         with pytest.raises(ValueError):
             paths.pybdsf_dir(name, "logs", create=True)
+        with pytest.raises(ValueError):
+            paths.generated_image_file(name, 0, create=True)
         assert not (workspace / "runs").exists()
 
     @pytest.mark.parametrize("bad", ["", ".", "..", "a/b", "../escape", "a\\b"])
@@ -144,12 +169,24 @@ class TestRuns:
 
 
 class TestCompleteness:
-    """Tests for the completeness locations: a folder per kind of completeness, for a run or DR2, and its files."""
+    """Tests for the completeness locations: a folder per kind of completeness, for a run, and its files."""
 
-    def test_run_and_dr2_completeness_folders(self, workspace):
-        """Test that each kind of completeness has its own folder, in a run's folder or DR2's."""
+    def test_completeness_folders(self, workspace):
+        """Test that each kind of completeness has its own folder, in the run's folder."""
         assert paths.completeness_dir("run", "flux") == workspace / "runs" / "run" / "completeness" / "flux"
-        assert paths.completeness_dir(paths.DR2, "size") == workspace / "surveys" / "dr2" / "completeness" / "size"
+        assert paths.completeness_dir("run", "size") == workspace / "runs" / "run" / "completeness" / "size"
+
+    @pytest.mark.parametrize("location", [paths.completeness_dir, paths.completeness_fit_file,
+                                          paths.completeness_binned_file, paths.completeness_mocks_file,
+                                          paths.completeness_plot_file])
+    def test_dr2_has_no_completeness(self, workspace, location):
+        """
+        Test that DR2 has no completeness folder or files, since completeness is estimated from generated images only,
+        so none can be made for it.
+        """
+        with pytest.raises(ValueError, match="DR2 is not a run"):
+            location(paths.DR2, "flux", create=True)
+        assert not workspace.exists()
 
     def test_results_sit_in_the_completeness_folder(self, workspace):
         """Test that the fit, the binned completeness, the mock sources and the plot sit in the completeness folder."""
@@ -173,14 +210,20 @@ class TestCompleteness:
 
 class TestRLF:
     """
-    Tests for the RLF locations: a folder per kind of completeness the RLF is corrected by, for a run or DR2, and its
-    plot.
+    Tests for the RLF locations: a folder per kind of completeness the RLF is corrected by, for a run, and its plot.
     """
 
-    def test_run_and_dr2_rlf_folders(self, workspace):
-        """Test that the RLF corrected by each kind of completeness has its own folder, in a run's folder or DR2's."""
+    def test_rlf_folders(self, workspace):
+        """Test that the RLF corrected by each kind of completeness has its own folder, in the run's folder."""
         assert paths.rlf_dir("run", "flux") == workspace / "runs" / "run" / "rlf" / "flux"
-        assert paths.rlf_dir(paths.DR2, "size") == workspace / "surveys" / "dr2" / "rlf" / "size"
+        assert paths.rlf_dir("run", "size") == workspace / "runs" / "run" / "rlf" / "size"
+
+    @pytest.mark.parametrize("location", [paths.rlf_dir, paths.rlf_file, paths.rlf_plot_file])
+    def test_dr2_has_no_rlf_folder(self, workspace, location):
+        """Test that DR2 has no RLF folder or files, since it has no completeness to correct an RLF by."""
+        with pytest.raises(ValueError, match="DR2 is not a run"):
+            location(paths.DR2, "flux", create=True)
+        assert not workspace.exists()
 
     @pytest.mark.parametrize("kind", paths.COMPLETENESS_KINDS)
     def test_rlf_folder_sits_beside_the_completeness_it_uses(self, workspace, kind):
@@ -213,26 +256,23 @@ class TestConfigs:
         assert paths.CONFIGS_PARENT == paths.BASE_PARENT / "diffracc" / "configs"
 
     def test_every_config_file_is_in_the_configs_folder(self):
-        """
-        Test that the program config, each stage's top-level settings and the model presets all sit in the config
-        folder.
-        """
-        assert paths.PROGRAM_CONFIG == paths.CONFIGS_PARENT / "config.ini"
+        """Test that each stage's top-level settings and the model presets all sit in the config folder."""
         assert paths.COSMOLOGY_CONFIG == paths.CONFIGS_PARENT / "cosmology.toml"
         assert paths.PYBDSF_CONFIG == paths.CONFIGS_PARENT / "pybdsf.toml"
         assert paths.COMPLETENESS_CONFIG == paths.CONFIGS_PARENT / "completeness.toml"
         assert paths.RLF_CONFIG == paths.CONFIGS_PARENT / "rlf.toml"
         assert paths.PREPROCESSING_CONFIG == paths.CONFIGS_PARENT / "preprocessing.toml"
+        assert paths.SAMPLING_CONFIG == paths.CONFIGS_PARENT / "sampling.toml"
         assert paths.MODEL_CONFIG_PARENT == paths.CONFIGS_PARENT / "models"
 
     def test_the_config_files_exist(self):
         """Test that the config files are where paths.py says, and that the model presets are found there."""
-        assert paths.PROGRAM_CONFIG.is_file()
         assert paths.COSMOLOGY_CONFIG.is_file()
         assert paths.PYBDSF_CONFIG.is_file()
         assert paths.COMPLETENESS_CONFIG.is_file()
         assert paths.RLF_CONFIG.is_file()
         assert paths.PREPROCESSING_CONFIG.is_file()
+        assert paths.SAMPLING_CONFIG.is_file()
         assert len(paths.MODEL_CONFIGS) > 0
         assert all(f.parent == paths.MODEL_CONFIG_PARENT for f in paths.MODEL_CONFIGS.values())
 
@@ -291,18 +331,17 @@ class TestDatasetsAndModels:
     """Tests for the dataset file functions and the model folder and file functions."""
 
     def test_dataset_files(self, workspace):
-        """Test that a dataset's HDF5, cuts summary, flux transform and cache all sit in its folder under datasets/."""
+        """Test that a dataset's HDF5, cuts summary, pixel transform and cache all sit in its folder under datasets/."""
         name = "snr5_peak500_inclusive_clean"
         folder = workspace / "datasets" / name
         assert paths.dataset_dir(name) == folder
         assert paths.dataset_h5(name) == folder / "dataset.h5"
         assert paths.dataset_cuts(name) == folder / "cuts.txt"
-        assert paths.dataset_flux_transform(name) == folder / "flux_transform.json"
+        assert paths.dataset_pixel_transform(name) == folder / "pixel_transform.json"
         assert paths.dataset_cache_dir(name) == folder / "cache"
 
     def test_dataset_name_inverts_dataset_h5(self, workspace):
-        """Test that a dataset's name is recovered from its HDF5 file, given as a Path or as a string (as config.ini
-        gives it)."""
+        """Test that a dataset's name is recovered from its HDF5 file, given as a Path or as a string."""
         name = "snr5_peak500_inclusive_clean"
         assert paths.dataset_name(paths.dataset_h5(name)) == name
         assert paths.dataset_name(str(paths.dataset_h5(name))) == name
@@ -327,6 +366,7 @@ class TestDatasetsAndModels:
         assert paths.model_parameters_file(name) == folder / "parameters.pt"
         assert paths.model_snapshots_dir(name) == folder / "snapshots"
         assert paths.model_split_file(name) == folder / "split.npz"
+        assert paths.model_training_file(name) == folder / "training.json"
         assert paths.model_train_losses_file(name) == folder / "losses_train.csv"
         assert paths.model_val_losses_file(name) == folder / "losses_val.csv"
         assert paths.model_training_log_file(name) == folder / "training_log.log"
@@ -353,6 +393,13 @@ class TestCreate:
         h5 = paths.dataset_h5("name", create=True)
         assert h5.parent.is_dir()
         assert not h5.exists()
+
+    def test_create_for_a_generated_image_makes_its_folder_only(self, workspace):
+        """Test that create=True on a sampled image makes the folder of the indices it falls among, not the image."""
+        image = paths.generated_image_file("r", 12345, create=True)
+        assert image.parent == paths.images_dir("r") / "10000-19999"
+        assert image.parent.is_dir()
+        assert not image.exists()
 
     def test_create_for_a_model_file_makes_the_model_folder(self, workspace):
         """Test that create=True on a model file makes the model's folder, the parent every model file shares."""

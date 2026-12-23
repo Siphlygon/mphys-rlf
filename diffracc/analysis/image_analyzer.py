@@ -18,8 +18,6 @@ for _thread_var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"
 
 import bdsf
 import bdsf.image
-import numpy as np
-from astropy.io import fits
 
 from ..settings.pybdsf import PyBDSFSettings
 from ..utils import paths
@@ -123,8 +121,7 @@ class ImageAnalyzer:
     def process_image_args(self) -> dict[str, Any]:
         """
         The keyword arguments for bdsf.process_image, apart from outdir: the run's PyBDSF settings, plus ncores and
-        quiet. The settings are frozen into `paths.pybdsf_root(run)` the first time they are needed, not when the
-        analyzer is made, since sampling makes an analyzer only to write FITS images.
+        quiet. The settings are frozen into `paths.pybdsf_root(run)` the first time they are needed.
 
         Returns
         -------
@@ -291,67 +288,3 @@ class ImageAnalyzer:
                 # expect
                 img.write_catalog(outfile=str(catalog_outfile), format='fits', catalog_type='gaul', clobber=True)
             catalog_outfile_flag.touch()
-
-    # todo: make this static or extract it into a different program
-    def save_image_to_fits(self,
-                           image: np.ndarray,
-                           postfix: PurePath,
-                           overwrite: bool = True,
-                           **kwargs):
-        """
-        Save a numpy 2d array to a fits file in the input folder
-
-        Parameters
-        ----------
-        image : np.ndarray (2D)
-            the pixel values that represent the image (should be 80x80)
-
-        postfix : str
-            postfix for the fits file. Can either be the name of the fits file (e.g. "example.fits") or the name
-            and location within the input folder to store it in (e.g. "example_bin/example.fits")
-
-        overwrite : bool = True
-            Whether or not to overwrite the file if it already exists
-
-        **kwargs
-            Various information to include in the FITS header. The dictionary will be added to hdu.header such that the
-            names in the header are the arguments passed. This is usually to pass model context parameters, like
-            FXSCLD=fscaled
-        """
-        # HACK - add some random noise to the image so pybdsf doesn't fail
-        #z = np.random.normal(0, scale=1e-5, size=image.shape)
-        #image += z
-        hdu = fits.PrimaryHDU(image)
-        hdu.header["CTYPE1"] = "RA---SIN"
-        hdu.header["CTYPE2"] = "DEC--SIN"
-        hdu.header["CDELT1"] = 1.5 * 0.00027778
-        hdu.header["CDELT2"] = 1.5 * 0.00027778
-        hdu.header["CUNIT1"] = "deg"
-        hdu.header["CUNIT2"] = "deg"
-        for key, value in kwargs.items():
-            hdu.header[key] = value
-        hdul = fits.HDUList([hdu])
-        outfile = self.input_dir / postfix
-        outfile.parent.mkdir(parents=True, exist_ok=True)
-        hdul.writeto(str(outfile), overwrite=overwrite)
-
-
-    def analyze_image(self, image: np.ndarray, fscaled: float, postfix: str):
-        """
-        Save a numpy 2d array to a fits file in the input folder and analyze it, writing each output at the same
-        postfix in the run's PyBDSF output folders (see the ImageAnalyzer parameters)
-
-        Parameters
-        ----------
-        image : np.ndarray (2D)
-            the pixel values that represent the image (should be 80x80)
-        
-        fscaled : float
-            box-cox transformed peak flux of the image
-
-        postfix : str
-            postfix for the fits file. Can either be the name of the fits file (e.g. "example.fits") or the name
-            and location within the input folder to store it in (e.g. "example_bin/example.fits")
-        """
-        self.save_image_to_fits(image, postfix, FXSCLD=fscaled)
-        self.analyze_fits_at_path(self.input_dir / postfix)

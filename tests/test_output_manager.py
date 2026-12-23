@@ -3,8 +3,8 @@ Unit tests for diffracc/training/output_manager.py.
 
 OutputManager is filesystem-only (no GPU/model), so these run everywhere. Every test points paths.py's locations at
 a temporary workspace (the workspace fixture), so no real model_results/ folder is touched. Covered: model-name
-collision renaming, the model file locations, the config JSON round-trip (save_config -> read_iter_count), loss-CSV
-headers/appending, checkpoint saving, and the write_output guard rails.
+collision renaming, the model file locations, the config JSON (save_config), loss-CSV headers/appending, checkpoint
+saving, and the write_output guard rails.
 """
 import csv
 import json
@@ -72,62 +72,44 @@ class TestModelFileLocations:
         """Testing save_snapshot() writes into the model's snapshots folder, making it if needed."""
         om = _om(name="mymodel")
         model = nn.Linear(2, 2)
-        om.save_snapshot("iter_00000010", model, None, torch.optim.Adam(model.parameters(), lr=1e-3))
+        om.save_snapshot("iter_00000010", model, None, torch.optim.Adam(model.parameters(), lr=1e-3), iteration=10)
         assert (paths.model_snapshots_dir("mymodel") / "snapshot_iter_00000010.pt").exists()
 
 
-class TestConfigRoundTrip:
-    """Tests for save_config() / read_iter_count()."""
+class TestSaveConfig:
+    """Tests for save_config()."""
 
-    def test_iterations_override_is_written_and_read_back(self, workspace):
-        """Testing save_config(iterations=N) stores N under 'iterations', and read_iter_count returns it."""
+    def test_writes_the_config_unchanged(self, workspace):
+        """
+        Testing the config is written exactly as given, nothing added or changed: its iterations stay the number to
+        train for, however far training has got.
+        """
+        config = {"model_name": "mymodel", "batch_size": 64, "iterations": 100_000}
         om = _om()
-        om.save_config({"model_name": "mymodel", "lr": 1e-4}, iterations=1234)
-        assert om.read_iter_count() == 1234
+        om.save_config(config)
 
-    def test_other_params_are_preserved(self, workspace):
-        """Testing non-iteration params in the dict are written verbatim to the JSON."""
-        om = _om()
-        om.save_config({"model_name": "mymodel", "batch_size": 64, "effective_batch_size": 256}, iterations=1)
-        with open(om.config_file, "r", encoding="utf-8") as f:
-            saved = json.load(f)
-        assert saved["batch_size"] == 64
-        assert saved["effective_batch_size"] == 256
+        assert json.loads(om.config_file.read_text(encoding="utf-8")) == config
+        assert config == {"model_name": "mymodel", "batch_size": 64, "iterations": 100_000}
 
 
-class TestExpectedFilePaths:
+class TestExpectedParametersFile:
     """
-    Tests for expected_config_file()/expected_parameters_file() and read_iter_count()'s use of them.
+    Tests for expected_parameters_file().
 
-    Note: under DDP, only the primary rank calls set_writing_status(True) (which runs _setup_files() and sets
-    self.config_file/self.parameters_file). Every rank calls read_iter_count() / load_state() during pickup though, so a
-    non-primary rank hit AttributeError: 'OutputManager' object has no attribute 'config_file'. These methods must work
-    purely from model_name, with no dependency on _setup_files() having run.
+    Under DDP, only the primary rank calls set_writing_status(True) (which runs _setup_files() and sets
+    self.parameters_file). Every rank calls load_state() during pickup though, so the checkpoint's path must come purely
+    from model_name, with no dependency on _setup_files() having run.
     """
 
-    def test_expected_config_file_available_without_setup_files(self, workspace):
-        """Testing expected_config_file() works even when _setup_files() was never called (write_output=False)."""
-        om = OutputManager("mymodel", write_output=False)
-        assert om.expected_config_file() == paths.model_config_file("mymodel")
-
-    def test_expected_parameters_file_available_without_setup_files(self, workspace):
-        """Testing expected_parameters_file() works even when _setup_files() was never called."""
+    def test_available_without_setup_files(self, workspace):
+        """Testing expected_parameters_file() works even when _setup_files() was never called (write_output=False)."""
         om = OutputManager("mymodel", write_output=False)
         assert om.expected_parameters_file() == paths.model_parameters_file("mymodel")
 
-    def test_read_iter_count_works_without_setup_files(self, workspace):
-        """Testing read_iter_count() succeeds on an OutputManager that never ran _setup_files() - the exact
-        situation a non-primary DDP rank is in during pickup."""
-        paths.model_config_file("mymodel", create=True).write_text(json.dumps({"iterations": 34000}), encoding="utf-8")
-
-        om = OutputManager("mymodel", write_output=False)
-        assert om.read_iter_count() == 34000
-
-    def test_expected_paths_match_the_real_setup_files_paths(self, workspace):
-        """Testing expected_config_file()/expected_parameters_file() agree with the paths _setup_files() actually
-        uses, so primary and non-primary ranks resolve to the identical files."""
+    def test_matches_the_real_setup_files_path(self, workspace):
+        """Testing expected_parameters_file() agrees with the path _setup_files() actually uses, so primary and
+        non-primary ranks resolve to the identical checkpoint."""
         om = _om(name="mymodel")  # write_output=True -> _setup_files() runs
-        assert om.expected_config_file() == om.config_file
         assert om.expected_parameters_file() == om.parameters_file
 
 
@@ -181,7 +163,7 @@ class TestSaveParams:
         om = _om()
         model = nn.Linear(2, 2)
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
-        om.save_params(model, None, optimizer)
+        om.save_params(model, None, optimizer, iteration=1)
 
         ckpt = torch.load(om.parameters_file, map_location="cpu", weights_only=False)
         assert set(["model", "ema_model", "optimizer"]).issubset(ckpt.keys())
@@ -193,10 +175,27 @@ class TestSaveParams:
         om = _om()
         model = nn.Linear(2, 2)
         optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
-        om.save_params(model, None, optimizer, power_ema_models=[nn.Linear(2, 2)], gammas=[6.94])
+        om.save_params(model, None, optimizer, power_ema_models=[nn.Linear(2, 2)], gammas=[6.94], iteration=1)
 
         ckpt = torch.load(om.parameters_file, map_location="cpu", weights_only=False)
         assert "power_ema_6.94" in ckpt
+
+    def test_checkpoint_holds_the_iteration_count(self, workspace):
+        """Testing the checkpoint holds how many iterations have been trained, which a resumed run starts from."""
+        om = _om()
+        model = nn.Linear(2, 2)
+        om.save_params(model, None, torch.optim.Adam(model.parameters(), lr=1e-3), iteration=34_000)
+
+        assert torch.load(om.parameters_file, map_location="cpu", weights_only=False)["iteration"] == 34_000
+
+    def test_snapshot_holds_its_iteration_count(self, workspace):
+        """Testing a snapshot holds the iteration count it was taken at, like the main checkpoint."""
+        om = _om()
+        model = nn.Linear(2, 2)
+        om.save_snapshot("iter_00002000", model, None, torch.optim.Adam(model.parameters(), lr=1e-3), iteration=2000)
+
+        snapshot = paths.model_snapshots_dir("mymodel") / "snapshot_iter_00002000.pt"
+        assert torch.load(snapshot, map_location="cpu", weights_only=False)["iteration"] == 2000
 
 
 class TestWriteGuards:

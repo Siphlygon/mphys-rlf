@@ -312,6 +312,55 @@ class TestPlotCompleteness:
         finally:
             plt.close("all")
 
+    def _plot(self, ce, **kwargs):
+        """Plot a sigmoid completeness without saving it, returning the plot's axes."""
+        import matplotlib.pyplot as plt
+
+        true_params = [0.0, 5.0, 1.0, 0.0]
+        bin_centers = np.linspace(-1, 1, 10)
+        ce.plot_completeness(bin_centers, sigmoid(bin_centers, *true_params), np.full(10, 0.05), popt=true_params,
+                             **kwargs)
+        return plt.gca()
+
+    def test_shows_shimwells_completeness_on_an_integrated_flux_axis_in_mjy(self, completeness_estimator_factory):
+        """
+        Test that by default the plot shows LoTSS-DR2's completeness (Shimwell et al. 2022) at its flux densities, on
+        the same axis as the run's: integrated flux density, in mJy.
+        """
+        import matplotlib.pyplot as plt
+        from diffracc.completeness.completeness_estimator import SHIMWELL_2022_COMPLETENESS
+
+        try:
+            ax = self._plot(completeness_estimator_factory())
+            shimwell = [line for line in ax.get_lines() if line.get_label() == "Shimwell et al. 2022 (LoTSS-DR2)"]
+            assert len(shimwell) == 1
+            np.testing.assert_array_equal(shimwell[0].get_xydata(), SHIMWELL_2022_COMPLETENESS)
+            assert ax.get_xlabel() == "Integrated Flux Density (mJy)"
+        finally:
+            plt.close("all")
+
+    def test_shimwells_completeness_can_be_left_out(self, completeness_estimator_factory):
+        """Test that with show_shimwell=False, the plot shows the run's completeness alone."""
+        import matplotlib.pyplot as plt
+
+        try:
+            ax = self._plot(completeness_estimator_factory(), show_shimwell=False)
+            assert not any("Shimwell" in line.get_label() for line in ax.get_lines())
+        finally:
+            plt.close("all")
+
+    def test_shimwells_completeness_rises_with_flux_across_figure_16s_range(self):
+        """
+        Test that the values measured from Shimwell et al. 2022's Fig. 16 rise with flux density, as a fraction
+        detected must, within the figure's flux range (0.2 to 1.2 mJy) and between 0 and 1: a check on the values typed.
+        """
+        from diffracc.completeness.completeness_estimator import SHIMWELL_2022_COMPLETENESS
+
+        fluxes, completeness = SHIMWELL_2022_COMPLETENESS.T
+        assert np.all(np.diff(fluxes) > 0) and np.all(np.diff(completeness) > 0)
+        assert 0.2 <= fluxes.min() and fluxes.max() <= 1.2
+        assert 0 <= completeness.min() and completeness.max() <= 1
+
     def test_raises_assertion_error_without_a_fitted_popt(self, completeness_estimator_factory):
         """Test that plot_completeness raises an AssertionError if no fitted popt is provided."""
         ce = completeness_estimator_factory()
@@ -393,14 +442,21 @@ class TestSettings:
         assert (ce.sigma_threshold, ce.num_noise_patches, ce.num_flux_bins, ce.min_log_flux, ce.max_log_flux) == (
             5.0, 3, 5, -1.0, 1.0)
 
-    @pytest.mark.parametrize("which_dataset, run", [("GENERATED_SUBDIR", "completeness_run"),
-                                                    ("DATASET_SUBDIR", paths.DR2)])
-    def test_the_run_is_the_one_the_config_section_names(self, completeness_estimator_factory, which_dataset, run):
-        """Test that the run (or DR2) is the subdir the config section names, and its folder holds the settings."""
-        ce = completeness_estimator_factory(which_dataset=which_dataset)
+    def test_the_run_is_the_one_given_and_its_folder_holds_the_settings(self, completeness_estimator_factory):
+        """Test that the estimator works on the run it is given, whose completeness folder holds the settings."""
+        ce = completeness_estimator_factory("another_run")
 
-        assert ce.run == run
-        assert (paths.completeness_dir(run, "flux") / paths.COMPLETENESS_CONFIG.name).exists()
+        assert ce.run == "another_run"
+        assert (paths.completeness_dir("another_run", "flux") / paths.COMPLETENESS_CONFIG.name).exists()
+
+    def test_dr2_is_refused_before_anything_is_frozen(self, completeness_estimator_factory, workspace):
+        """
+        Test that DR2 is refused: completeness is estimated from generated images only, and DR2's cutouts are already
+        complete but for noise. Nothing is frozen anywhere for it.
+        """
+        with pytest.raises(ValueError, match="DR2 is not a run"):
+            completeness_estimator_factory(paths.DR2)
+        assert not list(workspace.rglob(paths.COMPLETENESS_CONFIG.name))
 
     def test_a_run_already_frozen_keeps_its_settings(self, completeness_estimator_factory, completeness_toml,
                                                      completeness_settings):
@@ -449,28 +505,31 @@ class TestCommandLine:
     def test_writes_its_results_into_the_runs_completeness_folder(self, completeness_estimator_factory,
                                                                   fake_rms_distribution, monkeypatch):
         """
-        Test that the command line estimates completeness for the run its config section names, and writes the fit,
-        the binned completeness, the mock sources and the plot into that run's completeness folder, beside the frozen
-        settings.
+        Test that the command line estimates completeness for the run it is given, from that run's generated images,
+        and writes the fit, the binned completeness, the mock sources and the plot into the run's completeness folder,
+        beside the frozen settings.
         """
         import matplotlib.pyplot as plt
         from diffracc.completeness.completeness_io import read_completeness_fit
         from diffracc.data import catalogue_distributions
         from diffracc.utils import img_data_arrays
 
-        completeness_estimator_factory()  # sets up the temporary config, settings and workspace
+        completeness_estimator_factory()  # sets up the temporary settings and workspace
         # The command line runs the module afresh, which takes these from their own modules
         fake_rms_distribution(catalogue_distributions)
         model_fluxes = np.logspace(-1, 1, 30)
 
+        loaded_for = []
+
         class _FakeImageDataArrays:
-            def __init__(self, config_name, only):
-                self.generated_data = img_data_arrays.SubdirData(
+            def __init__(self, run):
+                loaded_for.append(run)
+                self.generated_data = img_data_arrays.ImageSetArrays(
                     model_images=np.stack([np.full((80, 80), flux) for flux in model_fluxes]),
                     model_fluxes=model_fluxes)
 
         monkeypatch.setattr(img_data_arrays, "ImageDataArrays", _FakeImageDataArrays)
-        monkeypatch.setattr(sys, "argv", ["completeness_estimator", "--config", "DEFAULT"])
+        monkeypatch.setattr(sys, "argv", ["completeness_estimator", "completeness_run"])
         np.random.seed(0)
 
         try:
@@ -482,6 +541,7 @@ class TestCommandLine:
             plt.close("all")
 
         run, kind = "completeness_run", "flux"
+        assert loaded_for == [run]
         assert (paths.completeness_dir(run, kind) / paths.COMPLETENESS_CONFIG.name).exists()
         assert read_completeness_fit(paths.completeness_fit_file(run, kind)).popt.shape == (4,)
         assert len(paths.completeness_binned_file(run, kind).read_text().splitlines()) == 1 + 5

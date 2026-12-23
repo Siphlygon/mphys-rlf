@@ -1,0 +1,24 @@
+# How a run's images are sampled from its model. The model is named on the command line, and is recorded in the run's
+# frozen copy when the run is first sampled. Each image is prompted with a peak flux, and with a largest angular size if
+# the model is conditioned on one, each drawn from its own distribution.
+
+[images]
+# How many images the run has
+n_samples = 200000
+# How many diffusion timesteps each image is sampled with
+timesteps = 25
+
+[peak_flux]
+# "loguniform" or "uniform" between the bounds below, or "dataset": a histogram of the brightest pixels of the model's
+# training images, read from the run's maxvals.npy (the bounds are then unused)
+peak_flux_distribution = "loguniform"
+# The bounds, in Jy/beam
+peak_flux_lower_bound = 1e-5
+peak_flux_upper_bound = 1e1
+
+[largest_angular_size]
+# "loguniform" or "uniform" between the bounds below. Unused for a model not conditioned on LAS.
+las_distribution = "uniform"
+# The bounds, in arcsec
+las_lower_bound = 6.0
+las_upper_bound = 120.0

@@ -5,6 +5,9 @@ run_analysis.py imports ImageAnalyzer (from image_analyzer.py) at module level, 
 `bdsf` package - not installable on Windows, hence the same importorskip guard as test_image_analyzer.py. See that
 file's docstring for how to run this one under WSL/conda.
 """
+import runpy
+import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -12,6 +15,7 @@ import pytest
 pytest.importorskip("bdsf", reason="bdsf (PyBDSF) is not installable on Windows; run this file under WSL/conda.")
 
 from diffracc.analysis import run_analysis as ra
+from diffracc.utils import paths
 
 
 class _FakeAnalyzer:
@@ -96,4 +100,36 @@ class TestAnalyze:
 
         ra.analyze([])
 
+        assert _FakeAnalyzer.instances == []
+
+
+class TestCommandLine:
+    """Tests for the command line, which analyzes the runs it is given."""
+
+    def _main(self, monkeypatch, *args):
+        """Run the command line with the arguments given, its ImageAnalyzer replaced by _FakeAnalyzer."""
+        from diffracc.analysis import image_analyzer
+
+        # The command line imports ImageAnalyzer afresh from its module, so it is replaced there
+        monkeypatch.setattr(image_analyzer, "ImageAnalyzer", _FakeAnalyzer)
+        monkeypatch.setattr(sys, "argv", ["run_analysis", *args])
+        with warnings.catch_warnings():
+            # runpy warns that the module is already imported, as this file imports it
+            warnings.filterwarnings("ignore", message=".*found in sys.modules", category=RuntimeWarning)
+            runpy.run_module("diffracc.analysis.run_analysis", run_name="__main__")
+
+    def test_analyzes_each_run_named(self, monkeypatch):
+        """Test that the command line analyzes each run it is given, in order, DR2 included."""
+        self._main(monkeypatch, "gen", paths.DR2)
+
+        assert [analyzer.run for analyzer in _FakeAnalyzer.instances] == ["gen", paths.DR2]
+        assert all(analyzer.ran for analyzer in _FakeAnalyzer.instances)
+
+    def test_refuses_to_run_without_a_run(self, monkeypatch, capsys):
+        """Test that the command line, given no run, exits with an error rather than analyzing some default set."""
+        with pytest.raises(SystemExit) as exit_info:
+            self._main(monkeypatch)
+
+        assert exit_info.value.code == 2
+        assert "the following arguments are required: runs" in capsys.readouterr().err
         assert _FakeAnalyzer.instances == []

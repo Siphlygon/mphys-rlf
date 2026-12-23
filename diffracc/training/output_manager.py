@@ -52,16 +52,14 @@ class OutputManager:
         Writes the training losses to the train loss file.
     write_val_losses(self, losses)
         Writes the validation losses to the validation loss file.
-    save_params(self, model, ema_model, optimizer, power_ema_models=[], gammas=[], path=None)
-        Saves the model, ema_model, optimizer, and power_ema_models to a file.
-    save_snapshot(self, snap_name, model, ema_model, optimizer)
-        Saves a snapshot of the model, ema_model, and optimizer.
+    save_params(self, model, ema_model, optimizer, power_ema_models=[], gammas=[], path=None, scaler=None, *, iteration)
+        Saves the model, ema_model, optimizer, power_ema_models and iteration count to a file.
+    save_snapshot(self, snap_name, model, ema_model, optimizer, scaler=None, *, iteration)
+        Saves a snapshot of the model, ema_model, optimizer and iteration count.
     save_power_ema(self, models, t, gammas)
         Saves the power_ema models to a file.
-    save_config(self, param_dict, iterations=None)
-        Saves the configuration parameters to a JSON file.
-    read_iter_count(self)
-        Reads the iteration count from the configuration file.
+    save_config(self, param_dict)
+        Saves the model's config to a JSON file.
     log_training_progress(self, dt, t_per_it, i, i_tot, loss)
         Logs the training progress.
     log_val_loss(self, i, val_loss)
@@ -364,10 +362,13 @@ class OutputManager:
         power_ema_models: list = [],
         gammas: list = [],
         path: Path | None = None,
-        scaler: torch.cuda.amp.GradScaler | None = None
+        scaler: torch.cuda.amp.GradScaler | None = None,
+        *,
+        iteration: int,
     ):
         """
-        Save the parameters of the model, ema_model, optimizer, and power_ema_models to a file.
+        Save the parameters of the model, ema_model, optimizer, and power_ema_models to a file, with the number of
+        iterations trained so far, which a resumed run starts from.
 
         Parameters
         ----------
@@ -387,6 +388,8 @@ class OutputManager:
             The mixed-precision loss scaler to save, by default None. Persisting it lets a resumed run continue at
             the loss scale it had already converged on, instead of restarting at init_scale and skipping several
             optimizer steps while it overflows its way back down.
+        iteration : int
+            The number of iterations trained so far.
         """
         assert self.write_output, (
             "OutputManager is not initialized for writing output. Set write_output to True to initialize output " + \
@@ -404,6 +407,7 @@ class OutputManager:
                 "ema_model": state_dict_or_none(ema_model),
                 "optimizer": state_dict_or_none(optimizer),
                 "scaler": state_dict_or_none(scaler),
+                "iteration": iteration,
                 **{
                     f"power_ema_{gamma}": state_dict_or_none(model)
                     for model, gamma in zip(power_ema_models, gammas)
@@ -417,9 +421,11 @@ class OutputManager:
                       model: nn.Module,
                       ema_model: nn.Module,
                       optimizer: torch.optim.Optimizer,
-                      scaler: torch.cuda.amp.GradScaler | None = None):
+                      scaler: torch.cuda.amp.GradScaler | None = None,
+                      *,
+                      iteration: int):
         """
-        Save a snapshot of the model, EMA model, and optimizer.
+        Save a snapshot of the model, EMA model, optimizer and the number of iterations trained so far.
 
         Parameters
         ----------
@@ -434,6 +440,8 @@ class OutputManager:
         scaler : torch.cuda.amp.GradScaler | None, optional
             The mixed-precision loss scaler to be saved, by default None. Included so a snapshot carries the full
             training state, not just what is needed for inference.
+        iteration : int
+            The number of iterations trained so far.
         """
         assert self.write_output, (
             "OutputManager is not initialized for writing output. Set write_output to True to initialize output " + \
@@ -446,6 +454,7 @@ class OutputManager:
             optimizer,
             path=snap_dir.joinpath(f"snapshot_{snap_name}.pt"),
             scaler=scaler,
+            iteration=iteration,
         )
 
     def save_power_ema(self, models: list, iteration: int, gammas: list):
@@ -477,46 +486,30 @@ class OutputManager:
             power_ema_dir.joinpath(f"power_ema_{iteration}.pt"),
         )
 
-    def save_config(self, param_dict: dict, iterations: int | None = None):
+    def save_config(self, param_dict: dict):
         """
-        Save the configuration parameters to a JSON file.
+        Save the model's config, as training was given it, to a JSON file. The config is the model's settings, so it
+        is written once, when training starts; how far training has got is kept in the checkpoint.
 
         Parameters
         ----------
         param_dict : dict
             A dictionary containing the configuration parameters.
-        iterations : int | None, optional
-            The number of iterations to run the training loop for, by default None. When provided, the number of
-            iterations is added to the configuration file.
         """
         assert self.write_output, (
             "OutputManager is not initialized for writing output. Set write_output to True to initialize output " + \
                 " files and loggers.")
-        if iterations is not None:
-            param_dict["iterations"] = iterations
         with open(self.config_file, "w", encoding="utf-8") as f:
             json.dump(param_dict, f, indent=4)
 
-    def expected_config_file(self) -> Path:
-        """
-        The path this model's config JSON would be saved at, computed purely from model_name.
-
-        Unlike ``self.config_file`` (only set once ``_setup_files()`` has run, which requires ``write_output=True``
-        - restricted to the primary rank under DDP, see ``DiffusionTrainer.__init__``), this is available on every
-        rank regardless of ``write_output``, so a non-primary rank can still read (not write) this model's saved
-        state during pickup.
-
-        Returns
-        -------
-        Path
-            The expected config file path, `paths.model_config_file(model_name)`.
-        """
-        return paths.model_config_file(self.model_name)
-
     def expected_parameters_file(self) -> Path:
         """
-        The path this model's main checkpoint would be saved at, computed purely from model_name. See
-        :meth:`expected_config_file` for why this differs from ``self.parameters_file``.
+        The path this model's main checkpoint would be saved at, computed purely from model_name.
+
+        Unlike ``self.parameters_file`` (only set once ``_setup_files()`` has run, which requires ``write_output=True``
+        - restricted to the primary rank under DDP, see ``DiffusionTrainer.__init__``), this is available on every
+        rank regardless of ``write_output``, so a non-primary rank can still read (not write) the checkpoint during
+        pickup.
 
         Returns
         -------
@@ -524,19 +517,6 @@ class OutputManager:
             The expected checkpoint path, `paths.model_parameters_file(model_name)`.
         """
         return paths.model_parameters_file(self.model_name)
-
-    def read_iter_count(self):
-        """
-        Read the iteration count from the configuration file.
-
-        Returns
-        -------
-        int
-            The number of iterations to run the training loop for.
-        """
-        with open(self.expected_config_file(), "r", encoding="utf-8") as f:
-            config = json.load(f)
-        return config["iterations"]
 
     def log_training_progress(self, dt, t_per_it, i, i_tot, loss):
         """

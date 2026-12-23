@@ -78,8 +78,9 @@ class TestPhysicalGpuDf:
 class TestVisibleGpusBySpace:
     """Tests for the visible_gpus_by_space function, which returns a list of visible GPUs sorted by available memory."""
 
-    def test_sorted_by_free_memory_descending(self, fake_gpus):
+    def test_sorted_by_free_memory_descending(self, monkeypatch, fake_gpus):
         """Test that visible_gpus_by_space returns a list of GPU indices sorted by free memory in descending order."""
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
         # device 0 has 2 GiB free, device 1 has 8 GiB free, device 2 has 4 GiB free
         fake_gpus([(0, 2000, 4000), (0, 8000, 8000), (0, 4000, 4000)])
         assert du.visible_gpus_by_space() == [1, 2, 0]
@@ -177,6 +178,7 @@ class TestDistributeModel:
     def test_falls_back_to_visible_gpus_by_space_when_device_ids_not_given(self, monkeypatch, fake_gpus):
         """Test that distribute_model falls back to visible_gpus_by_space when device_ids is None."""
         monkeypatch.setattr(du, "DDP", _FakeDDP)
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
         fake_gpus([(0, 1000, 4000), (0, 5000, 8000)])  # device 1 has more free memory
         model = _FakeModel()
 
@@ -187,6 +189,20 @@ class TestDistributeModel:
 
 class TestSetVisibleDevices:
     """Tests for the set_visible_devices function, which sets the CUDA_VISIBLE_DEVICES environment variable."""
+
+    @pytest.fixture(autouse=True)
+    def _restore_cuda_visible_devices(self):
+        """
+        Put CUDA_VISIBLE_DEVICES back to its pre-test value (or absence) after each test. set_visible_devices writes
+        os.environ directly, and monkeypatch.delenv on an unset variable records nothing to undo, so without this the
+        value written here would leak into later tests that read the variable.
+        """
+        original = os.environ.get("CUDA_VISIBLE_DEVICES")
+        yield
+        if original is None:
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+        else:
+            os.environ["CUDA_VISIBLE_DEVICES"] = original
 
     def test_int_spec_selects_n_gpus_by_free_space(self, monkeypatch, fake_gpus):
         """Test that set_visible_devices selects the top n GPUs by free memory when given an integer."""

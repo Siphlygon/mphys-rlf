@@ -33,11 +33,12 @@ import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
-from sklearn.preprocessing import PowerTransformer
 
-from ..data import flux_transforms as ft
+from ..data import pixel_transforms as pxt
 from ..model import diffusion
+from ..model.training_record import TrainingRecord
 from ..utils import paths
+from ..utils.power_transform import PowerTransform
 from .sample_snapshot_grid import _find_snapshot, _load_model
 
 # Physical LAS bounds (arcsec) used at generation time - kept in sync with
@@ -48,14 +49,12 @@ _LAS_UPPER_BOUND = 120
 _CONTEXT_KEY = {"las": "las_values_tr", "peak": "max_values_tr"}
 
 
-def _fit_peak_flux_transformer(train_data_path: str) -> tuple[PowerTransformer, np.ndarray]:
+def _fit_peak_flux_transformer(train_data_path: str) -> tuple[PowerTransform, np.ndarray]:
     """
     Fit the peak-flux standardisation transform the model was trained with, from the training h5's images.
 
-    Mirrors ``ImagePathDataset.set_max_values`` + ``transform_max_vals``: per-image max pixel value, Box-Cox
-    standardised. float64 fitting matches how sklearn treats the torch float32 tensor training actually fits on
-    (verified to reproduce identical lambdas to the training-time fit - see the LAS-transform analogue in
-    generate_fits_files._get_las_transformer for the same float32->float64 rationale).
+    Mirrors ``ImagePathDataset.set_max_values`` + ``transform_max_vals``: the same transform, fitted to the per-image
+    max pixel values as float32, as training holds them.
 
     Parameters
     ----------
@@ -64,17 +63,15 @@ def _fit_peak_flux_transformer(train_data_path: str) -> tuple[PowerTransformer, 
 
     Returns
     -------
-    tuple[PowerTransformer, np.ndarray]
-        The fitted transformer, and the raw per-image peak-flux values it was fit on (for choosing sweep bounds).
+    tuple[PowerTransform, np.ndarray]
+        The fitted transform, and the raw per-image peak-flux values it was fit on (for choosing sweep bounds).
     """
     with h5py.File(train_data_path, "r") as f:
-        max_vals = np.max(f["images"][:], axis=(1, 2)).astype(np.float32).astype(np.float64)
-    pt = PowerTransformer(method="box-cox")
-    pt.fit(max_vals.reshape(-1, 1))
-    return pt, max_vals
+        max_vals = np.max(f["images"][:], axis=(1, 2)).astype(np.float32)
+    return PowerTransform.fit(max_vals), max_vals
 
 
-def _fit_las_transformer(train_data_path: str) -> PowerTransformer:
+def _fit_las_transformer(train_data_path: str) -> PowerTransform:
     """
     Fit the LAS standardisation transform the model was trained with, from the training h5's catalogue.
 
@@ -89,15 +86,12 @@ def _fit_las_transformer(train_data_path: str) -> PowerTransformer:
 
     Returns
     -------
-    PowerTransformer
-        The fitted transformer.
+    PowerTransform
+        The fitted transform.
     """
     with h5py.File(train_data_path, "r") as f:
-        las_values = np.ascontiguousarray(f["cat_info"][:]["LAS"], dtype=np.float32).astype(np.float64)
-    method = "yeo-johnson" if (las_values <= 0).any() else "box-cox"
-    pt = PowerTransformer(method=method)
-    pt.fit(las_values.reshape(-1, 1))
-    return pt
+        las_values = np.ascontiguousarray(f["cat_info"][:]["LAS"], dtype=np.float32)
+    return PowerTransform.fit(las_values)
 
 
 def _extent_proxy(img: np.ndarray) -> float:
@@ -152,7 +146,7 @@ def sweep_conditioning(model_name: str,
     timesteps : int, optional
         Number of sampling steps, by default 25.
     invert : str, optional
-        Whether to invert the model's flux transform to Jy/beam before plotting/measuring: "auto" (default), "yes",
+        Whether to invert the model's pixel transform to Jy/beam before plotting/measuring: "auto" (default), "yes",
         or "no". See sample_snapshot_grid.sample_grid for the same option.
     las_bounds : tuple[float, float], optional
         Physical LAS range (arcsec) to sweep, by default (6, 120) - the same range used at generation time.
@@ -199,7 +193,7 @@ def sweep_conditioning(model_name: str,
         las_pt = _fit_las_transformer(train_data_path)
 
     # Physical values for the swept variable; the fixed condition (if any) stays at 0.0 - the standardised space's
-    # typical value (PowerTransformer standardises to ~N(0,1), so 0.0 is the central/median prompt).
+    # typical value (PowerTransform standardises to ~N(0,1), so 0.0 is the central/median prompt).
     if sweep == "las":
         lo, hi = las_bounds
         physical = np.geomspace(lo, hi, n)
@@ -233,12 +227,12 @@ def sweep_conditioning(model_name: str,
         model, context_batch=context, latents=latents, batch_size=n, image_size=80, timesteps=timesteps)
     imgs = steps[-1][:, 0].cpu().numpy()
 
-    recorded = getattr(config, "flux_transform", None)
+    recorded = TrainingRecord.load(model_name).pixel_transform
     do_invert = {"yes": True, "no": False, "auto": recorded is not None}[invert]
     if do_invert:
         if recorded is None:
-            raise ValueError("invert='yes' but this model's config records no flux transform to invert.")
-        imgs = np.asarray(ft.load(recorded).inverse(imgs))
+            raise ValueError("invert='yes' but this model's training record has no pixel transform to invert.")
+        imgs = np.asarray(pxt.load(recorded).inverse(imgs))
         space = "Jy/beam"
     else:
         space = "Jy/beam" if recorded is None else "model output space (asinh)"
@@ -288,7 +282,7 @@ if __name__ == "__main__":
                         help="Which weights to sample from (default: ema_model).")
     parser.add_argument("--timesteps", type=int, default=25, help="Sampling steps (default 25).")
     parser.add_argument("--invert", choices=["auto", "yes", "no"], default="auto",
-                        help="Invert the flux transform to Jy/beam: auto (if recorded), yes (force), no (raw output).")
+                        help="Invert the pixel transform to Jy/beam: auto (if recorded), yes (force), no (raw output).")
     parser.add_argument("--las-min", type=float, default=_LAS_LOWER_BOUND, help="LAS sweep lower bound (arcsec).")
     parser.add_argument("--las-max", type=float, default=_LAS_UPPER_BOUND, help="LAS sweep upper bound (arcsec).")
     parser.add_argument("--peak-min", type=float, default=None,

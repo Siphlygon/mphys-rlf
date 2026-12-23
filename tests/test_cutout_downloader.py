@@ -1,9 +1,9 @@
 """
 Unit tests for diffracc/data/cutout_downloader.py's CutoutDownloader.
 
-Built against the cutout_downloader_factory fixture (tests/conftest.py), which constructs instances against a temp
-FOLDER_SIZE-only config. No real network requests are made anywhere here - _get_cutout/download_all_cutouts are
-always mocked or monkeypatched out.
+Built against the cutout_downloader_factory fixture (tests/conftest.py), which constructs instances whose cutout folders
+hold 100 cutouts each. No real network requests are made anywhere here - _get_cutout/download_all_cutouts are always
+mocked or monkeypatched out.
 """
 import inspect
 import time
@@ -54,7 +54,7 @@ class TestMakeFolder:
 
     def test_folder_name_matches_index_range(self, cutout_downloader_factory, tmp_path):
         """Test that _make_folder creates a folder with the correct name based on the index range."""
-        downloader = cutout_downloader_factory()  # FOLDER_SIZE=100
+        downloader = cutout_downloader_factory()  # IMAGE_BIN_SIZE=100
         folder_path = downloader._make_folder(2, directory_path=tmp_path)
         assert folder_path.name == "200-299"
         assert folder_path.exists()
@@ -204,7 +204,7 @@ class TestDownloadFolders:
     def test_cutouts_go_in_numbered_folders_inside_the_given_directory(self, cutout_downloader_factory, tmp_path,
                                                                        monkeypatch):
         """Test that the cutouts are split across numbered folders made inside directory_path, given as a str."""
-        downloader = cutout_downloader_factory()  # FOLDER_SIZE=100
+        downloader = cutout_downloader_factory()  # IMAGE_BIN_SIZE=100
         monkeypatch.setattr(paths, "DOWNLOAD_ERRORS_PATH", tmp_path / "download_errors.log")
         tasks = []
         monkeypatch.setattr(downloader, "_download_one", lambda task: (tasks.append(task), (task[0], None))[1])
@@ -225,7 +225,7 @@ class TestDownloadFolders:
         Test that custom positions for a subset of cutouts are downloaded under their own indices, each in the folder
         holding its index, rather than numbered again from 0.
         """
-        downloader = cutout_downloader_factory()  # FOLDER_SIZE=100
+        downloader = cutout_downloader_factory()  # IMAGE_BIN_SIZE=100
         monkeypatch.setattr(paths, "DOWNLOAD_ERRORS_PATH", tmp_path / "download_errors.log")
         tasks = []
         monkeypatch.setattr(downloader, "_download_one", lambda task: (tasks.append(task), (task[0], None))[1])
@@ -300,7 +300,7 @@ class TestVerifyDownloads:
         Test that, through the real download_all_cutouts, the missing and corrupted cutouts are fetched again under
         their own file names, and that the final count covers cutout files only.
         """
-        downloader = cutout_downloader_factory()  # FOLDER_SIZE=100
+        downloader = cutout_downloader_factory()  # IMAGE_BIN_SIZE=100
         monkeypatch.setattr(paths, "DOWNLOAD_ERRORS_PATH", tmp_path / "download_errors.log")
         positions = {0: (1.0, 10.0), 1: (2.0, 20.0), 2: (3.0, 30.0)}
         monkeypatch.setattr(downloader, "_read_positions", lambda: positions)
