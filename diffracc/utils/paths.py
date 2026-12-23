@@ -547,26 +547,6 @@ def cache_dir(run: str, create: bool = False) -> Path:
     return _dir(_run_or_dr2_dir(run) / "cache", create)
 
 
-def maxvals_file(run: str, create: bool = False) -> Path:
-    """
-    The peak fluxes of the training set behind a run's model, which the run's peak-flux transform is fitted to. They
-    cannot be rebuilt from the run's own files: ``dataset_prep.save_dataset_maxvals`` writes them from the training set.
-
-    Parameters
-    ----------
-    run : str
-        A run name.
-    create : bool, optional
-        Make the file's folder first if it does not exist, by default False.
-
-    Returns
-    -------
-    Path
-        The maxvals file path: ``RUN_PARENT/<run>/maxvals.npy``.
-    """
-    return _file(run_dir(run) / "maxvals.npy", create)
-
-
 # ---------- DATASETS ----------
 def dataset_dir(name: str, create: bool = False) -> Path:
     """

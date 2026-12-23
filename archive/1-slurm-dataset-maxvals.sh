@@ -11,6 +11,12 @@
 
 set -e
 
+# Which config.ini section to write maxvals for, e.g. sbatch --export=ALL,CONFIG=<section> 1-slurm-dataset-maxvals.sh
+if [ -z "${CONFIG:-}" ]; then
+    echo "ERROR: CONFIG is not set. Pass --export=ALL,CONFIG=<section> to sbatch." >&2
+    exit 1
+fi
+
 pwd;
 
 echo ">>>activating venv"
@@ -18,4 +24,4 @@ source /share/nas2_3/lgreen/mphys-rlf/.venv/bin/activate
 echo ">>>starting program"
 export N_CPUS=$SLURM_CPUS_PER_TASK
 export HDF5_USE_FILE_LOCKING='FALSE'
-python -m diffracc.dataset_prep.dataset_max_values
+python -m diffracc.dataset_prep.save_dataset_maxvals --config "${CONFIG}"

@@ -52,13 +52,12 @@ class SamplingSettings(StageSettings):
         How many images the run has.
     timesteps : int
         How many diffusion timesteps each image is sampled with.
-    peak_flux_distribution : {"loguniform", "uniform", "dataset"}
-        The distribution the peak-flux prompts are drawn from: loguniform or uniform between the peak-flux bounds, or a
-        histogram of the brightest pixels of the model's training images, read from the run's ``paths.maxvals_file``.
+    peak_flux_distribution : {"loguniform", "uniform"}
+        The distribution the peak-flux prompts are drawn from, between the peak-flux bounds.
     peak_flux_lower_bound : float
-        The lowest peak-flux prompt, in Jy/beam, for a loguniform or uniform distribution.
+        The lowest peak-flux prompt, in Jy/beam.
     peak_flux_upper_bound : float
-        The highest peak-flux prompt, in Jy/beam, for a loguniform or uniform distribution.
+        The highest peak-flux prompt, in Jy/beam.
     las_distribution : {"loguniform", "uniform"}
         The distribution the largest-angular-size prompts are drawn from, between the LAS bounds. Unused for a model
         not conditioned on LAS.
@@ -71,7 +70,7 @@ class SamplingSettings(StageSettings):
     model: str
     n_samples: int
     timesteps: int
-    peak_flux_distribution: Literal["loguniform", "uniform", "dataset"]
+    peak_flux_distribution: Literal["loguniform", "uniform"]
     peak_flux_lower_bound: float
     peak_flux_upper_bound: float
     las_distribution: Literal["loguniform", "uniform"]
@@ -83,6 +82,5 @@ class SamplingSettings(StageSettings):
             raise ValueError(f"n_samples must be >= 1, got {self.n_samples}")
         if self.timesteps < 1:
             raise ValueError(f"timesteps must be >= 1, got {self.timesteps}")
-        if self.peak_flux_distribution != "dataset":
-            _check_bounds("peak_flux", self.peak_flux_lower_bound, self.peak_flux_upper_bound)
+        _check_bounds("peak_flux", self.peak_flux_lower_bound, self.peak_flux_upper_bound)
         _check_bounds("las", self.las_lower_bound, self.las_upper_bound)

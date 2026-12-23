@@ -51,24 +51,13 @@ def test_values_out_of_range_are_refused(field, value, problem):
 
 @pytest.mark.parametrize("field, value", [
     ("peak_flux_distribution", "lognormal"),
+    ("peak_flux_distribution", "dataset"),
     ("las_distribution", "dataset"),
 ])
 def test_distributions_a_prompt_cannot_be_drawn_from_are_refused(field, value):
-    """Test that an unknown distribution is refused, and that LAS prompts cannot be drawn from the training set."""
+    """Test that an unknown distribution is refused, and that no prompt can be drawn from the training set."""
     with pytest.raises(ValueError, match=f"{field} must be one of"):
         SamplingSettings(**{**VALID, field: value})
-
-
-def test_dataset_peak_flux_distribution_leaves_its_bounds_unchecked():
-    """Test that the peak-flux bounds, which the 'dataset' distribution does not use, are not checked for it."""
-    SamplingSettings(**{**VALID, "peak_flux_distribution": "dataset", "peak_flux_lower_bound": 0.0,
-                        "peak_flux_upper_bound": 0.0})
-
-
-def test_las_bounds_are_checked_whatever_the_peak_flux_distribution():
-    """Test that the LAS bounds are checked even when the peak-flux prompts come from the training set."""
-    with pytest.raises(ValueError, match="las_lower_bound and las_upper_bound must satisfy"):
-        SamplingSettings(**{**VALID, "peak_flux_distribution": "dataset", "las_lower_bound": 0.0})
 
 
 @pytest.mark.parametrize("field, value", [("n_samples", 1), ("timesteps", 1)])

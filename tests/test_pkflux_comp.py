@@ -46,8 +46,8 @@ class TestMain:
 
     def test_plots_each_prompt_against_its_brightest_pixel(self, fits_subdir, tmp_path, monkeypatch):
         """
-        Test that main() plots each image's peak-flux prompt, read from its PEAKJY header with no maxvals file, against
-        the image's brightest pixel.
+        Test that main() plots each image's peak-flux prompt, read from its PEAKJY header, against the image's brightest
+        pixel.
         """
         prompts = np.array([1.0, 2.0, 3.0])
         pixel_maxes = np.array([1.5, 1.8, 4.0])
@@ -62,7 +62,6 @@ class TestMain:
         offsets = offsets[np.argsort(offsets[:, 0])]
         np.testing.assert_allclose(offsets[:, 0], prompts)
         np.testing.assert_allclose(offsets[:, 1], pixel_maxes, rtol=1e-6)
-        assert not paths.maxvals_file("generated").exists()
 
     def test_reads_files_recursively_from_nested_subdirectories(self, fits_subdir, tmp_path, monkeypatch):
         """Test that main() reads FITS files recursively from nested subdirectories."""

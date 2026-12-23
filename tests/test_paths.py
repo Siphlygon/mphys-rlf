@@ -92,13 +92,12 @@ class TestRenameFiles:
 
 class TestRuns:
     """
-    Tests for the run functions: run_dir, images_dir, generated_image_file, pybdsf_root, pybdsf_dir, cache_dir and
-    maxvals_file.
+    Tests for the run functions: run_dir, images_dir, generated_image_file, pybdsf_root, pybdsf_dir and cache_dir.
     """
 
     def test_run_locations(self, workspace):
-        """Test that a run's images, PyBDSF folder (its settings, and a folder per kind of output), cache and maxvals all
-        sit in its folder under runs/."""
+        """Test that a run's images, PyBDSF folder (its settings, and a folder per kind of output) and cache all sit in
+        its folder under runs/."""
         run = "snr5_inclusive_las_tran_clean_loguniform"
         folder = workspace / "runs" / run
         assert paths.run_dir(run) == folder
@@ -107,7 +106,6 @@ class TestRuns:
         for kind in ("logs", "catalogs", "gaus_model", "gaus_resid"):
             assert paths.pybdsf_dir(run, kind) == folder / "pybdsf" / kind
         assert paths.cache_dir(run) == folder / "cache"
-        assert paths.maxvals_file(run) == folder / "maxvals.npy"
 
     def test_dr2_locations(self, workspace):
         """Test that DR2, standing in for a run, reaches its cutouts, PyBDSF folder and cache under surveys/dr2/."""
@@ -136,11 +134,9 @@ class TestRuns:
         assert paths.generated_image_file("r", 10) == images / "10-19" / "image10.fits"
 
     def test_dr2_is_not_a_run(self, workspace):
-        """Test that DR2 has no run folder, no maxvals and no sampled images, so no runs/dr2 folder can be made."""
+        """Test that DR2 has no run folder and no sampled images, so no runs/dr2 folder can be made."""
         with pytest.raises(ValueError):
             paths.run_dir(paths.DR2, create=True)
-        with pytest.raises(ValueError):
-            paths.maxvals_file(paths.DR2, create=True)
         with pytest.raises(ValueError, match="downloaded cutouts"):
             paths.generated_image_file(paths.DR2, 0, create=True)
         assert not (workspace / "runs").exists()
@@ -150,7 +146,7 @@ class TestRuns:
         """Test that DR2's cutout folder name is refused rather than taken as a run name, so no
         runs/dr2_cutouts_download folder can be made."""
         name = "dr2_cutouts_download"
-        for location in (paths.run_dir, paths.images_dir, paths.cache_dir, paths.maxvals_file):
+        for location in (paths.run_dir, paths.images_dir, paths.cache_dir):
             with pytest.raises(ValueError):
                 location(name, create=True)
         with pytest.raises(ValueError):

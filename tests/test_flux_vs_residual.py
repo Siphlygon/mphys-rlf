@@ -47,8 +47,7 @@ class TestPlotFluxVsResiduals:
 
     def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path, workspace):
         """
-        Test that the function runs without error and saves a figure, from the run and the dataset given, with no
-        maxvals file anywhere.
+        Test that the function runs without error and saves a figure, from the run and the dataset given.
         """
         monkeypatch.setattr(_FakeImageDataArrays, "given", [])
         monkeypatch.setattr(fvr, "ImageDataArrays", _FakeImageDataArrays)
