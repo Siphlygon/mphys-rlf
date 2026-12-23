@@ -12,6 +12,7 @@ from diffracc.utils.recursive_file_analyzer import (
     _safe_call,
     _to_array,
     get_fits_primaryhdu_data,
+    get_fits_primaryhdu_data_and_header,
     get_fits_primaryhdu_header,
 )
 
@@ -88,6 +89,31 @@ class TestGetFitsPrimaryhduData:
         fits.PrimaryHDU(data=data).writeto(path)
         result = get_fits_primaryhdu_data(path, expected_shape=(5, 5))
         np.testing.assert_array_equal(result, data)
+
+
+class TestGetFitsPrimaryhduDataAndHeader:
+    """
+    Tests for the get_fits_primaryhdu_data_and_header function, which reads both the data and the header of the primary
+    HDU of a FITS file.
+    """
+
+    def test_returns_the_data_and_header(self, tmp_path):
+        """Test that the data, with leading singleton dimensions stripped, and the header are both returned."""
+        data = np.arange(25, dtype=np.float32).reshape(1, 1, 5, 5)
+        hdu = fits.PrimaryHDU(data=data)
+        hdu.header["PEAKJY"] = 0.004
+        path = tmp_path / "img.fits"
+        hdu.writeto(path)
+        result, header = get_fits_primaryhdu_data_and_header(path)
+        np.testing.assert_allclose(result, data[0, 0])
+        assert header["PEAKJY"] == 0.004
+
+    def test_handles_an_unexpected_shape_as_get_fits_primaryhdu_data_does(self, tmp_path):
+        """Test that data not of the expected shape is NaN-padded to it, exactly as get_fits_primaryhdu_data does."""
+        path = tmp_path / "small.fits"
+        fits.PrimaryHDU(data=np.ones((3, 3), dtype=np.float32)).writeto(path)
+        result, _ = get_fits_primaryhdu_data_and_header(path, expected_shape=(5, 5))
+        np.testing.assert_array_equal(result, get_fits_primaryhdu_data(path, expected_shape=(5, 5)))
 
 
 class TestGetFitsPrimaryhduHeader:
@@ -179,6 +205,14 @@ class TestGetUnwrappedList:
         result = rfa.get_unwrapped_list(pattern=r".*?(\d+)\.fits$", return_nums=True)
         assert list(result.numbers) == [1, 2, 10]
         assert [p.name for p in result.paths] == ["image1.fits", "image2.fits", "image10.fits"]
+
+    def test_return_nums_with_no_matching_file_gives_no_paths_or_numbers(self, tmp_path):
+        """Test that when return_nums=True and no file matches, no paths and an empty integer array are returned."""
+        _touch_files(tmp_path, "notes.txt")
+        rfa = RecursiveFileAnalyzer(tmp_path)
+        result = rfa.get_unwrapped_list(pattern=r".*?(\d+)\.fits$", return_nums=True)
+        assert result.paths == []
+        assert result.numbers.shape == (0,) and result.numbers.dtype.kind == "i"
 
     def test_numeric_range_filters_matched_files(self, tmp_path):
         """Test that when a numeric range is provided, only files with numbers within that range are returned."""

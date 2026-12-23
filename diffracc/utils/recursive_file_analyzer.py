@@ -109,7 +109,54 @@ def get_fits_primaryhdu_data(path: Path, expected_shape: tuple[int, ...] | None 
     """
     with fits.open(path, memmap=False) as hdul:
         data = hdul[0].data
-    # Get rid of leading 1s in shape, e.g. (1,1,n,n) -> (n,n), but preserve 2 dimensions for single pixel images
+    return _to_image_shape(data, path, expected_shape)
+
+
+def get_fits_primaryhdu_data_and_header(path: Path,
+                                        expected_shape: tuple[int, ...] | None = None) -> tuple[fits.FITS_rec,
+                                                                                                fits.Header]:
+    """
+    A function to get both the primary HDU data, with optional shape normalisation (see `get_fits_primaryhdu_data`),
+    and the primary HDU header from a FITS file, opening it once.
+
+    Parameters
+    ----------
+    path : Path
+        The path to the FITS file
+    expected_shape : tuple[int, ...] | None, optional
+        The shape the data is expected to have once leading size-1 dimensions are stripped, by default `None`.
+
+    Returns
+    -------
+    tuple[fits.FITS_rec, fits.Header]
+        The primary HDU data and header from the FITS file
+    """
+    with fits.open(path, memmap=False) as hdul:
+        data, header = hdul[0].data, hdul[0].header
+    return _to_image_shape(data, path, expected_shape), header
+
+
+def _to_image_shape(data: npt.NDArray,
+                    path: Path,
+                    expected_shape: tuple[int, ...] | None) -> npt.NDArray:
+    """
+    Strip the leading size-1 dimensions from FITS data, e.g. (1,1,n,n) -> (n,n), keeping 2 dimensions for single pixel
+    images, and replace data whose shape is then not `expected_shape` (if given) with a NaN-filled array of that shape.
+
+    Parameters
+    ----------
+    data : npt.NDArray
+        The FITS data.
+    path : Path
+        The path to the FITS file, to name it in the warning about its shape.
+    expected_shape : tuple[int, ...] | None
+        The shape the data is expected to have once leading size-1 dimensions are stripped, or `None` to accept any.
+
+    Returns
+    -------
+    npt.NDArray
+        The data, in the expected shape if one is given.
+    """
     while len(data.shape) > 2 and data.shape[0] == 1:
         data = data[0]
     if expected_shape is not None and data.shape != expected_shape:
@@ -296,13 +343,13 @@ class RecursiveFileAnalyzer:
             The matched file paths, and their extracted numbers in `.numbers` if `return_nums=True`, else `None`.
         """
         if return_nums:
-            file_paths, idxs = map(list, zip(*self._quick_scan(path=path,
-                                                               pattern=pattern,
-                                                               numeric_range=numeric_range,
-                                                               return_nums=return_nums)))
-            # sort paths and idxs by idxs
-            idxs, file_paths = map(list, zip(*sorted(zip(idxs, file_paths))))
-            return ScanResult(paths=file_paths, numbers=np.array(idxs))
+            # sorted by number (then path); a folder with no matching file gives no paths and no numbers
+            numbered = sorted((idx, file_path) for file_path, idx in self._quick_scan(path=path,
+                                                                                      pattern=pattern,
+                                                                                      numeric_range=numeric_range,
+                                                                                      return_nums=return_nums))
+            return ScanResult(paths=[file_path for _, file_path in numbered],
+                              numbers=np.array([idx for idx, _ in numbered], dtype=int))
 
         file_paths = list(self._quick_scan(path=path, pattern=pattern, numeric_range=numeric_range))
         return ScanResult(paths=file_paths, numbers=None)

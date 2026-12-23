@@ -1,32 +1,139 @@
 """
 Unit tests for diffracc/utils/img_data_arrays.py.
 
-ImageDataArrays.__init__ orchestrates a heavy pipeline (PyBDSF logs, residual/model FITS, dataset HDF5/FITS,
-catalogs) that's out of scope for a unit test - these tests exercise its well-isolated helper methods directly,
-via a bare instance built with object.__new__ (bypassing __init__) so only the attributes each method actually
-touches need to be set up.
+Each test lays out a tiny run (generated images and their PyBDSF outputs) or training dataset (an HDF5 file of cutouts
+with DR2's PyBDSF outputs) in a temporary workspace, with every value a known function of the image's number, and
+checks what ImageDataArrays caches and returns. The LAS estimator, which needs real PyBDSF catalogs, is stood in for.
 """
+import os
+import re
+from pathlib import Path
+
 import h5py
 import numpy as np
 import pytest
 from astropy.io import fits
 
 from diffracc.utils import img_data_arrays, paths
-from diffracc.utils.img_data_arrays import ImageDataArrays, NamedArrays, ImageSetArrays
-from diffracc.utils.logger import get_logger
+from diffracc.utils.img_data_arrays import ImageDataArrays, ImageSetArrays
 
-def _bare_instance(**attrs):
+_SHAPE = (80, 80)
+_ARRAY_FILES = {f"{name}.npy" for name in ImageSetArrays.NAMES}
+
+
+def _image_jy(number: int) -> np.ndarray:
+    """An image numbered `number`, in Jy/beam: `number` mJy/beam everywhere but its brightest pixel, 4 x `number`."""
+    image = np.full(_SHAPE, number * 1e-3, dtype=np.float32)
+    image[40, 40] = number * 4e-3
+    return image
+
+
+def _expected(number: int, generated: bool) -> dict[str, np.ndarray | float]:
+    """The value of each array for the image numbered `number`, in the units it is cached in."""
+    return {
+        "images": _image_jy(number) * 1000,
+        "residual_images": np.full(_SHAPE, number * 0.1),
+        "model_images": np.full(_SHAPE, number * 10.0),
+        "model_fluxes": number * 3.0,
+        # A generated image's peak flux is its prompt; a cutout's, its brightest pixel
+        "peak_fluxes": number * 2.0 if generated else number * 4.0,
+        "sigma_clipped_means": number * -0.01,
+        "sigma_clipped_rmsds": number * 0.2,
+        # A generated image's LAS is the estimator's; a cutout's, its catalogue's
+        "las_values": number * 1.5 if generated else number * 2.5,
+    }
+
+
+def _assert_arrays(image_set: ImageSetArrays, numbers: list[int], generated: bool) -> None:
+    """Check that every array of an image set holds the expected values of the images numbered, in that order."""
+    np.testing.assert_array_equal(image_set.indices, numbers)
+    for name in ImageSetArrays.NAMES[1:]:
+        expected = np.array([_expected(number, generated)[name] for number in numbers])
+        np.testing.assert_allclose(getattr(image_set, name), expected, rtol=1e-6, err_msg=name)
+
+
+def _write_fits(path: Path, data: np.ndarray, header: dict | None = None) -> None:
+    """Write a FITS image, in float32 as PyBDSF and the sampler write them."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    hdu = fits.PrimaryHDU(data=np.asarray(data, dtype=np.float32))
+    hdu.header.update(header or {})
+    hdu.writeto(path)
+
+
+def _write_pybdsf_outputs(run: str, numbers: list[int]) -> None:
+    """Write the PyBDSF log, Gaussian residual image and Gaussian model image of each image numbered."""
+    for number in numbers:
+        log = paths.pybdsf_dir(run, "logs", create=True) / f"image{number}.fits.pybdsf.log"
+        log.write_text(f"sigma clipped mean (Stokes I) =  {number * -0.01:.6f} mJy\n"
+                       f"sigma clipped rms =  {number * 0.2:.6f} mJy\n"
+                       f"Total flux density in model ............. : {number * 3e-3:.6f} Jy\n", encoding="utf-8")
+        _write_fits(paths.pybdsf_dir(run, "gaus_resid") / f"image{number}.fits", np.full(_SHAPE, number * 1e-4))
+        _write_fits(paths.pybdsf_dir(run, "gaus_model") / f"image{number}.fits", np.full(_SHAPE, number * 1e-2))
+
+
+def _write_run(run: str, numbers: list[int]) -> None:
     """
-    Build an ImageDataArrays instance without running __init__, with only the given attributes set (plus a logger, and
-    the run 'gen' and the dataset 'clean', unless given).
+    Write a run's generated images, each recording its peak-flux prompt (PEAKJY), and their PyBDSF outputs. Each
+    catalog is an empty file, read only by the stand-in LAS estimator.
     """
-    instance = object.__new__(ImageDataArrays)
-    attrs.setdefault("logger", get_logger("test_img_data_arrays"))
-    attrs.setdefault("run", "gen")
-    attrs.setdefault("dataset", "clean")
-    for key, value in attrs.items():
-        setattr(instance, key, value)
-    return instance
+    for number in numbers:
+        _write_fits(paths.images_dir(run, create=True) / f"image{number}.fits", _image_jy(number),
+                    {"PEAKJY": number * 2e-3})
+        (paths.pybdsf_dir(run, "catalogs", create=True) / f"image{number}.fits").touch()
+    _write_pybdsf_outputs(run, numbers)
+
+
+def _write_dataset(name: str, numbers: list[int], chunk_rows: int | None = 2, scale: float = 1.0) -> None:
+    """
+    Write a training dataset's HDF5 file of cutouts, sorted by number, compressed in chunks of `chunk_rows` cutouts by
+    5x5 pixels as apply_preprocessing writes them (or not chunked, if None), with each cutout's catalogue LAS.
+    """
+    with h5py.File(paths.dataset_h5(name, create=True), "w") as h5:
+        images = np.stack([_image_jy(number) * scale for number in numbers])
+        if chunk_rows is None:
+            h5["images"] = images
+        else:
+            h5.create_dataset("images", data=images, compression="gzip", chunks=(chunk_rows, 5, 5))
+        h5["indices"] = np.array(numbers)
+        h5["cat_info"] = np.array([(number * 2.5, 0.0) for number in numbers],
+                                  dtype=[("LAS", "f8"), ("Peak_flux", "f8")])
+
+
+def _numbers_in(files: list[Path], folder: str) -> list[int]:
+    """The numbers of the files opened in a folder (named by its last part), sorted."""
+    return sorted(int(re.search(r"(\d+)", file.name).group(1)) for file in files if file.parent.name == folder)
+
+
+@pytest.fixture
+def las_estimator(monkeypatch):
+    """
+    Stand in for the LAS estimator: it gives an LAS of 1.5 arcsec per unit of image number for each catalog in the
+    folder it is given, in descending order of number (an order of its own), and records the keyword arguments it was
+    called with, which it returns.
+    """
+    calls = []
+
+    class FakeEstimator:
+        def estimate_angular_sizes(self, **kwargs):
+            calls.append(kwargs)
+            matches = (re.match(kwargs["pattern"], file.name) for file in Path(kwargs["fits_dir"]).glob("*"))
+            numbers = np.array(sorted((int(match.group(1)) for match in matches if match), reverse=True), dtype=int)
+            return numbers, numbers * 1.5
+
+    monkeypatch.setattr(img_data_arrays, "AngularSizeEstimator", FakeEstimator)
+    return calls
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """Record each file the image, log and PyBDSF image readers open, returning the list they are added to."""
+    files = []
+    for name in ("_extract_image_and_prompt", "_extract_log", "_extract_pybdsf_image"):
+        def recording(path, extract=getattr(img_data_arrays, name)):
+            files.append(Path(path))
+            return extract(path)
+        monkeypatch.setattr(img_data_arrays, name, recording)
+    return files
 
 
 class _RecordingLogger:
@@ -39,204 +146,84 @@ class _RecordingLogger:
         return lambda message, *args, **kwargs: self.records.append((level, message))
 
 
-class TestImageSetArraysGetArrayNames:
-    """Tests for the get_array_names method of the ImageSetArrays dataclass."""
+class TestImageSetArrays:
+    """Tests for ImageSetArrays, which holds one image set's arrays, each given or fetched when first used."""
 
-    def test_returns_all_ndarray_field_names(self):
-        """Test that get_array_names returns the names of all fields that are numpy ndarrays."""
-        names = ImageSetArrays().get_array_names()
-        assert set(names) == {
-            "images", "residual_images", "model_images", "model_fluxes", "peak_fluxes",
-            "sigma_clipped_means", "sigma_clipped_rmsds", "image_scale_factors", "las_values",
-        }
+    def test_names_are_the_annotated_arrays(self):
+        """Test that NAMES lists every array, the image numbers first."""
+        assert ImageSetArrays.NAMES == ("indices", "images", "residual_images", "model_images", "model_fluxes",
+                                        "peak_fluxes", "sigma_clipped_means", "sigma_clipped_rmsds", "las_values")
 
-    def test_defaults_are_independent_empty_arrays(self):
-        """Test that the default values for the ndarray fields are independent empty arrays."""
-        # dataclass mutable-default footgun check - two instances must not share the same underlying array
-        a, b = ImageSetArrays(), ImageSetArrays()
-        a.images = np.array([1.0])
-        assert b.images.shape == (0,)
+    def test_a_given_array_is_used_without_fetching(self):
+        """Test that an array given is returned as given, never fetched."""
+        def fetch(name):
+            raise AssertionError(f"{name} was fetched")
+        images = np.zeros((2, 4, 4))
+        assert ImageSetArrays(fetch, images=images).images is images
+
+    def test_an_array_not_given_is_fetched_once_and_kept(self):
+        """Test that an array not given is fetched by name when first used, and the same array returned after."""
+        fetched = []
+
+        def fetch(name):
+            fetched.append(name)
+            return np.arange(3)
+        image_set = ImageSetArrays(fetch)
+
+        first = image_set.model_fluxes
+        assert image_set.model_fluxes is first
+        assert fetched == ["model_fluxes"]
+
+    def test_an_unknown_array_name_given_raises(self):
+        """Test that an array given under a name that is not one of the arrays raises, naming it."""
+        with pytest.raises(TypeError, match="image_scale_factors"):
+            ImageSetArrays(image_scale_factors=np.ones(2))
+
+    def test_an_unknown_attribute_is_never_fetched(self):
+        """Test that an attribute that is not one of the arrays raises AttributeError without being fetched."""
+        def fetch(name):
+            raise AssertionError(f"{name} was fetched")
+        image_set = ImageSetArrays(fetch)
+        with pytest.raises(AttributeError, match="no attribute 'not_an_array'"):
+            image_set.not_an_array
+        assert not hasattr(image_set, "image_scale_factors")
+
+    def test_an_array_neither_given_nor_fetchable_raises(self):
+        """Test that, with nothing to fetch from, an array not given raises AttributeError rather than None."""
+        with pytest.raises(AttributeError, match="no cache to fetch it from"):
+            ImageSetArrays(images=np.zeros((1, 4, 4))).model_fluxes
 
 
-class TestAlignArrays:
-    """Tests for the _align_arrays method of the ImageDataArrays class."""
+class TestFind:
+    """Tests for the _find function, which finds wanted numbers among sorted numbers."""
 
-    def test_restricts_to_intersection_of_indices(self):
-        """Test that _align_arrays restricts the arrays to the intersection of their indices."""
-        source1 = NamedArrays({"a": np.array([10, 20, 30, 50])}, np.array([1, 2, 3, 5]))
-        source2 = NamedArrays({"b": np.array([200, 300, 400, 500])}, np.array([2, 3, 4, 5]))
-        instance = _bare_instance()
-
-        aligned = instance._align_arrays([source1, source2])
-
-        # intersection of {1,2,3,5} and {2,3,4,5} is {2,3,5}
-        np.testing.assert_array_equal(aligned["a"], [20, 30, 50])
-        np.testing.assert_array_equal(aligned["b"], [200, 300, 500])
-
-    def test_reorders_source_not_sorted_by_index(self):
-        """Test that if a source's indices are not sorted, the arrays are reordered to match the sorted index order."""
-        # source1's indices arrive out of order; alignment must still match by index value, not position
-        source1 = NamedArrays({"a": np.array([30, 10, 20])}, np.array([3, 1, 2]))
-        source2 = NamedArrays({"b": np.array([100, 200, 300])}, np.array([1, 2, 3]))
-        instance = _bare_instance()
-
-        aligned = instance._align_arrays([source1, source2])
-
-        np.testing.assert_array_equal(aligned["a"], [10, 20, 30])
-        np.testing.assert_array_equal(aligned["b"], [100, 200, 300])
-
-    def test_single_source_returns_all_its_arrays_unfiltered(self):
-        """Test that if only a single source is provided, all its arrays are returned unfiltered."""
-        source = NamedArrays({"a": np.array([1, 2, 3])}, np.array([0, 1, 2]))
-        instance = _bare_instance()
-        aligned = instance._align_arrays([source])
-        np.testing.assert_array_equal(aligned["a"], [1, 2, 3])
-
-    def test_dropped_images_are_logged_per_source_as_a_warning(self):
+    def test_finds_the_wanted_numbers_present_and_skips_the_rest(self):
         """
-        Test that images missing from any source are reported as a warning, with how many each source was missing,
-        since they never reach a downstream consumer.
+        Test that each wanted number present is found, giving its position among the wanted and among the numbers,
+        and that one absent is skipped, whether it falls between the numbers or beyond the last.
         """
-        logs = NamedArrays({"a": np.array([1, 2, 3, 4])}, np.array([1, 2, 3, 4]), "pybdsf_logs")
-        catalogs = NamedArrays({"b": np.array([2, 3])}, np.array([2, 3]), "pybdsf_catalogs")
-        logger = _RecordingLogger()
-        instance = _bare_instance(logger=logger)
-
-        instance._align_arrays([logs, catalogs], run="gen")
-
-        assert len(logger.records) == 1
-        level, message = logger.records[0]
-        assert level == "warning"
-        assert "Aligned 2 of 4 images for gen" in message
-        assert "dropped 2" in message
-        assert "pybdsf_logs 0" in message
-        assert "pybdsf_catalogs 2" in message
-
-    def test_no_drops_is_logged_as_info(self):
-        """Test that when every source covers every image, alignment logs at info, not warning."""
-        source1 = NamedArrays({"a": np.array([1, 2])}, np.array([1, 2]), "one")
-        source2 = NamedArrays({"b": np.array([3, 4])}, np.array([1, 2]), "two")
-        logger = _RecordingLogger()
-        instance = _bare_instance(logger=logger)
-
-        instance._align_arrays([source1, source2])
-
-        assert [level for level, _ in logger.records] == ["info"]
+        rows, positions = img_data_arrays._find(np.array([2, 4, 6, 8]), np.array([1, 4, 5, 8, 9]))
+        np.testing.assert_array_equal(rows, [1, 3])
+        np.testing.assert_array_equal(positions, [1, 3])
 
 
-class TestComputePeakFluxes:
-    """Tests for the _compute_peak_fluxes method of the ImageDataArrays class."""
+class TestInit:
+    """Tests for ImageDataArrays.__init__, which sets up a side for each name given and reads nothing."""
 
-    def test_h5_dataset_path_uses_image_max_directly(self):#
-        """Test that when use_dataset_h5=True, the peak fluxes are computed directly from the image max values."""
-        images = np.stack([np.full((4, 4), 0.001), np.full((4, 4), 0.002)])  # Jy/beam
-        aligned = {"images": images}
-        instance = _bare_instance()
+    def test_no_names_raises(self, workspace):
+        """Test that giving neither a run nor a dataset raises rather than silently giving nothing."""
+        with pytest.raises(ValueError, match="needs a run, a dataset, or both"):
+            ImageDataArrays()
 
-        peak_fluxes_mjy, image_max = instance._compute_peak_fluxes(aligned, use_dataset_h5=True, run="x")
-
-        np.testing.assert_allclose(image_max, [0.001, 0.002])
-        np.testing.assert_allclose(peak_fluxes_mjy, [1.0, 2.0])  # Jy -> mJy
-
-    def test_run_images_take_their_peak_flux_from_their_prompt(self, workspace):
+    def test_a_side_not_named_is_none_and_nothing_is_read(self, workspace):
         """
-        Test that when use_dataset_h5=False (a run's images), the peak fluxes are the prompts the images record in
-        Jy/beam, converted to mJy, whatever the images' brightest pixels, and with no maxvals file needed.
+        Test that giving only a run sets up its side and leaves the dataset side None, without reading or caching
+        anything: the run here has no files at all.
         """
-        images = np.stack([np.full((4, 4), 0.010), np.full((4, 4), 0.030)])  # Jy/beam
-        aligned = {"images": images, "peak_fluxes_jy": np.array([0.004, 0.005])}
-        instance = _bare_instance()
-
-        peak_fluxes_mjy, image_max = instance._compute_peak_fluxes(aligned, use_dataset_h5=False, run="gen")
-
-        np.testing.assert_allclose(peak_fluxes_mjy, [4.0, 5.0])
-        np.testing.assert_allclose(image_max, [0.010, 0.030])
-        assert not paths.maxvals_file("gen").exists()
-
-
-class TestGetDatasetArraysFromFiles:
-    """Tests for the get_dataset_arrays_from_files method, fed through alignment as __init__ does."""
-
-    def test_output_feeds_the_prompts_through_to_the_peak_fluxes(self, workspace):
-        """
-        Test that the arrays read from a run's FITS files carry each image's PEAKJY prompt under the key
-        _compute_peak_fluxes reads, so the run's peak fluxes are its prompts end to end (FITS -> align -> peak flux).
-        """
-        images_dir = paths.images_dir("gen", create=True)
-        prompts_jy = np.array([0.004, 0.005, 0.006])
-        for i, prompt in enumerate(prompts_jy):
-            hdu = fits.PrimaryHDU(data=np.full((4, 4), 2 * prompt, dtype=np.float32))
-            hdu.header["PEAKJY"] = float(prompt)
-            hdu.writeto(images_dir / f"image{i}.fits")
-
-        instance = _bare_instance()
-        source = instance.get_dataset_arrays_from_files("gen")
-        aligned = instance._align_arrays([source])
-        peak_fluxes_mjy, _ = instance._compute_peak_fluxes(aligned, use_dataset_h5=False, run="gen")
-
-        np.testing.assert_allclose(np.sort(peak_fluxes_mjy), prompts_jy * 1000)
-
-
-class TestGetDatasetArraysFromH5:
-    """Tests for the get_dataset_arrays_from_h5 method."""
-
-    def test_reads_the_named_datasets_h5_file(self, workspace):
-        """Test that the dataset side's images, indices and LAS are read from the HDF5 file of the dataset named."""
-        images = np.arange(2 * 4 * 4, dtype=np.float32).reshape(2, 4, 4)
-        with h5py.File(paths.dataset_h5("clean", create=True), "w") as f:
-            f["images"] = images
-            f["indices"] = np.array([5, 9])
-            f["cat_info"] = np.array([(12.0,), (30.0,)], dtype=[("LAS", "f8")])
-
-        source = _bare_instance(dataset="clean").get_dataset_arrays_from_h5()
-
-        np.testing.assert_array_equal(source.arrays["images"], images)
-        np.testing.assert_array_equal(source.indices, [5, 9])
-        np.testing.assert_array_equal(source.arrays["las_values"], [12.0, 30.0])
-
-
-class TestGetCatalogArrays:
-    """Tests for the get_catalog_arrays method."""
-
-    def test_unpacks_indices_and_sizes_in_returned_order(self, workspace, monkeypatch):
-        """
-        Test that the (indices, sizes) returned by estimate_angular_sizes become the source's indices and las_values
-        respectively, not the other way round.
-        """
-        indices = np.array([3, 7, 11])
-        sizes = np.array([12.5, 40.25, 88.75])
-
-        class FakeEstimator:
-            def estimate_angular_sizes(self, **kwargs):
-                return indices, sizes
-
-        monkeypatch.setattr(img_data_arrays, "AngularSizeEstimator", FakeEstimator)
-        instance = _bare_instance()
-
-        source = instance.get_catalog_arrays("gen")
-
-        np.testing.assert_array_equal(source.indices, indices)
-        np.testing.assert_array_equal(source.arrays["las_values"], sizes)
-
-    def test_sizes_pybdsf_catalogs_and_saves_las_values_in_the_cache_folder(self, workspace, monkeypatch):
-        """
-        Test that the sizes are estimated from the run's PyBDSF catalogs and saved to las_values.csv in its cache
-        folder, which is made if it does not exist yet.
-        """
-        calls = []
-
-        class FakeEstimator:
-            def estimate_angular_sizes(self, **kwargs):
-                calls.append(kwargs)
-                return np.array([0]), np.array([1.0])
-
-        monkeypatch.setattr(img_data_arrays, "AngularSizeEstimator", FakeEstimator)
-
-        _bare_instance().get_catalog_arrays("gen")
-
-        assert calls[0]["fits_dir"] == paths.pybdsf_dir("gen", "catalogs")
-        assert calls[0]["output_file"] == paths.cache_dir("gen") / "las_values.csv"
-        assert paths.cache_dir("gen").is_dir()
+        data = ImageDataArrays(run="gen")
+        assert isinstance(data.generated_data, ImageSetArrays)
+        assert data.dataset_data is None
+        assert not paths.cache_dir("gen").exists()
 
 
 class TestCacheDir:
@@ -244,171 +231,243 @@ class TestCacheDir:
 
     def test_a_run_caches_in_its_cache_folder(self, workspace):
         """Test that a run's arrays are cached in the run's cache folder, whichever dataset the other side uses."""
-        assert _bare_instance(dataset="clean")._cache_dir("gen") == paths.cache_dir("gen")
+        assert ImageDataArrays(run="gen", dataset="clean")._cache_dir("gen") == paths.cache_dir("gen")
 
     def test_the_dataset_side_caches_in_the_datasets_cache_folder(self, workspace):
         """Test that the dataset side, DR2's PyBDSF outputs with a dataset's images, caches in that dataset's folder."""
-        assert _bare_instance(dataset="clean")._cache_dir(paths.DR2) == paths.dataset_cache_dir("clean")
+        assert ImageDataArrays(dataset="clean")._cache_dir(paths.DR2) == paths.dataset_cache_dir("clean")
 
-    def test_datasets_do_not_share_their_arrays(self, workspace):
+
+class TestRunArrays:
+    """Tests for building, caching and loading the arrays of a run's generated images."""
+
+    def test_every_array_is_in_physical_units_and_aligned_to_the_image_numbers(self, workspace, las_estimator):
         """
-        Test that the dataset-side arrays cached for one dataset are not loaded for another, though both sit on DR2's
-        PyBDSF outputs: caching on DR2 alone would hand every dataset whichever arrays were cached first.
+        Test that each array holds each image's own values, in mJy (mJy/beam), sorted by image number: the peak flux
+        is the image's own prompt, and the log values its own log's. Image 10's files are listed before image 2's,
+        so values placed in listing order would land on the wrong images.
         """
-        clean = _bare_instance(dataset="clean")
-        dirty = _bare_instance(dataset="dirty")
-        arrays = {name: np.arange(3).astype(np.float64) for name in ImageSetArrays().get_array_names()}
+        _write_run("gen", [10, 2, 1])
 
-        clean.save_arrays(paths.DR2, **arrays)
+        _assert_arrays(ImageDataArrays(run="gen").generated_data, [1, 2, 10], generated=True)
 
-        clean.load_from_cache(paths.DR2)
-        with pytest.raises(FileNotFoundError):
-            dirty.load_from_cache(paths.DR2)
-
-
-class TestBuildImageSetArrays:
-    """Tests for the _build_image_set_arrays method of the ImageDataArrays class."""
-
-    def _aligned(self, n=3):
-        """Helper to create a dict of aligned arrays for testing _build_image_set_arrays."""
-        images = np.stack([np.full((4, 4), float(i + 1)) for i in range(n)])  # image max = i+1
-        return {
-            "images": images,
-            "residual_images": np.ones((n, 4, 4)),
-            "model_images": np.full((n, 4, 4), 2.0),
-            "normalized_model_fluxes": np.full(n, 3.0),
-            "las_values": np.arange(n),
-            "sigma_clipped_means": np.full(n, 0.5),
-            "sigma_clipped_rmsds": np.full(n, 0.1),
-        }
-
-    def test_dataset_images_are_converted_to_mjy(self):
+    def test_the_cache_holds_one_file_per_array(self, workspace, las_estimator):
         """
-        Test that the dataset side's images, PyBDSF arrays and peak fluxes, whose peak flux is each image's brightest
-        pixel, are converted from Jy to mJy.
+        Test that a build caches one .npy file per array and nothing else, the image stacks in float32, and that the LAS
+        is estimated from the run's catalogs without the estimator writing a file of its own.
         """
-        aligned = self._aligned(n=2)
-        data = _bare_instance()._build_image_set_arrays(paths.DR2, aligned, use_dataset_h5=True)
+        _write_run("gen", [1, 2, 3])
 
-        np.testing.assert_allclose(data.image_scale_factors, [1000.0, 1000.0])
-        np.testing.assert_allclose(data.images, aligned["images"] * 1000.0)
-        np.testing.assert_allclose(data.model_fluxes, aligned["normalized_model_fluxes"] * 1000.0)
-        np.testing.assert_allclose(data.peak_fluxes, [1000.0, 2000.0])
+        ImageDataArrays(run="gen").cache_all()
 
-    def test_las_values_pass_through_unscaled(self):
-        """Test that the LAS values are passed through unscaled."""
-        aligned = self._aligned(n=3)
-        data = _bare_instance()._build_image_set_arrays(paths.DR2, aligned, use_dataset_h5=True)
-        np.testing.assert_array_equal(data.las_values, aligned["las_values"])
+        cache_dir = paths.cache_dir("gen")
+        assert {file.name for file in cache_dir.iterdir()} == _ARRAY_FILES
+        for name in ("images", "residual_images", "model_images"):
+            array = np.load(cache_dir / f"{name}.npy")
+            assert array.dtype == np.float32 and array.shape == (3, *_SHAPE)
+        assert las_estimator[0]["fits_dir"] == paths.pybdsf_dir("gen", "catalogs")
+        assert "output_file" not in las_estimator[0]
 
-
-class TestLoadFromCacheAndSaveArrays:
-    """Tests for the load_from_cache and save_arrays methods of the ImageDataArrays class."""
-
-    def _instance(self):
+    def test_using_an_array_caches_every_array_and_loads_only_that_one(self, workspace, las_estimator):
         """
-        Helper to create a bare ImageDataArrays instance with a logger for testing load_from_cache and save_arrays.
+        Test that using one array of a run with no cache builds the whole cache, but loads only the array used,
+        and that using it again returns the same array without loading it again.
         """
-        return _bare_instance(logger=get_logger("test_img_data_arrays"))
+        _write_run("gen", [1, 2, 3])
+        generated = ImageDataArrays(run="gen").generated_data
 
-    def test_round_trips_all_arrays_through_save_and_load(self, workspace):
-        """Test that saving arrays to disk and then loading them back returns the same data."""
-        instance = self._instance()
-        paths.cache_dir("gen", create=True)
-        arrays = {name: np.arange(5).astype(np.float64) for name in ImageSetArrays().get_array_names()}
+        model_fluxes = generated.model_fluxes
 
-        instance.save_arrays("gen", **arrays)
-        loaded = instance.load_from_cache("gen")
+        assert {file.name for file in paths.cache_dir("gen").iterdir()} == _ARRAY_FILES
+        assert set(vars(generated)) == {"_fetch", "model_fluxes"}
+        assert generated.model_fluxes is model_fluxes
 
-        for name, expected in arrays.items():
-            np.testing.assert_array_equal(getattr(loaded, name), expected)
+    def test_cached_arrays_are_loaded_without_reading_any_file(self, workspace, las_estimator, opened):
+        """Test that once cached, the arrays are loaded from the cache alone: the run's files may even be gone."""
+        _write_run("gen", [1, 2, 3])
+        ImageDataArrays(run="gen").cache_all()
+        for file in [*paths.images_dir("gen").iterdir(), *paths.pybdsf_dir("gen", "logs").iterdir()]:
+            file.unlink()
+        opened.clear()
 
-    def test_missing_array_file_raises_file_not_found(self, workspace):
-        """Test that loading a non-existent array file raises a FileNotFoundError."""
-        instance = self._instance()
-        paths.cache_dir("gen", create=True)
-        with pytest.raises(FileNotFoundError):
-            instance.load_from_cache("gen")
+        _assert_arrays(ImageDataArrays(run="gen").generated_data, [1, 2, 3], generated=True)
+        assert opened == []
+        assert len(las_estimator) == 1
 
-    def test_save_arrays_ignores_non_ndarray_kwargs(self, workspace):
-        """Test that save_arrays ignores any keyword arguments that are not numpy ndarrays."""
-        instance = self._instance()
-        paths.cache_dir("gen", create=True)
-        instance.save_arrays("gen", images=np.array([1.0, 2.0]), not_an_array="hello")
-        assert (paths.cache_dir("gen") / "images.npy").exists()
-        assert not (paths.cache_dir("gen") / "not_an_array.npy").exists()
+    def test_arrays_can_be_memory_mapped(self, workspace, las_estimator):
+        """Test that with mmap_mode 'r', each array is a read-only memory map of its cached file."""
+        _write_run("gen", [1, 2])
 
-    def test_save_arrays_creates_a_missing_cache_dir(self, workspace):
-        """Test that save_arrays creates the cache directory if it does not exist yet (e.g. a new h5 file's)."""
-        instance = self._instance()
-        instance.save_arrays("gen", images=np.array([1.0]))
-        assert (paths.cache_dir("gen") / "images.npy").exists()
+        images = ImageDataArrays(run="gen", mmap_mode="r").generated_data.images
 
+        assert isinstance(images, np.memmap)
+        assert not images.flags.writeable
 
-class TestSaveAllArrays:
-    """Tests for the save_all_arrays method of the ImageDataArrays class."""
-
-    def test_saves_arrays_for_both_sides(self, workspace):
-        """Test that save_all_arrays saves each side's arrays: a run's to its folder, a dataset's to the dataset's."""
-        instance = _bare_instance(
-            dataset_data=ImageSetArrays(images=np.array([1.0])),
-            generated_data=ImageSetArrays(images=np.array([2.0])),
-        )
-
-        instance.save_all_arrays()
-
-        np.testing.assert_array_equal(np.load(paths.dataset_cache_dir("clean") / "images.npy"), [1.0])
-        np.testing.assert_array_equal(np.load(paths.cache_dir("gen") / "images.npy"), [2.0])
-
-    def test_only_runs_restricts_which_side_is_saved(self, workspace):
-        """Test that specifying only_runs restricts the saving to the sides whose run (or DR2) is listed."""
-        instance = _bare_instance(
-            dataset_data=ImageSetArrays(images=np.array([1.0])),
-            generated_data=ImageSetArrays(images=np.array([2.0])),
-        )
-
-        instance.save_all_arrays(only_runs={"gen"})
-
-        assert not paths.dataset_cache_dir("clean").exists()
-        np.testing.assert_array_equal(np.load(paths.cache_dir("gen") / "images.npy"), [2.0])
-
-    def test_skips_a_side_that_was_not_named(self, workspace):
-        """Test that a side left as None (its name not given) is skipped rather than crashing the save."""
-        instance = _bare_instance(dataset=None, dataset_data=None,
-                                  generated_data=ImageSetArrays(images=np.array([2.0])))
-
-        instance.save_all_arrays()
-
-        np.testing.assert_array_equal(np.load(paths.cache_dir("gen") / "images.npy"), [2.0])
-
-
-class TestInitSides:
-    """Tests for the sides ImageDataArrays.__init__ builds: one per name given."""
-
-    def test_a_run_alone_loads_the_generated_side_and_leaves_the_other_none(self, workspace):
+    def test_an_image_a_source_cannot_read_is_dropped_from_every_array(self, workspace, las_estimator):
         """
-        Test that giving only a run loads its cached arrays and never touches the dataset side, whose inputs here do
-        not exist (building it would fail).
+        Test that an image with no log, one with no catalog (only PyBDSF's flag file), and one whose model image
+        cannot be read are dropped from every array, which hold the other images' own values, and that each source's
+        drops are warned of.
         """
-        arrays = {name: np.arange(3).astype(np.float64) for name in ImageSetArrays().get_array_names()}
-        _bare_instance().save_arrays("gen", **arrays)
+        _write_run("gen", [1, 2, 3, 4, 5])
+        (paths.pybdsf_dir("gen", "logs") / "image2.fits.pybdsf.log").unlink()
+        (paths.pybdsf_dir("gen", "catalogs") / "image3.fits").rename(
+            paths.pybdsf_dir("gen", "catalogs") / "image3.fits.flag")
+        (paths.pybdsf_dir("gen", "gaus_model") / "image4.fits").write_bytes(b"not a FITS file")
+        data = ImageDataArrays(run="gen")
+        data.logger = _RecordingLogger()
 
-        data_arrays = ImageDataArrays(run="gen")
+        _assert_arrays(data.generated_data, [1, 5], generated=True)
+        warned = [message for level, message in data.logger.records if level == "warning"]
+        assert [message.split(":")[0] for message in warned] == ["pybdsf_logs", "pybdsf_catalogs", "pybdsf_gaus_model"]
 
-        np.testing.assert_array_equal(data_arrays.generated_data.images, arrays["images"])
-        assert data_arrays.dataset_data is None
+    def test_each_source_is_read_only_for_the_images_every_earlier_source_read(self, workspace, las_estimator, opened):
+        """
+        Test that the image stacks are not read for an image already dropped for having no log or no catalog: each
+        file is opened at most once, and only while its image is still kept.
+        """
+        _write_run("gen", [1, 2, 3, 4])
+        (paths.pybdsf_dir("gen", "logs") / "image2.fits.pybdsf.log").unlink()
+        (paths.pybdsf_dir("gen", "catalogs") / "image3.fits").unlink()
 
-    def test_a_dataset_alone_loads_the_dataset_side_and_leaves_the_other_none(self, workspace):
-        """Test that giving only a dataset loads its cached arrays, from the dataset's cache folder, and no run's."""
-        arrays = {name: np.arange(4).astype(np.float64) for name in ImageSetArrays().get_array_names()}
-        _bare_instance(dataset="clean").save_arrays(paths.DR2, **arrays)
+        ImageDataArrays(run="gen").cache_all()
 
-        data_arrays = ImageDataArrays(dataset="clean")
+        assert _numbers_in(opened, "logs") == [1, 3, 4]
+        for folder in (paths.images_dir("gen").name, "gaus_resid", "gaus_model"):
+            assert _numbers_in(opened, folder) == [1, 4], folder
 
-        np.testing.assert_array_equal(data_arrays.dataset_data.images, arrays["images"])
-        assert data_arrays.generated_data is None
+    def test_a_missing_array_is_rebuilt_from_its_source_alone(self, workspace, las_estimator, opened):
+        """
+        Test that an array missing from a cache is rebuilt by reading only its own source, for the cached images,
+        leaving every other cached array as it was.
+        """
+        _write_run("gen", [1, 2, 3])
+        ImageDataArrays(run="gen").cache_all()
+        cache_dir = paths.cache_dir("gen")
+        (cache_dir / "model_images.npy").unlink()
+        unchanged = {file.name: file.stat().st_mtime_ns for file in cache_dir.iterdir()}
+        opened.clear()
 
-    def test_no_names_raises(self, workspace):
-        """Test that giving neither a run nor a dataset raises rather than silently building nothing."""
-        with pytest.raises(ValueError, match="needs a run, a dataset, or both"):
-            ImageDataArrays()
+        model_images = ImageDataArrays(run="gen").generated_data.model_images
+
+        np.testing.assert_allclose(model_images, [_expected(number, True)["model_images"] for number in (1, 2, 3)])
+        assert {file.parent.name for file in opened} == {"gaus_model"}
+        assert len(las_estimator) == 1
+        assert {name: (cache_dir / name).stat().st_mtime_ns for name in unchanged} == unchanged
+
+    def test_a_rebuild_that_cannot_read_a_cached_image_raises_and_keeps_the_cache(self, workspace, las_estimator):
+        """
+        Test that rebuilding a missing array raises, saying to delete the cache, when its source can no longer read
+        every cached image (the files have changed since), and leaves the rest of the cache as it was.
+        """
+        _write_run("gen", [1, 2, 3])
+        ImageDataArrays(run="gen").cache_all()
+        (paths.cache_dir("gen") / "model_images.npy").unlink()
+        (paths.pybdsf_dir("gen", "gaus_model") / "image2.fits").unlink()
+
+        with pytest.raises(RuntimeError, match=r"could not read 1 of the 3 cached images .* delete .* to rebuild it"):
+            ImageDataArrays(run="gen").generated_data.model_images
+
+        assert {file.name for file in paths.cache_dir("gen").iterdir()} == _ARRAY_FILES - {"model_images.npy"}
+
+    def test_a_cache_without_image_numbers_is_rebuilt(self, workspace, las_estimator):
+        """Test that a cache with no cached image numbers is incomplete, so rebuilt whole rather than used."""
+        _write_run("gen", [1, 2, 3])
+        np.save(paths.cache_dir("gen", create=True) / "images.npy", np.zeros((1, *_SHAPE)))
+
+        _assert_arrays(ImageDataArrays(run="gen").generated_data, [1, 2, 3], generated=True)
+
+    def test_a_failed_build_leaves_nothing_cached(self, workspace, las_estimator, monkeypatch):
+        """
+        Test that a build failing part-way leaves no array cached, not even those of the sources read before the
+        failure, so the next use builds the cache afresh.
+        """
+        _write_run("gen", [1, 2, 3])
+        working_estimator = img_data_arrays.AngularSizeEstimator
+
+        class BrokenEstimator:
+            def estimate_angular_sizes(self, **kwargs):
+                raise OSError("catalogs unreadable")
+
+        monkeypatch.setattr(img_data_arrays, "AngularSizeEstimator", BrokenEstimator)
+        with pytest.raises(OSError, match="catalogs unreadable"):
+            ImageDataArrays(run="gen").generated_data.model_fluxes
+        assert list(paths.cache_dir("gen").iterdir()) == []
+
+        monkeypatch.setattr(img_data_arrays, "AngularSizeEstimator", working_estimator)
+        _assert_arrays(ImageDataArrays(run="gen").generated_data, [1, 2, 3], generated=True)
+
+    def test_a_run_with_no_images_raises(self, workspace, las_estimator):
+        """Test that a run whose images folder has no images raises rather than caching empty arrays."""
+        paths.images_dir("gen", create=True)
+
+        with pytest.raises(ValueError, match="gen has no images"):
+            ImageDataArrays(run="gen").generated_data.images
+
+
+class TestDatasetArrays:
+    """Tests for building and caching the arrays of a training dataset's cutouts, with DR2's PyBDSF outputs."""
+
+    def test_cutouts_come_from_the_dataset_file_and_their_pybdsf_outputs_from_dr2(self, workspace):
+        """
+        Test that the dataset side holds the dataset file's cutouts, their brightest pixels as peak fluxes and their
+        catalogue LAS, with DR2's PyBDSF values for each, in mJy (mJy/beam), cached in the dataset's cache folder. The
+        cutouts DR2 has no log for are dropped, so of the file's blocks of chunks (two cutouts each), one is read for
+        its second cutout alone, one for none, and one for both.
+        """
+        _write_dataset("clean", [3, 5, 9, 12, 20, 30], chunk_rows=2)
+        _write_pybdsf_outputs(paths.DR2, [3, 5, 9, 12, 20, 30])
+        for number in (3, 9, 12):
+            (paths.pybdsf_dir(paths.DR2, "logs") / f"image{number}.fits.pybdsf.log").unlink()
+
+        _assert_arrays(ImageDataArrays(dataset="clean").dataset_data, [5, 20, 30], generated=False)
+        assert {file.name for file in paths.dataset_cache_dir("clean").iterdir()} == _ARRAY_FILES
+        assert not paths.cache_dir(paths.DR2).exists()
+
+    def test_an_unchunked_dataset_file_is_read(self, workspace):
+        """Test that a dataset file whose images are stored whole, not in chunks, is read as one block."""
+        _write_dataset("clean", [3, 5, 9], chunk_rows=None)
+        _write_pybdsf_outputs(paths.DR2, [3, 5, 9])
+
+        _assert_arrays(ImageDataArrays(dataset="clean").dataset_data, [3, 5, 9], generated=False)
+
+    def test_each_dataset_caches_its_own_dr2_arrays(self, workspace):
+        """
+        Test that two datasets sharing DR2's PyBDSF outputs each get their own cutouts, cached in their own folders:
+        caching DR2's arrays once would hand every dataset whichever dataset's cutouts were cached first.
+        """
+        _write_dataset("clean", [3, 5])
+        _write_dataset("dirty", [3, 5], scale=2.0)
+        _write_pybdsf_outputs(paths.DR2, [3, 5])
+
+        clean = ImageDataArrays(dataset="clean").dataset_data.images
+        dirty = ImageDataArrays(dataset="dirty").dataset_data.images
+
+        np.testing.assert_allclose(dirty, 2 * clean)
+        assert (paths.dataset_cache_dir("dirty") / "images.npy").exists()
+
+    def test_a_dataset_file_missing_a_cached_cutout_raises(self, workspace):
+        """Test that rebuilding the cutouts from a dataset file that no longer has every cached cutout raises."""
+        _write_dataset("clean", [3, 5, 9])
+        _write_pybdsf_outputs(paths.DR2, [3, 5, 9])
+        ImageDataArrays(dataset="clean").cache_all()
+        (paths.dataset_cache_dir("clean") / "images.npy").unlink()
+        _write_dataset("clean", [3, 9])
+
+        with pytest.raises(ValueError, match="does not have every cutout asked for"):
+            ImageDataArrays(dataset="clean").dataset_data.images
+
+
+class TestCacheAll:
+    """Tests for the cache_all method."""
+
+    def test_caches_every_array_of_each_side_named(self, workspace, las_estimator):
+        """Test that cache_all caches every array of both sides: the run's in its folder, the dataset's in its own."""
+        _write_run("gen", [1, 2])
+        _write_dataset("clean", [3, 5])
+        _write_pybdsf_outputs(paths.DR2, [3, 5])
+
+        ImageDataArrays(run="gen", dataset="clean").cache_all()
+
+        for cache_dir in (paths.cache_dir("gen"), paths.dataset_cache_dir("clean")):
+            assert {file.name for file in cache_dir.iterdir()} == _ARRAY_FILES

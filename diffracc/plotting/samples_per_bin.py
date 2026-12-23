@@ -95,10 +95,7 @@ def get_completeness_estim(run: str):
 
     plt.figure(figsize = (8, 5))
     for name, data_arrays in zip([run], [data.generated_data]):
-        images = data_arrays.images
         model_fluxes = data_arrays.model_fluxes
-
-        detectable = np.empty((images.shape[0]), dtype=bool)
 
         # Define flux bins and get the average samples per bin for > 10 mJy (before we start having issues)
         flux_bins = np.logspace(-2, 4, num=25)

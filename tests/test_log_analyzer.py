@@ -140,6 +140,50 @@ class TestGetSigmaClippedRms:
             la.get_sigma_clipped_rms(path)
 
 
+class TestGetModelFluxAndClippedStats:
+    """Tests for the get_model_flux_and_clipped_stats() function in log_analyzer.py."""
+
+    def test_extracts_all_three_values(self, tmp_path):
+        """
+        Test that get_model_flux_and_clipped_stats() extracts the model flux (Jy) and the sigma clipped mean and rms
+        (mJy) from one log file.
+        """
+        content = (
+            "sigma clipped mean (Stokes I) =  -0.012 mJy\n"
+            "sigma clipped rms =  0.263 mJy\n"
+            "Total flux density in model ............. : 0.00567 Jy\n"
+        )
+        path = write_log(tmp_path, content)
+        model_flux, mean, rms = la.get_model_flux_and_clipped_stats(path)
+        assert model_flux == pytest.approx(0.00567)
+        assert mean == pytest.approx(-0.012)
+        assert rms == pytest.approx(0.263)
+
+    def test_model_flux_is_zero_when_no_model_flux_line(self, tmp_path):
+        """Test that the model flux is 0, as in get_model_flux(), when PyBDSF found no flux to model."""
+        path = write_log(tmp_path, "sigma clipped mean (Stokes I) =  0.001 mJy\nsigma clipped rms =  0.250 mJy\n")
+        assert la.get_model_flux_and_clipped_stats(path)[0] == 0
+
+    def test_raises_when_the_clipped_stats_are_missing(self, tmp_path):
+        """Test that a log with no sigma clipped mean or rms raises a ValueError naming the log."""
+        path = write_log(tmp_path, "Total flux density in model ............. : 0.00567 Jy\n")
+        with pytest.raises(ValueError, match="source.pybdsf.log has no sigma clipped mean or rms"):
+            la.get_model_flux_and_clipped_stats(path)
+
+    def test_reads_only_the_latest_run_of_an_appended_log(self, tmp_path):
+        """Test that only the latest of the runs PyBDSF appended to a log is read."""
+        content = (
+            "sigma clipped mean (Stokes I) =  0.100 mJy\n"
+            "sigma clipped rms =  0.900 mJy\n"
+            "Total flux density in model ............. : 0.00999 Jy\n"
+            "==========================================\n"
+            "sigma clipped mean (Stokes I) =  0.001 mJy\n"
+            "sigma clipped rms =  0.250 mJy\n"
+        )
+        path = write_log(tmp_path, content)
+        assert la.get_model_flux_and_clipped_stats(path) == (0, pytest.approx(0.001), pytest.approx(0.250))
+
+
 class TestGetFluxMeanRms:
     """Tests for the get_flux_mean_rms() function in log_analyzer.py."""
 

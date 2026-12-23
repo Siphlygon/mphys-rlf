@@ -100,9 +100,11 @@ class TestCreateNoiseLOFAR:
 
 
 class _FakeImageSetArrays:
-    """A fake object to simulate the arrays of one set of images (a run's, or a dataset's)."""
-    def __init__(self, images: np.ndarray, model_fluxes: np.ndarray):
-        self.images = images
+    """
+    A fake object to simulate the arrays of one set of images (a run's, or a dataset's). It has only the model fluxes,
+    so using any other array (such as loading every image) fails.
+    """
+    def __init__(self, model_fluxes: np.ndarray):
         self.model_fluxes = model_fluxes
 
 
@@ -112,17 +114,16 @@ class _FakeImageDataArrays:
 
     def __init__(self, run: str):
         _FakeImageDataArrays.given.append(run)
-        self.generated_data = _FakeImageSetArrays(
-            images=np.zeros((5, 4, 4)),
-            model_fluxes=np.array([0.05, 1.0, 10.0, 100.0, 1000.0]),
-        )
+        self.generated_data = _FakeImageSetArrays(model_fluxes=np.array([0.05, 1.0, 10.0, 100.0, 1000.0]))
 
 
 class TestGetCompletenessEstim:
     """Unit tests for the get_completeness_estim function."""
 
     def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path):
-        """Test that the function runs without error and saves a figure, from the generated images of the run given."""
+        """
+        Test that the function runs without error and saves a figure, from the model fluxes of the run given alone.
+        """
         monkeypatch.setattr(_FakeImageDataArrays, "given", [])
         monkeypatch.setattr(spb, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)

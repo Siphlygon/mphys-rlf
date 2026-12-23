@@ -33,14 +33,12 @@ def plot_flux_vs_residuals( run: str, dataset: str ):
         #Select for peak flux >0.5 mJy
         valid = data_arrays.peak_fluxes > 0.5
         data_arrays.peak_fluxes = data_arrays.peak_fluxes[ valid ]
-        data_arrays.image_scale_factors = data_arrays.image_scale_factors[ valid ]
         data_arrays.residual_images = data_arrays.residual_images[ valid, :, : ]
 
         transformed_peak_fluxes = pt.transform( data_arrays.peak_fluxes / 1000 )
 
-        # Delta - summed clipped residuals, per image
-        #transform to 0-1 scale
-        resid_images = data_arrays.residual_images / data_arrays.image_scale_factors[ :, np.newaxis, np.newaxis ]
+        # Delta - summed clipped residuals, per image (mJy)
+        resid_images = data_arrays.residual_images
         rv_clipped = np.where( resid_images > 0, resid_images, 0 )
         delta = np.sum( rv_clipped, axis=tuple( [ i for i in range( 1, len( resid_images.shape ) ) ] ) )
 

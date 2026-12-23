@@ -9,6 +9,11 @@ from pathlib import Path
 # A run is delimited by a banner line of '=' characters; PyBDSF appends a new block per run.
 _RUN_SEPARATOR = re.compile(r"^=+\s*$", re.MULTILINE)
 
+# The log lines read for the total flux of the fitted model (Jy) and the sigma-clipped mean and rms of the image (mJy)
+_MODEL_FLUX = r"Total flux density in model ............. : (-?\d+\.\d+) Jy"
+_SIGMA_CLIPPED_MEAN = r"sigma clipped mean \(Stokes I\) =  (-?\d+\.\d+) mJy"
+_SIGMA_CLIPPED_RMS = r"sigma clipped rms =  (-?\d+\.\d+) mJy"
+
 def _latest_run(filedata: str) -> str:
     """
     Return the text of the most recent PyBDSF run in a (possibly appended-to) log file.
@@ -97,7 +102,7 @@ def get_model_flux(path: Path)-> float:
     model_flux: float
         The flux of the model in Jy or arbitrary units (because of 0-1 normalizaiton)
     """
-    match = _get_match(path, r"Total flux density in model ............. : (-?\d+\.\d+) Jy")
+    match = _get_match(path, _MODEL_FLUX)
     if match is None:
         return 0 # Log won't have this line if no flux is found - so set model flux to 0
     model_flux = float(match.group(1))
@@ -139,7 +144,7 @@ def get_sigma_clipped_mean(path: Path) -> float:
     mean: float
         The sigma clipped mean of the image in mJy or arbitrary units
     """
-    match = _get_match(path, r"sigma clipped mean \(Stokes I\) =  (-?\d+\.\d+) mJy")
+    match = _get_match(path, _SIGMA_CLIPPED_MEAN)
     if match is None:
         print(str(path))
     mean = float(match.group(1))
@@ -181,11 +186,44 @@ def get_sigma_clipped_rms(path: Path) -> float:
     rms: float
         The sigma clipped rms of the image in mJy or arbitrary units
     """
-    match = _get_match(path, r"sigma clipped rms =  (-?\d+\.\d+) mJy")
+    match = _get_match(path, _SIGMA_CLIPPED_RMS)
     if match is None:
         print(str(path))
     rms = float(match.group(1))
     return rms
+
+
+def get_model_flux_and_clipped_stats(path: Path) -> tuple[float, float, float]:
+    """
+    A function to get the model flux and the sigma clipped mean and rms of a log file at path, reading it once.
+
+    Parameters
+    ----------
+    path: Path
+        The path to the pybdsf log file
+
+    Returns
+    -------
+    model_flux: float
+        The flux of the model in Jy, 0 if PyBDSF found no flux (the log then has no model flux line)
+    mean: float
+        The sigma clipped mean of the image in mJy
+    rms: float
+        The sigma clipped rms of the image in mJy
+
+    Raises
+    ------
+    ValueError
+        If the log has no sigma clipped mean or rms, as when PyBDSF stopped before computing them.
+    """
+    with open(path, encoding='utf-8') as file:
+        filedata = _latest_run(file.read())
+    model_flux = re.search(_MODEL_FLUX, filedata)
+    mean = re.search(_SIGMA_CLIPPED_MEAN, filedata)
+    rms = re.search(_SIGMA_CLIPPED_RMS, filedata)
+    if mean is None or rms is None:
+        raise ValueError(f"{path} has no sigma clipped mean or rms")
+    return (0.0 if model_flux is None else float(model_flux.group(1))), float(mean.group(1)), float(rms.group(1))
 
 
 def get_flux_mean_rms(path: Path)-> tuple[float, float, float]:

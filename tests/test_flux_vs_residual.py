@@ -14,10 +14,9 @@ _DATASET_PEAKS = np.array([0.2, 0.8, 3.0, 40.0, 200.0])
 class _FakeImageSetArrays:
     """A fake object to simulate the arrays of one set of images (a run's, or a dataset's)."""
 
-    def __init__(self, images, peak_fluxes, image_scale_factors, residual_images):
+    def __init__(self, images, peak_fluxes, residual_images):
         self.images = images
         self.peak_fluxes = peak_fluxes
-        self.image_scale_factors = image_scale_factors
         self.residual_images = residual_images
 
 
@@ -26,9 +25,8 @@ def _make_image_set_arrays(peak_fluxes, seed=0):
     n = len(peak_fluxes)
     rng = np.random.default_rng(seed)
     images = rng.uniform(1.0, 10.0, size=(n, 4, 4)).astype(np.float64)
-    image_scale_factors = np.full(n, 1.0)
     residual_images = rng.normal(0.5, 0.2, size=(n, 4, 4))  # mostly positive, so delta isn't degenerately zero
-    return _FakeImageSetArrays(images, peak_fluxes, image_scale_factors, residual_images)
+    return _FakeImageSetArrays(images, peak_fluxes, residual_images)
 
 
 class _FakeImageDataArrays:
@@ -89,3 +87,20 @@ class TestPlotFluxVsResiduals:
         # 5 fake images per side, one with a peak flux of at most 0.5 mJy filtered out -> 4 points plotted
         assert len(scatter_by_label["generated"].get_offsets()) == 4
         assert len(scatter_by_label[paths.DR2].get_offsets()) == 4
+
+    def test_plots_each_images_summed_positive_residuals_as_cached(self, monkeypatch, tmp_path, workspace):
+        """
+        Test that each image's y value is the sum of its positive residual pixels, in the mJy/beam they are cached in,
+        with no rescaling.
+        """
+        monkeypatch.setattr(fvr, "ImageDataArrays", _FakeImageDataArrays)
+        monkeypatch.chdir(tmp_path)
+
+        fvr.plot_flux_vs_residuals("generated", "clean")
+
+        import matplotlib.pyplot as plt
+        scatter_by_label = {c.get_label(): c for c in plt.gca().collections}
+        for label, peaks, seed in (("generated", _GENERATED_PEAKS, 0), (paths.DR2, _DATASET_PEAKS, 1)):
+            residuals = _make_image_set_arrays(peaks, seed=seed).residual_images[peaks > 0.5]
+            expected = np.where(residuals > 0, residuals, 0).sum(axis=(1, 2))
+            np.testing.assert_allclose(scatter_by_label[label].get_offsets()[:, 1], expected)
