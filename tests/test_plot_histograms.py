@@ -1,5 +1,4 @@
 """Unit tests for diffracc/plotting/plot_histograms.py."""
-import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
@@ -7,6 +6,7 @@ import pytest
 from diffracc.plotting import plot_histograms
 from diffracc.plotting.plot_histograms import HistogramErrorDrawer, HistogramPlotter
 from diffracc.utils import paths
+from diffracc.utils.img_data_arrays import ImageSetArrays
 
 
 @pytest.fixture
@@ -96,14 +96,29 @@ class TestHistogramPlotterSetUpFigure:
 
     def test_init_stores_its_two_sides(self):
         """
-        Test that the plotter's two sides are the run given and DR2, whose images are the HDF5 file of the dataset
-        given.
+        Test that the plotter's two sides are the run given and the dataset given, whose DR2 cutouts are plotted.
         """
         plotter = HistogramPlotter("gen", "clean", bin_count=10)
         assert plotter.run == "gen"
         assert plotter.dataset == "clean"
-        assert plotter.train_data_path == paths.dataset_h5("clean")
         assert plotter.bin_count == 10
+
+
+# Each side's arrays, as the fake ImageDataArrays gives them: the run's generated images and the dataset's DR2 cutouts,
+# told apart by their values
+_RNG = np.random.default_rng(0)
+_RUN_ARRAYS = dict(images=_RNG.normal(0, 0.05, size=(20, 4, 4)), model_fluxes=_RNG.uniform(1, 10, 20))
+_DATASET_ARRAYS = dict(images=_RNG.normal(1, 0.05, size=(30, 4, 4)), model_fluxes=_RNG.uniform(10, 100, 30))
+
+
+class _FakeImageDataArrays:
+    """Stands in for ImageDataArrays: each side's images and model fluxes, recording the arguments it is given."""
+    given = []
+
+    def __init__(self, run=None, dataset=None, mmap_mode=None):
+        _FakeImageDataArrays.given.append((run, dataset, mmap_mode))
+        self.generated_data = ImageSetArrays(**_RUN_ARRAYS)
+        self.dataset_data = ImageSetArrays(**_DATASET_ARRAYS)
 
 
 @pytest.mark.slow
@@ -115,12 +130,7 @@ class TestHistogramPlotterPlotHistograms:
         Test that the plot_histograms method runs without error and saves a figure, named for the dataset, in the run's
         plots folder, and nothing in the current directory.
         """
-        rng = np.random.default_rng(0)
-        for name in ("generated", paths.DR2):
-            cache = paths.cache_dir(name, create=True)
-            np.save(cache / "integrated_fluxes_normalized.npy", rng.uniform(1, 10, 20))
-            np.save(cache / "histogram_data.npy", rng.normal(0, 0.05, size=(20, 4, 4)))
-
+        monkeypatch.setattr(plot_histograms, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)
 
         HistogramPlotter("generated", "clean").plot_histograms()
@@ -128,43 +138,25 @@ class TestHistogramPlotterPlotHistograms:
         assert (paths.run_plots_dir("generated") / "histograms_clean.png").exists()
         assert not list(tmp_path.glob("*.png"))
 
-    def test_computes_missing_arrays_from_each_sides_own_images(self, monkeypatch, tmp_path, workspace):
+    def test_each_side_plots_its_own_arrays(self, monkeypatch, workspace):
         """
-        Test that with nothing cached yet, each side's fluxes are read from its PyBDSF logs and cached in its cache
-        folder, which is made if it does not exist yet. The run's images are read from its images folder and cached;
-        DR2's are the dataset's HDF5 images, which are not copied into a cache. The run's histograms must show the run's
-        own images, not the dataset's.
+        Test that each side's histograms are drawn from its own arrays, as ImageDataArrays gives them (mJy, not
+        rescaled): the run's generated images for the run, and the dataset's DR2 cutouts for DR2. Fluxes, means, RMS and
+        pixel values all come from the same images, and the arrays are memory mapped, not read into memory.
         """
-        rng = np.random.default_rng(0)
-        run_images = rng.normal(0, 0.05, size=(20, 4, 4))
-        with h5py.File(paths.dataset_h5("clean", create=True), "w") as f:
-            f["images"] = rng.normal(1, 0.05, size=(20, 4, 4))
-        read_from = []
+        monkeypatch.setattr(_FakeImageDataArrays, "given", [])
+        monkeypatch.setattr(plot_histograms, "ImageDataArrays", _FakeImageDataArrays)
+        drawn = {}
+        plotter = HistogramPlotter("generated", "clean")
+        monkeypatch.setattr(plotter.hist_err_drwer, "draw",
+                            lambda data, label, **kwargs: drawn.setdefault(label, []).append(data))
 
-        class FakeResults:
-            def __init__(self, results):
-                self.results = results
+        plotter.plot_histograms()
 
-        class FakeRecursiveFileAnalyzer:
-            """Stands in for RecursiveFileAnalyzer: returns fluxes for a PyBDSF log folder, else the run's images."""
-            def __init__(self, path):
-                self.path = path
-                read_from.append(path)
-
-            def run_pipeline(self, **kwargs):
-                if self.path in {paths.pybdsf_dir(name, "logs") for name in ("generated", paths.DR2)}:
-                    return FakeResults(rng.uniform(1, 10, 20))
-                return FakeResults(run_images)
-
-        monkeypatch.setattr(plot_histograms, "RecursiveFileAnalyzer", FakeRecursiveFileAnalyzer)
-        monkeypatch.chdir(tmp_path)
-
-        HistogramPlotter("generated", "clean").plot_histograms()
-
-        for name in ("generated", paths.DR2):
-            assert paths.pybdsf_dir(name, "logs") in read_from
-            assert (paths.cache_dir(name) / "integrated_fluxes_normalized.npy").exists()
-        assert paths.images_dir("generated") in read_from
-        np.testing.assert_array_equal(np.load(paths.cache_dir("generated") / "histogram_data.npy"), run_images)
-        assert paths.images_dir(paths.DR2) not in read_from
-        assert not (paths.cache_dir(paths.DR2) / "histogram_data.npy").exists()
+        assert _FakeImageDataArrays.given == [("generated", "clean", "r")]
+        for label, arrays in (("generated", _RUN_ARRAYS), (paths.DR2, _DATASET_ARRAYS)):
+            fluxes, means, rmsds, pixels = drawn[label]
+            np.testing.assert_array_equal(fluxes, arrays["model_fluxes"])
+            np.testing.assert_allclose(means, arrays["images"].mean(axis=(1, 2)))
+            np.testing.assert_allclose(rmsds, arrays["images"].std(axis=(1, 2)))
+            np.testing.assert_array_equal(pixels, arrays["images"].ravel())

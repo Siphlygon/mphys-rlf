@@ -1,19 +1,14 @@
 import argparse
 
 import astropy.stats
-import h5py
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from ..analysis.log_analyzer import get_model_flux
 from ..utils import paths
+from ..utils.img_data_arrays import ImageDataArrays
 from ..utils.logger import LoggingLevels, get_logger
-from ..utils.recursive_file_analyzer import (
-    RecursiveFileAnalyzer,
-    get_fits_primaryhdu_data,
-)
 
 
 class HistogramErrorDrawer:
@@ -82,7 +77,8 @@ class HistogramErrorDrawer:
 
 class HistogramPlotter:
     """
-    A class to plot histograms of flux, mean, rms, and pixel values for the dataset and generated images.
+    A class to plot histograms of flux, mean, rms, and pixel values for a run's generated images and a training
+    dataset's DR2 cutouts.
     """
 
     def __init__(self,
@@ -98,14 +94,13 @@ class HistogramPlotter:
         run : str
             The run whose generated images are plotted
         dataset : str
-            The training dataset whose DR2 cutouts are plotted; their images are read from its HDF5 file
+            The training dataset whose DR2 cutouts are plotted
         bin_count : int, optional
             The number of bins to use for the histograms, by default 25
         """
         self.bin_count = bin_count
         self.run = run
         self.dataset = dataset
-        self.train_data_path = paths.dataset_h5(dataset)
         self.logger = get_logger(__name__, LoggingLevels.DEBUG.value)
 
         self.hist_err_drwer = HistogramErrorDrawer()
@@ -158,51 +153,27 @@ class HistogramPlotter:
 
     def plot_histograms(self):
         """
-        Plots histograms of flux, mean, rms, and pixel values for the dataset and generated images.
+        Plots histograms of flux, mean, rms, and pixel values for a run's generated images and a training dataset's DR2
+        cutouts. Each side's values are its image arrays (ImageDataArrays), so every panel shows the same images: those
+        PyBDSF analysed.
         """
         # Plotting flux, mean, rms, and pixel values
         titles = [ "Flux", "Mean", "RMS", "Pixel Values" ]
-        xlabels = [ "Integrated Flux (Jy)", "Image Mean (Jy/beam)", "Image RMS (Jy/beam)", "Pixel Value (Jy/beam)" ]
-        ranges = [ (0, 30), (0, 0.25), (0, 0.5), (0, 50) ]
+        xlabels = [ "Integrated Flux (mJy)", "Image Mean (mJy/beam)", "Image RMS (mJy/beam)", "Pixel Value (mJy/beam)" ]
+        ranges = [ (0, 30000), (0, 250), (0, 500), (0, 50000) ]
         ylabels = [ "Relative Frequency" ] * 4
 
         fig, axes = self.set_up_figure(titles, ranges, xlabels, ylabels)
+        # Memory mapped, so neither side's image stack is held in memory once its histograms are drawn
+        data = ImageDataArrays(run=self.run, dataset=self.dataset, mmap_mode='r')
         # Plot histograms for the run and DR2, the dataset side
-        for name, c in zip( [ self.run, paths.DR2 ], [ 'g', 'b' ] ):
-
-            # -- Get model fluxes; will need to get them from PyBDSF if non-existing --
-            fluxes_path = paths.cache_dir(name, create=True) / 'integrated_fluxes_normalized.npy'
-            if fluxes_path.exists():
-                normalized_model_fluxes = np.load( fluxes_path )
-            else:
-                rfa = RecursiveFileAnalyzer( paths.pybdsf_dir(name, 'logs') )
-                normalized_model_fluxes = rfa.run_pipeline(function=get_model_flux,
-                                                           pattern=r'.*?\D*(\d+)\.fits\.pybdsf\.log$',
-                                                           progress_bar_desc=f'{name} fluxes...' ).results
-                np.save( fluxes_path, normalized_model_fluxes )
-
-            # -- Get the other histogram data --
-            data_path = paths.cache_dir(name, create=True) / 'histogram_data.npy'
-            if data_path.exists():
-                data = np.load( data_path )
-            else:
-                # The dataset side's images are the training dataset's; a run's are its generated FITS files
-                if name == paths.DR2:
-                    with h5py.File( self.train_data_path, 'r' ) as h5file:
-                        data = h5file['images'][:]
-                        #don't save to numpy, no need to duplicate
-                else:
-                    rf = RecursiveFileAnalyzer( paths.images_dir(name) )
-                    # todo: add progress_bar_desc to run_pipeline
-                    # progress_bar_desc=f'{name} data...' )
-                    data = rf.run_pipeline( function = get_fits_primaryhdu_data ).results
-                    np.save( data_path, data )
-
-            means = np.mean( data, axis=(1,2) )
-            rmsds = np.std( data, axis=(1,2) )
+        for name, c, arrays in zip( [ self.run, paths.DR2 ], [ 'g', 'b' ], [ data.generated_data, data.dataset_data ] ):
+            images = arrays.images
+            means = np.mean( images, axis=(1,2) )
+            rmsds = np.std( images, axis=(1,2) )
 
             # Plot the histograms
-            axes_data = [ normalized_model_fluxes, means, rmsds, data.ravel() ]
+            axes_data = [ arrays.model_fluxes, means, rmsds, images.ravel() ]
             for ax, ax_data, range in zip( axes, axes_data, ranges ):
                 ax_data_nonnan = ax_data[ ~np.isnan( ax_data ) ]
                 self.logger.info( f'ax_data length: {ax_data.shape[ 0 ]}' )
