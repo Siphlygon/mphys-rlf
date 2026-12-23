@@ -54,10 +54,18 @@ class ImageSetArrays:
     residual_images: np.ndarray  # PyBDSF's Gaussian residual images, mJy/beam
     model_images: np.ndarray  # PyBDSF's Gaussian model images, mJy/beam
     model_fluxes: np.ndarray  # The total flux of PyBDSF's model, mJy
-    peak_fluxes: np.ndarray  # mJy/beam: a run's images' peak-flux prompts, a dataset's cutouts' brightest pixels
+    model_peak_fluxes: np.ndarray  # The brightest pixel of PyBDSF's Gaussian model image, mJy/beam
+    peak_pixels: np.ndarray  # The brightest pixel of the image, mJy/beam
+    # The peak flux the image was prompted with, mJy/beam: a run's images' PEAKJY headers, and for a dataset's cutouts,
+    # the values the model was trained on, their brightest pixels
+    peak_flux_prompts: np.ndarray
     sigma_clipped_means: np.ndarray  # PyBDSF's sigma-clipped mean of the image, mJy/beam
     sigma_clipped_rmsds: np.ndarray  # PyBDSF's sigma-clipped rms of the image, mJy/beam: the noise it detects against
-    las_values: np.ndarray  # arcsec
+    # The LAS, arcsec: a run's estimated from its PyBDSF catalogs, a dataset's cutouts' from the DR2 catalogue
+    las_values: np.ndarray
+    # The LAS the image was prompted with, arcsec: a run's images' LASIZE headers (NaN for a model not prompted with
+    # LAS), and for a dataset's cutouts, the values the model was trained on, their catalogue LAS
+    las_prompts: np.ndarray
     # The arrays' names, as annotated above. Annotating an array does not set it, so it is still fetched when first used
     NAMES = tuple(__annotations__)
 
@@ -152,10 +160,10 @@ def _new_array(label: str, n_images: int) -> np.ndarray:
     return np.full(n_images, np.nan)
 
 
-def _extract_image_and_prompt(path: Path) -> tuple[np.ndarray, float]:
+def _extract_image_and_prompts(path: Path) -> tuple[np.ndarray, float, float, float]:
     """
-    Extract a generated image and the peak-flux prompt it was sampled with (its PEAKJY header), opening its FITS file
-    once.
+    Extract a generated image, its brightest pixel, and the prompts it was sampled with (its PEAKJY and LASIZE
+    headers), opening its FITS file once.
 
     Parameters
     ----------
@@ -164,11 +172,13 @@ def _extract_image_and_prompt(path: Path) -> tuple[np.ndarray, float]:
 
     Returns
     -------
-    tuple[np.ndarray, float]
-        The image, and its peak-flux prompt, in mJy/beam.
+    tuple[np.ndarray, float, float, float]
+        The image, its brightest pixel and its peak-flux prompt, in mJy/beam, and its LAS prompt, in arcsec (NaN if
+        it was not prompted with LAS).
     """
     image, header = get_fits_primaryhdu_data_and_header(path, expected_shape=_IMAGE_SHAPE)
-    return image * _MJY_PER_JY, header['PEAKJY'] * _MJY_PER_JY
+    image = image * _MJY_PER_JY
+    return image, np.max(image), header['PEAKJY'] * _MJY_PER_JY, header.get('LASIZE', np.nan)
 
 
 def _extract_log(path: Path) -> tuple[float, float, float]:
@@ -189,21 +199,39 @@ def _extract_log(path: Path) -> tuple[float, float, float]:
     return model_flux_jy * _MJY_PER_JY, clipped_mean, clipped_rms
 
 
-def _extract_pybdsf_image(path: Path) -> tuple[np.ndarray]:
+def _extract_residual_image(path: Path) -> tuple[np.ndarray]:
     """
-    Extract a PyBDSF image (a Gaussian residual or model image).
+    Extract a PyBDSF Gaussian residual image.
 
     Parameters
     ----------
     path : Path
-        The PyBDSF image's FITS file.
+        The residual image's FITS file.
 
     Returns
     -------
     tuple[np.ndarray]
-        The image, in mJy/beam.
+        The residual image, in mJy/beam.
     """
     return (get_fits_primaryhdu_data(path, expected_shape=_IMAGE_SHAPE) * _MJY_PER_JY,)
+
+
+def _extract_model_image(path: Path) -> tuple[np.ndarray, float]:
+    """
+    Extract a PyBDSF Gaussian model image and its brightest pixel, opening its FITS file once.
+
+    Parameters
+    ----------
+    path : Path
+        The model image's FITS file.
+
+    Returns
+    -------
+    tuple[np.ndarray, float]
+        The model image, and its brightest pixel, in mJy/beam.
+    """
+    model_image = get_fits_primaryhdu_data(path, expected_shape=_IMAGE_SHAPE) * _MJY_PER_JY
+    return model_image, np.max(model_image)
 
 
 class ImageDataArrays:
@@ -487,17 +515,23 @@ class ImageDataArrays:
                                partial(self._extract_from_files, paths.pybdsf_dir(run, 'logs'), _LOG_PATTERN,
                                        _extract_log, ('model_fluxes', 'sigma_clipped_means', 'sigma_clipped_rmsds')))]
         if self._uses_dataset_h5(run):
-            sources.append(_DataSource('dataset_h5', ('images', 'peak_fluxes', 'las_values'), self._read_dataset_h5))
+            sources.append(_DataSource('dataset_h5',
+                                       ('images', 'peak_pixels', 'peak_flux_prompts', 'las_values', 'las_prompts'),
+                                       self._read_dataset_h5))
         else:
             # A run's LAS is estimated from its PyBDSF catalogs: unlike a dataset, it has no other record of it
             sources.append(_DataSource('pybdsf_catalogs', ('las_values',), partial(self._read_catalog_las, run)))
-            sources.append(_DataSource('generated_images', ('images', 'peak_fluxes'),
+            image_labels = ('images', 'peak_pixels', 'peak_flux_prompts', 'las_prompts')
+            sources.append(_DataSource('generated_images', image_labels,
                                        partial(self._extract_from_files, paths.images_dir(run), _FITS_PATTERN,
-                                               _extract_image_and_prompt, ('images', 'peak_fluxes'))))
-        for kind, label in (('gaus_resid', 'residual_images'), ('gaus_model', 'model_images')):
-            sources.append(_DataSource(f'pybdsf_{kind}', (label,),
-                                       partial(self._extract_from_files, paths.pybdsf_dir(run, kind), _FITS_PATTERN,
-                                               _extract_pybdsf_image, (label,))))
+                                               _extract_image_and_prompts, image_labels)))
+        sources.append(_DataSource('pybdsf_gaus_resid', ('residual_images',),
+                                   partial(self._extract_from_files, paths.pybdsf_dir(run, 'gaus_resid'),
+                                           _FITS_PATTERN, _extract_residual_image, ('residual_images',))))
+        model_labels = ('model_images', 'model_peak_fluxes')
+        sources.append(_DataSource('pybdsf_gaus_model', model_labels,
+                                   partial(self._extract_from_files, paths.pybdsf_dir(run, 'gaus_model'),
+                                           _FITS_PATTERN, _extract_model_image, model_labels)))
         return sources
 
 
@@ -550,8 +584,9 @@ class ImageDataArrays:
 
     def _read_dataset_h5(self, numbers: np.ndarray) -> tuple[dict[str, np.ndarray], np.ndarray]:
         """
-        Read the cutouts numbered, with their peak fluxes (brightest pixels) and LAS, from the training dataset's HDF5
-        file, whose cutouts are sorted by number.
+        Read the cutouts numbered, with their brightest pixels and catalogue LAS, from the training dataset's HDF5 file,
+        whose cutouts are sorted by number. Their prompts are the values the model was trained on: their brightest
+        pixels and catalogue LAS.
 
         The file's images are compressed in chunks of many cutouts by a few pixels, so one cutout is spread over many
         chunks, each shared with many other cutouts. Read one at a time, a chunk would be decompressed once per cutout
@@ -565,7 +600,8 @@ class ImageDataArrays:
         Returns
         -------
         tuple[dict[str, np.ndarray], np.ndarray]
-            The images and peak fluxes (mJy/beam) and LAS (arcsec), by label, and which cutouts were read: all of them.
+            The images, brightest pixels and peak-flux prompts (mJy/beam), and LAS and LAS prompts (arcsec), by label,
+            and which cutouts were read: all of them.
 
         Raises
         ------
@@ -591,8 +627,9 @@ class ImageDataArrays:
             las_values = h5['cat_info']['LAS'][rows]
 
         images *= _MJY_PER_JY
-        peak_fluxes = np.max(images, axis=(1, 2)).astype(np.float64)
-        return ({'images': images, 'peak_fluxes': peak_fluxes, 'las_values': las_values},
+        peak_pixels = np.max(images, axis=(1, 2)).astype(np.float64)
+        return ({'images': images, 'peak_pixels': peak_pixels, 'peak_flux_prompts': peak_pixels,
+                 'las_values': las_values, 'las_prompts': las_values},
                 np.ones(len(numbers), dtype=bool))
 
 

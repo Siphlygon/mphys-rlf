@@ -12,8 +12,8 @@ from ..utils.img_data_arrays import ImageDataArrays
 
 def plot_peak_vs_model_flux(run: str, dataset: str):
     """
-    Plot peak flux against PyBDSF-measured integrated (model) flux for a run's generated images and a training
-    dataset's DR2 cutouts, for data verification.
+    Plot the peak-flux prompt (a generated image's PEAKJY, a cutout's brightest pixel) against PyBDSF-measured
+    integrated (model) flux for a run's generated images and a training dataset's DR2 cutouts, for data verification.
 
     Parameters
     ----------
@@ -27,7 +27,7 @@ def plot_peak_vs_model_flux(run: str, dataset: str):
     data = ImageDataArrays(run=run, dataset=dataset)
 
     for name, c, data_arrays in zip([run, paths.DR2], ['g', 'b'], [data.generated_data, data.dataset_data]):
-        plt.scatter(data_arrays.peak_fluxes, data_arrays.model_fluxes, label=name, c=c, s=0.01)
+        plt.scatter(data_arrays.peak_flux_prompts, data_arrays.model_fluxes, label=name, c=c, s=0.01)
 
     plt.plot(xticks, yticks, c='r')
     plt.xscale('log')

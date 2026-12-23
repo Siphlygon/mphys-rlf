@@ -12,8 +12,8 @@ from ..utils.img_data_arrays import ImageDataArrays
 
 def plot_rms_vs_peak_flux(run: str, dataset: str):
     """
-    Plot peak flux against the RMS of the residual images for a run's generated images and a training dataset's DR2
-    cutouts, for data verification.
+    Plot the peak-flux prompt (a generated image's PEAKJY, a cutout's brightest pixel) against the RMS of the residual
+    images for a run's generated images and a training dataset's DR2 cutouts, for data verification.
 
     Parameters
     ----------
@@ -25,7 +25,7 @@ def plot_rms_vs_peak_flux(run: str, dataset: str):
     data = ImageDataArrays(run=run, dataset=dataset)
     # Plotting peak flux vs RMS of residuals
     for name, c, data_arrays in zip([run, paths.DR2], ['g', 'b'], [data.generated_data, data.dataset_data]):
-        plt.scatter(data_arrays.peak_fluxes, np.std(data_arrays.residual_images, axis=(1,2)),
+        plt.scatter(data_arrays.peak_flux_prompts, np.std(data_arrays.residual_images, axis=(1,2)),
                     label=name, c=c, s=0.01)
 
     plt.xscale('log')

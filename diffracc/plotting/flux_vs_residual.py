@@ -24,18 +24,18 @@ def plot_flux_vs_residuals( run: str, dataset: str ):
     """
     data = ImageDataArrays( run=run, dataset=dataset )
 
-    # One transform for both sides, fitted to the dataset's peak fluxes in Jy/beam: its images' brightest pixels, the
-    # values the model's peak-flux transform was fitted to in training
-    pt = PowerTransform.fit( data.dataset_data.peak_fluxes / 1000 )
+    # One transform for both sides, fitted to the dataset's peak-flux prompts in Jy/beam: its images' brightest pixels,
+    # the values the model's peak-flux transform was fitted to in training
+    pt = PowerTransform.fit( data.dataset_data.peak_flux_prompts / 1000 )
 
     for name, color, data_arrays in zip( [ run, paths.DR2 ], [ 'g', 'b' ],
                                           [ data.generated_data, data.dataset_data ] ):
         #Select for peak flux >0.5 mJy
-        valid = data_arrays.peak_fluxes > 0.5
-        data_arrays.peak_fluxes = data_arrays.peak_fluxes[ valid ]
+        valid = data_arrays.peak_flux_prompts > 0.5
+        data_arrays.peak_flux_prompts = data_arrays.peak_flux_prompts[ valid ]
         data_arrays.residual_images = data_arrays.residual_images[ valid, :, : ]
 
-        transformed_peak_fluxes = pt.transform( data_arrays.peak_fluxes / 1000 )
+        transformed_peak_fluxes = pt.transform( data_arrays.peak_flux_prompts / 1000 )
 
         # Delta - summed clipped residuals, per image (mJy)
         resid_images = data_arrays.residual_images

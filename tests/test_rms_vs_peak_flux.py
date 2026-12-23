@@ -6,8 +6,8 @@ from diffracc.plotting import rms_vs_peak_flux as rvp
 
 class _FakeImageSetArrays:
     """A fake object to simulate the arrays of one set of images (a run's, or a dataset's)."""
-    def __init__(self, peak_fluxes: np.ndarray, residual_images: np.ndarray):
-        self.peak_fluxes = peak_fluxes
+    def __init__(self, peak_flux_prompts: np.ndarray, residual_images: np.ndarray):
+        self.peak_flux_prompts = peak_flux_prompts
         self.residual_images = residual_images
 
 
@@ -23,10 +23,10 @@ class _FakeImageDataArrays:
 
     def __init__(self, run: str, dataset: str):
         _FakeImageDataArrays.given.append((run, dataset))
-        self.generated_data = _FakeImageSetArrays(peak_fluxes=np.array([1.0, 2.0]),
-                                              residual_images=_residual_images_with_std([0.1, 0.2]))
-        self.dataset_data = _FakeImageSetArrays(peak_fluxes=np.array([3.0, 4.0]),
-                                            residual_images=_residual_images_with_std([0.3, 0.4]))
+        self.generated_data = _FakeImageSetArrays(peak_flux_prompts=np.array([1.0, 2.0]),
+                                                  residual_images=_residual_images_with_std([0.1, 0.2]))
+        self.dataset_data = _FakeImageSetArrays(peak_flux_prompts=np.array([3.0, 4.0]),
+                                                residual_images=_residual_images_with_std([0.3, 0.4]))
 
 
 class TestPlotRmsVsPeakFlux:
@@ -52,7 +52,7 @@ class TestPlotRmsVsPeakFlux:
         assert _FakeImageDataArrays.given == [("gen", "clean")]
 
     def test_plots_std_of_residual_images_against_peak_flux(self, monkeypatch, tmp_path):
-        """Test that the plot correctly shows the standard deviation of residual images against peak flux."""
+        """Test that the plot shows the standard deviation of the residual images against the peak-flux prompts."""
         monkeypatch.setattr(rvp, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)
 

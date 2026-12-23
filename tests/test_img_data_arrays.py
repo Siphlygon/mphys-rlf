@@ -28,19 +28,33 @@ def _image_jy(number: int) -> np.ndarray:
     return image
 
 
+def _model_jy(number: int) -> np.ndarray:
+    """
+    The PyBDSF model image of the image numbered `number`, in Jy/beam: 10 x `number` mJy/beam everywhere but its
+    brightest pixel, 30 x `number`.
+    """
+    model = np.full(_SHAPE, number * 1e-2, dtype=np.float32)
+    model[20, 30] = number * 3e-2
+    return model
+
+
 def _expected(number: int, generated: bool) -> dict[str, np.ndarray | float]:
     """The value of each array for the image numbered `number`, in the units it is cached in."""
     return {
         "images": _image_jy(number) * 1000,
         "residual_images": np.full(_SHAPE, number * 0.1),
-        "model_images": np.full(_SHAPE, number * 10.0),
+        "model_images": _model_jy(number) * 1000,
         "model_fluxes": number * 3.0,
-        # A generated image's peak flux is its prompt; a cutout's, its brightest pixel
-        "peak_fluxes": number * 2.0 if generated else number * 4.0,
+        "model_peak_fluxes": number * 30.0,
+        "peak_pixels": number * 4.0,
+        # A generated image's prompt is its PEAKJY header; a cutout's, the brightest pixel the model was trained on
+        "peak_flux_prompts": number * 2.0 if generated else number * 4.0,
         "sigma_clipped_means": number * -0.01,
         "sigma_clipped_rmsds": number * 0.2,
         # A generated image's LAS is the estimator's; a cutout's, its catalogue's
         "las_values": number * 1.5 if generated else number * 2.5,
+        # A generated image's LAS prompt is its LASIZE header; a cutout's, the catalogue LAS the model was trained on
+        "las_prompts": number * 0.5 if generated else number * 2.5,
     }
 
 
@@ -68,17 +82,18 @@ def _write_pybdsf_outputs(run: str, numbers: list[int]) -> None:
                        f"sigma clipped rms =  {number * 0.2:.6f} mJy\n"
                        f"Total flux density in model ............. : {number * 3e-3:.6f} Jy\n", encoding="utf-8")
         _write_fits(paths.pybdsf_dir(run, "gaus_resid") / f"image{number}.fits", np.full(_SHAPE, number * 1e-4))
-        _write_fits(paths.pybdsf_dir(run, "gaus_model") / f"image{number}.fits", np.full(_SHAPE, number * 1e-2))
+        _write_fits(paths.pybdsf_dir(run, "gaus_model") / f"image{number}.fits", _model_jy(number))
 
 
-def _write_run(run: str, numbers: list[int]) -> None:
+def _write_run(run: str, numbers: list[int], las_prompted: bool = True) -> None:
     """
-    Write a run's generated images, each recording its peak-flux prompt (PEAKJY), and their PyBDSF outputs. Each
-    catalog is an empty file, read only by the stand-in LAS estimator.
+    Write a run's generated images, each recording its peak-flux prompt (PEAKJY) and, if the model was prompted with
+    LAS, its LAS prompt (LASIZE), and their PyBDSF outputs. Each catalog is an empty file, read only by the stand-in LAS
+    estimator.
     """
     for number in numbers:
-        _write_fits(paths.images_dir(run, create=True) / f"image{number}.fits", _image_jy(number),
-                    {"PEAKJY": number * 2e-3})
+        prompts = {"PEAKJY": number * 2e-3, **({"LASIZE": number * 0.5} if las_prompted else {})}
+        _write_fits(paths.images_dir(run, create=True) / f"image{number}.fits", _image_jy(number), prompts)
         (paths.pybdsf_dir(run, "catalogs", create=True) / f"image{number}.fits").touch()
     _write_pybdsf_outputs(run, numbers)
 
@@ -128,7 +143,7 @@ def las_estimator(monkeypatch):
 def opened(monkeypatch):
     """Record each file the image, log and PyBDSF image readers open, returning the list they are added to."""
     files = []
-    for name in ("_extract_image_and_prompt", "_extract_log", "_extract_pybdsf_image"):
+    for name in ("_extract_image_and_prompts", "_extract_log", "_extract_residual_image", "_extract_model_image"):
         def recording(path, extract=getattr(img_data_arrays, name)):
             files.append(Path(path))
             return extract(path)
@@ -152,7 +167,8 @@ class TestImageSetArrays:
     def test_names_are_the_annotated_arrays(self):
         """Test that NAMES lists every array, the image numbers first."""
         assert ImageSetArrays.NAMES == ("indices", "images", "residual_images", "model_images", "model_fluxes",
-                                        "peak_fluxes", "sigma_clipped_means", "sigma_clipped_rmsds", "las_values")
+                                        "model_peak_fluxes", "peak_pixels", "peak_flux_prompts", "sigma_clipped_means",
+                                        "sigma_clipped_rmsds", "las_values", "las_prompts")
 
     def test_a_given_array_is_used_without_fetching(self):
         """Test that an array given is returned as given, never fetched."""
@@ -243,13 +259,27 @@ class TestRunArrays:
 
     def test_every_array_is_in_physical_units_and_aligned_to_the_image_numbers(self, workspace, las_estimator):
         """
-        Test that each array holds each image's own values, in mJy (mJy/beam), sorted by image number: the peak flux
-        is the image's own prompt, and the log values its own log's. Image 10's files are listed before image 2's,
-        so values placed in listing order would land on the wrong images.
+        Test that each array holds each image's own values, in mJy (mJy/beam) and arcsec, sorted by image number: the
+        brightest pixels are the image's and its model image's own, the prompts its own headers, and the log values its
+        own log's. Image 10's files are listed before image 2's, so values placed in listing order would land on the
+        wrong images.
         """
         _write_run("gen", [10, 2, 1])
 
         _assert_arrays(ImageDataArrays(run="gen").generated_data, [1, 2, 10], generated=True)
+
+    def test_images_not_prompted_with_las_have_nan_las_prompts(self, workspace, las_estimator):
+        """
+        Test that the images of a model not prompted with LAS (no LASIZE headers) have NaN LAS prompts, and are kept
+        with their other arrays as usual.
+        """
+        _write_run("gen", [1, 2], las_prompted=False)
+
+        generated = ImageDataArrays(run="gen").generated_data
+
+        assert np.isnan(generated.las_prompts).all()
+        np.testing.assert_array_equal(generated.indices, [1, 2])
+        np.testing.assert_allclose(generated.peak_flux_prompts, [2.0, 4.0])
 
     def test_the_cache_holds_one_file_per_array(self, workspace, las_estimator):
         """
@@ -324,7 +354,7 @@ class TestRunArrays:
     def test_each_source_is_read_only_for_the_images_every_earlier_source_read(self, workspace, las_estimator, opened):
         """
         Test that the image stacks are not read for an image already dropped for having no log or no catalog: each
-        file is opened at most once, and only while its image is still kept.
+        file is opened at most once, however many arrays it gives, and only while its image is still kept.
         """
         _write_run("gen", [1, 2, 3, 4])
         (paths.pybdsf_dir("gen", "logs") / "image2.fits.pybdsf.log").unlink()
@@ -332,26 +362,34 @@ class TestRunArrays:
 
         ImageDataArrays(run="gen").cache_all()
 
+        assert len(opened) == len(set(opened))
         assert _numbers_in(opened, "logs") == [1, 3, 4]
         for folder in (paths.images_dir("gen").name, "gaus_resid", "gaus_model"):
             assert _numbers_in(opened, folder) == [1, 4], folder
 
-    def test_a_missing_array_is_rebuilt_from_its_source_alone(self, workspace, las_estimator, opened):
+    @pytest.mark.parametrize("missing, folder, rebuilt", [
+        ("model_images", "gaus_model", {"model_images", "model_peak_fluxes"}),
+        ("las_prompts", "images", {"images", "peak_pixels", "peak_flux_prompts", "las_prompts"}),
+    ])
+    def test_a_missing_array_is_rebuilt_from_its_source_alone(self, missing, folder, rebuilt, workspace, las_estimator,
+                                                              opened):
         """
-        Test that an array missing from a cache is rebuilt by reading only its own source, for the cached images,
-        leaving every other cached array as it was.
+        Test that an array missing from a cache (as from a cache made before the array existed) is rebuilt by reading
+        only its own source, each cached image's file once, which rewrites that source's arrays and leaves every other
+        cached array as it was.
         """
         _write_run("gen", [1, 2, 3])
         ImageDataArrays(run="gen").cache_all()
         cache_dir = paths.cache_dir("gen")
-        (cache_dir / "model_images.npy").unlink()
-        unchanged = {file.name: file.stat().st_mtime_ns for file in cache_dir.iterdir()}
+        (cache_dir / f"{missing}.npy").unlink()
+        unchanged = {file.name: file.stat().st_mtime_ns for file in cache_dir.iterdir()
+                     if file.stem not in rebuilt}
         opened.clear()
 
-        model_images = ImageDataArrays(run="gen").generated_data.model_images
+        _assert_arrays(ImageDataArrays(run="gen").generated_data, [1, 2, 3], generated=True)
 
-        np.testing.assert_allclose(model_images, [_expected(number, True)["model_images"] for number in (1, 2, 3)])
-        assert {file.parent.name for file in opened} == {"gaus_model"}
+        assert {file.parent.name for file in opened} == {folder}
+        assert _numbers_in(opened, folder) == [1, 2, 3]
         assert len(las_estimator) == 1
         assert {name: (cache_dir / name).stat().st_mtime_ns for name in unchanged} == unchanged
 
@@ -410,10 +448,10 @@ class TestDatasetArrays:
 
     def test_cutouts_come_from_the_dataset_file_and_their_pybdsf_outputs_from_dr2(self, workspace):
         """
-        Test that the dataset side holds the dataset file's cutouts, their brightest pixels as peak fluxes and their
-        catalogue LAS, with DR2's PyBDSF values for each, in mJy (mJy/beam), cached in the dataset's cache folder. The
-        cutouts DR2 has no log for are dropped, so of the file's blocks of chunks (two cutouts each), one is read for
-        its second cutout alone, one for none, and one for both.
+        Test that the dataset side holds the dataset file's cutouts, their brightest pixels and catalogue LAS, also as
+        their prompts (the values the model was trained on), with DR2's PyBDSF values for each, in mJy (mJy/beam) and
+        arcsec, cached in the dataset's cache folder. The cutouts DR2 has no log for are dropped, so of the file's
+        blocks of chunks (two cutouts each), one is read for its second cutout alone, one for none, and one for both.
         """
         _write_dataset("clean", [3, 5, 9, 12, 20, 30], chunk_rows=2)
         _write_pybdsf_outputs(paths.DR2, [3, 5, 9, 12, 20, 30])
