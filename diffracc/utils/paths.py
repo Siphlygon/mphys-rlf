@@ -770,6 +770,26 @@ def model_snapshots_dir(name: str, create: bool = False) -> Path:
     return _dir(model_dir(name) / "snapshots", create)
 
 
+def model_convergence_dir(name: str, create: bool = False) -> Path:
+    """
+    The folder of a trained model's convergence check: its chosen snapshots sampled and evaluated against its held-out
+    images (``scripts.snapshot_convergence_sweep``), which names its own files in it.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The convergence folder: ``MODEL_PARENT/<name>/convergence``.
+    """
+    return _dir(model_dir(name) / "convergence", create)
+
+
 def model_split_file(name: str, create: bool = False) -> Path:
     """
     The train/validation split a model was trained on, recorded so evaluation can reuse the exact held-out set.

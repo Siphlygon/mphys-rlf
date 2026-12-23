@@ -3,10 +3,11 @@ A script to evaluate the convergence/training of a diffusion model by sampling i
 comparing them to a held-out real image set.
 
 This script samples from each of several snapshots and runs the evaluation (diffracc.evaluation.evaluate.full_report)
-against a held-out real image set, emitting:
+against a held-out real image set, writing into the model's convergence folder (paths.model_convergence_dir):
 
-* a metric-vs-iteration table (and CSV) - physical KID, plus calibration and memorisation scalars
-* a multi-row PNG contact sheet, one row per snapshot, for the qualitative view alongside the numbers
+* metrics.csv - a metric-vs-iteration table: physical KID, plus calibration and memorisation scalars
+* reports.json - each snapshot's full report
+* contact_sheet.png - a multi-row contact sheet, one row per snapshot, for the qualitative view alongside the numbers
 
 Note:
 * with ema_rate=0.9999 the EMA averages over ~10,000 iterations, so adjacent late snapshots are smoothed toward each
@@ -28,7 +29,6 @@ import numpy as np
 import torch
 
 from ..data import pixel_transforms as pxt
-from ..data.datasets import ImagePathDataset
 from ..data.splits import load_split
 from ..evaluation.evaluate import full_report
 from ..model import diffusion
@@ -135,61 +135,51 @@ def _load_reference_cutouts(dataset_path: Path,
 
 
 def _build_context(config,
-                   dataset_path: Path,
+                   record: TrainingRecord,
                    peak_phys: np.ndarray,
-                   las_phys: np.ndarray,
-                   images_key: str = "images") -> np.ndarray | None:
+                   las_phys: np.ndarray) -> np.ndarray | None:
     """
     Map physical (peak, LAS) prompts into the model's standardised context space, returning the (N, context_dim) matrix
     in the column order the model's config records, or `None` for an unconditional model (no context columns).
 
-    The peak-flux and LAS standardisation transforms are fit on the full dataset, exactly as training did, so the
-    prompts land in the same ~N(0, 1) space as the model was trained on. Reusing that static method keeps the fit
-    identical without pulling in the bdsf-backed generation pipeline.
+    Each prompt goes through the transform fitted to that value when the model was trained, as its training record
+    holds it, so the prompts land in the same space the model was trained on.
 
     Parameters
     ----------
     config : ModelConfig
         The trained model's config; `config.context` gives the context column order.
-    dataset_path : Path
-        Path to the HDF5 dataset whose full-dataset peak/LAS the transforms are fit on.
+    record : TrainingRecord
+        The model's training record, holding the transform fitted to each value the model is conditioned on.
     peak_phys : np.ndarray
         Physical peak-flux prompts (Jy/beam), length N.
     las_phys : np.ndarray
         Physical LAS prompts (arcsec), length N.
-    images_key : str, optional
-        The images dataset key, by default "images".
 
     Returns
     -------
     np.ndarray | None
         The (N, context_dim) float32 context, or `None` if the model has no context columns.
+
+    Raises
+    ------
+    ValueError
+        If the model is conditioned on a value other than peak flux and LAS, or its training record has no transform
+        for one of its context columns.
     """
     context_cols = list(getattr(config, "context", []) or [])
     if not context_cols:
         return None
 
+    prompts = {_PEAK_KEY: peak_phys, _LAS_KEY: las_phys}
     columns = []
-    with h5py.File(dataset_path, "r") as f:
-        for col in context_cols:
-            if col == _PEAK_KEY:
-                # Per-image physical max over the full dataset, chunked so the fit never holds the whole ~GB stack.
-                imgs = f[images_key]
-                total = imgs.shape[0]
-                peaks = np.empty(total, dtype=np.float64)
-                step = 4096
-                for s in range(0, total, step):
-                    block = np.asarray(imgs[s:s + step], dtype=np.float32)
-                    peaks[s:s + block.shape[0]] = block.reshape(block.shape[0], -1).max(axis=1)
-                _, transform = ImagePathDataset._power_transform(torch.tensor(peaks))
-                prompt = peak_phys
-            elif col == _LAS_KEY:
-                las_fit = np.ascontiguousarray(f["cat_info"][:]["LAS"], dtype=np.float64)
-                _, transform = ImagePathDataset._power_transform(torch.tensor(las_fit))
-                prompt = las_phys
-            else:
-                raise ValueError(f"Unhandled context column {col!r}; known columns are {_PEAK_KEY!r} and {_LAS_KEY!r}.")
-            columns.append(transform.transform(np.asarray(prompt, np.float64).reshape(-1, 1))[:, 0])
+    for col in context_cols:
+        if col not in prompts:
+            raise ValueError(f"Unhandled context column {col!r}; known columns are {_PEAK_KEY!r} and {_LAS_KEY!r}.")
+        if col not in record.context_transforms:
+            raise ValueError(f"The model is conditioned on {col!r}, but its training record has no transform for it "
+                             f"(it has {list(record.context_transforms)}).")
+        columns.append(record.context_transforms[col].transform(np.asarray(prompts[col], np.float64)))
     return np.stack(columns, axis=1).astype(np.float32)
 
 
@@ -208,11 +198,6 @@ def _sample_snapshot(model_name: str,
     differences between rows reflect the model's training progress rather than sampling or prompt variance.
 
     Parameters
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model_dir = paths.model_dir(model_name)
-
-    available = _available_snapshots(model_dir)
-    chosen = sorted(set(snapshots))
     ----------
     model_name : str
         The model name.
@@ -309,8 +294,6 @@ def sweep_snapshots(model_name: str,
         Mapping of snapshot iteration -> the full_report dict for that snapshot.
     """
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    model_dir = paths.model_dir(model_name)
-
     available = _available_snapshots(model_name)
     chosen = sorted(set(snapshots))
     missing = [it for it in chosen if it not in available]
@@ -325,14 +308,16 @@ def sweep_snapshots(model_name: str,
             "Prefer wider spacing for a convergence check."
         )
 
-    train_idx, val_idx, recorded_dataset = load_split(paths.model_split_file(model_name))
-    dataset_path = Path(recorded_dataset)
+    # The dataset the model was trained on, as its training record names it, and the split it was trained with
+    record = TrainingRecord.load(model_name)
+    dataset_path = paths.dataset_h5(record.dataset)
+    train_idx, val_idx, _ = load_split(paths.model_split_file(model_name))
     real, peak, las, _ = _load_reference_cutouts(dataset_path, val_idx, n, seed)
 
-    # The context columns are a property of the model, not the snapshot, so build the shared prompts (fitting the
-    # standardisation transforms on the full dataset) once, then reuse the same prompts and latents for every snapshot.
+    # The context columns are a property of the model, not the snapshot, so build the shared prompts (through the
+    # transforms in the model's training record) once, then reuse the same prompts and latents for every snapshot.
     config = ModelConfig.from_preset(paths.model_config_file(model_name))
-    context = _build_context(config, dataset_path, peak, las)
+    context = _build_context(config, record, peak, las)
     prompted_peak = peak if context is not None else None  # calibration needs the physical peak we conditioned on
     if context is None:
         logger.info("Model is unconditional (no context columns) - sampling without prompts; calibration disabled.")
@@ -366,9 +351,10 @@ def sweep_snapshots(model_name: str,
             )
             reports[snapshot_iter] = {"evaluation_error": f"{type(exc).__name__}: {exc}"}
 
-    _write_table(reports, model_dir / f"convergence_{model_name}.csv")
-    _write_report_json(reports, model_dir / f"convergence_{model_name}.json")
-    _plot_contact_sheet(sampled, reports, model_name, model_dir / f"convergence_{model_name}.png")
+    convergence_dir = paths.model_convergence_dir(model_name, create=True)
+    _write_table(reports, convergence_dir / "metrics.csv")
+    _write_report_json(reports, convergence_dir / "reports.json")
+    _plot_contact_sheet(sampled, reports, model_name, convergence_dir / "contact_sheet.png")
     return reports
 
 

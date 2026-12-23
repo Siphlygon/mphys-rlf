@@ -365,6 +365,7 @@ class TestDatasetsAndModels:
         assert paths.model_config_file(name) == folder / "config.json"
         assert paths.model_parameters_file(name) == folder / "parameters.pt"
         assert paths.model_snapshots_dir(name) == folder / "snapshots"
+        assert paths.model_convergence_dir(name) == folder / "convergence"
         assert paths.model_split_file(name) == folder / "split.npz"
         assert paths.model_training_file(name) == folder / "training.json"
         assert paths.model_train_losses_file(name) == folder / "losses_train.csv"

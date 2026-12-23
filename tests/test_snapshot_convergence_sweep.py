@@ -1,10 +1,11 @@
 """
 Unit tests for diffracc/scripts/snapshot_convergence_sweep.py.
 
-Covered here: snapshot discovery/selection, the metric-vs-iteration table, JSON serialisation, and the held-out
-reference loading / real-marginal conditioning (against a synthetic dataset). Actually running sweep_snapshots()
-end-to-end needs a real model, GPU sampling and the source-finder-backed evaluation suite, so that path is exercised on
-the cluster rather than in unit tests (mirroring how tests/test_trainer.py treats the training loop).
+Covered here: snapshot discovery/selection, the metric-vs-iteration table, JSON serialisation, the held-out
+reference loading / real-marginal conditioning (against a synthetic dataset), and sweep_snapshots()'s own orchestration,
+with the model's sampling and the evaluation suite faked. Actually sampling a real model and running the
+source-finder-backed evaluation needs a GPU and a trained model, so that path is exercised on the cluster rather than in
+unit tests (mirroring how tests/test_trainer.py treats the training loop).
 """
 import json
 import types
@@ -13,9 +14,15 @@ import h5py
 import numpy as np
 import pytest
 
-from diffracc.data.datasets import ImagePathDataset
+from diffracc.model.training_record import TrainingRecord
 from diffracc.scripts import snapshot_convergence_sweep as scs
 from diffracc.utils import paths
+from diffracc.utils.power_transform import PowerTransform
+
+
+# The transforms a model's training record holds for its peak-flux and LAS context values
+_PEAK_TRANSFORM = PowerTransform(lmbda=-0.06, mean=-5.9, scale=2.6)
+_LAS_TRANSFORM = PowerTransform(lmbda=0.2, mean=4.5, scale=1.3)
 
 
 def _make_dataset(path, n=200, h=8, w=8, seed=0):
@@ -163,36 +170,106 @@ class TestLoadReference:
 
 
 class TestBuildContext:
-    """_build_context maps physical prompts into the model's standardised context, fit on the full dataset."""
+    """
+    _build_context maps physical prompts into the model's standardised context, through the transforms in its training
+    record.
+    """
 
-    def test_matches_full_dataset_fit_in_column_order(self, tmp_path):
-        """Columns equal ImagePathDataset._power_transform (fit on the full dataset, as training does), in config order."""
-        import torch
-        path, _, _ = _make_dataset(tmp_path / "d.h5", n=250, seed=4)
+    @staticmethod
+    def _record(context_transforms):
+        """A training record holding the transforms given."""
+        return TrainingRecord(dataset="tiny", n_images=10, effective_batch_size=4, pixel_transform=None,
+                              context_transforms=context_transforms)
+
+    def test_prompts_go_through_the_recorded_transforms_in_column_order(self):
+        """
+        Test that each prompt is mapped by the transform its training record holds for that column, and that the
+        columns follow the order the model's config gives, whatever the record's order.
+        """
         peak = np.array([0.5, 1.0, 5.0])
         las = np.array([10.0, 30.0, 90.0])
         cfg = types.SimpleNamespace(context=[scs._LAS_KEY, scs._PEAK_KEY])
-        ctx = scs._build_context(cfg, path, peak, las)
+        record = self._record({scs._PEAK_KEY: _PEAK_TRANSFORM, scs._LAS_KEY: _LAS_TRANSFORM})
 
-        with h5py.File(path, "r") as f:
-            imgs = np.asarray(f["images"][:], dtype=np.float32)
-            las_full = np.ascontiguousarray(f["cat_info"][:]["LAS"], dtype=np.float64)
-        peaks_full = imgs.reshape(imgs.shape[0], -1).max(axis=1).astype(np.float64)
-        _, peak_ref = ImagePathDataset._power_transform(torch.tensor(peaks_full))
-        _, las_ref = ImagePathDataset._power_transform(torch.tensor(las_full))
+        ctx = scs._build_context(cfg, record, peak, las)
 
         assert ctx.shape == (3, 2) and ctx.dtype == np.float32
-        np.testing.assert_allclose(ctx[:, 0], las_ref.transform(las.reshape(-1, 1))[:, 0], rtol=1e-6)
-        np.testing.assert_allclose(ctx[:, 1], peak_ref.transform(peak.reshape(-1, 1))[:, 0], rtol=1e-6)
+        np.testing.assert_allclose(ctx[:, 0], _LAS_TRANSFORM.transform(las), rtol=1e-6)
+        np.testing.assert_allclose(ctx[:, 1], _PEAK_TRANSFORM.transform(peak), rtol=1e-6)
 
-    def test_unconditional_returns_none(self, tmp_path):
+    def test_unconditional_returns_none(self):
         """A model with no context columns samples unconditionally (context None)."""
-        path, _, _ = _make_dataset(tmp_path / "d.h5", n=120, seed=5)
-        assert scs._build_context(types.SimpleNamespace(context=[]), path, np.array([1.0]), np.array([1.0])) is None
+        cfg = types.SimpleNamespace(context=[])
+        assert scs._build_context(cfg, self._record({}), np.array([1.0]), np.array([1.0])) is None
 
-    def test_unknown_column_raises(self, tmp_path):
+    def test_unknown_column_raises(self):
         """An unrecognised context column is a hard error, not a silent miscalibration."""
-        path, _, _ = _make_dataset(tmp_path / "d.h5", n=120, seed=6)
         cfg = types.SimpleNamespace(context=["something_else"])
         with pytest.raises(ValueError, match="Unhandled context column"):
-            scs._build_context(cfg, path, np.array([1.0]), np.array([1.0]))
+            scs._build_context(cfg, self._record({"something_else": _LAS_TRANSFORM}), np.array([1.0]),
+                               np.array([1.0]))
+
+    def test_column_without_a_recorded_transform_raises(self):
+        """A context column the training record has no transform for is a hard error, not a refit."""
+        cfg = types.SimpleNamespace(context=[scs._PEAK_KEY, scs._LAS_KEY])
+        with pytest.raises(ValueError, match="no transform for it"):
+            scs._build_context(cfg, self._record({scs._PEAK_KEY: _PEAK_TRANSFORM}), np.array([1.0]),
+                               np.array([1.0]))
+
+
+@pytest.fixture
+def faked_sweep(workspace, monkeypatch):
+    """
+    Fake everything sweep_snapshots() calls out to for the model "mymodel": its snapshots, its split (which records its
+    dataset at a path elsewhere, as a split written on another machine does), the held-out reference, its config and
+    prompts, sampling and the evaluation suite. Returns the dataset paths the reference was loaded from.
+    """
+    loaded_from = []
+
+    def load_reference_cutouts(dataset_path, idx, n, seed):
+        loaded_from.append(dataset_path)
+        return np.ones((2, 8, 8), np.float32), np.array([1.0, 2.0]), np.array([10.0, 20.0]), np.arange(2)
+
+    monkeypatch.setattr(scs, "_available_snapshots", lambda model_name: [1000, 50000])
+    monkeypatch.setattr(scs, "load_split",
+                        lambda path: (np.arange(8), np.arange(8, 10), "/elsewhere/datasets/tiny/dataset.h5"))
+    monkeypatch.setattr(scs, "_load_reference_cutouts", load_reference_cutouts)
+    monkeypatch.setattr(scs, "ModelConfig",
+                        types.SimpleNamespace(from_preset=lambda path: types.SimpleNamespace(context=[scs._PEAK_KEY])))
+    monkeypatch.setattr(scs, "_build_context", lambda config, *args: np.zeros((2, 1), np.float32))
+    monkeypatch.setattr(scs, "_sample_snapshot", lambda *args, **kwargs: np.zeros((2, 8, 8), np.float32))
+    monkeypatch.setattr(scs, "full_report", lambda *args, **kwargs: {"physical_distribution": {"physical_kid": 0.1}})
+    TrainingRecord(dataset="tiny", n_images=10, effective_batch_size=4, pixel_transform=None,
+                   context_transforms={scs._PEAK_KEY: _PEAK_TRANSFORM}).save("mymodel")
+    return loaded_from
+
+
+class TestSweepSnapshots:
+    """Tests for sweep_snapshots()'s own orchestration, with sampling and evaluation faked (the faked_sweep fixture)."""
+
+    def test_writes_its_outputs_into_the_model_convergence_folder(self, faked_sweep):
+        """
+        Test that the sweep writes its table, its reports and its contact sheet, under fixed names, into the model's
+        convergence folder, and nothing named for the model into the model's folder.
+        """
+        scs.sweep_snapshots("mymodel", [1000, 50000])
+
+        convergence = paths.model_convergence_dir("mymodel")
+        assert sorted(f.name for f in convergence.iterdir()) == ["contact_sheet.png", "metrics.csv", "reports.json"]
+        assert set(json.loads((convergence / "reports.json").read_text(encoding="utf-8"))) == {"1000", "50000"}
+        assert not list(paths.model_dir("mymodel").glob("convergence_*"))
+
+    def test_reads_the_dataset_its_training_record_names(self, faked_sweep):
+        """
+        Test that the held-out reference is read from the dataset the model's training record names, found through
+        paths.py, not from the path its split file recorded when the model was trained.
+        """
+        scs.sweep_snapshots("mymodel", [1000, 50000])
+
+        assert faked_sweep == [paths.dataset_h5("tiny")]
+
+    def test_memorisation_compares_against_the_same_dataset(self, faked_sweep):
+        """Test that the memorisation check reads the train partition from the same dataset as the reference."""
+        scs.sweep_snapshots("mymodel", [1000, 50000], check_memorisation=True)
+
+        assert faked_sweep == [paths.dataset_h5("tiny")] * 2
