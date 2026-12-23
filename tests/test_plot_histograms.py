@@ -101,6 +101,7 @@ class TestHistogramPlotterSetUpFigure:
         """
         plotter = HistogramPlotter("gen", "clean", bin_count=10)
         assert plotter.run == "gen"
+        assert plotter.dataset == "clean"
         assert plotter.train_data_path == paths.dataset_h5("clean")
         assert plotter.bin_count == 10
 
@@ -109,10 +110,10 @@ class TestHistogramPlotterSetUpFigure:
 class TestHistogramPlotterPlotHistograms:
     """Tests for the plot_histograms method of the HistogramPlotter class."""
 
-    def test_runs_without_error_and_saves_a_figure_named_for_the_run(self, monkeypatch, tmp_path, workspace):
+    def test_runs_without_error_and_saves_a_figure_named_for_the_dataset(self, monkeypatch, tmp_path, workspace):
         """
-        Test that the plot_histograms method runs without error and saves a figure, named for the run, to the current
-        directory.
+        Test that the plot_histograms method runs without error and saves a figure, named for the dataset, in the run's
+        plots folder, and nothing in the current directory.
         """
         rng = np.random.default_rng(0)
         for name in ("generated", paths.DR2):
@@ -124,7 +125,8 @@ class TestHistogramPlotterPlotHistograms:
 
         HistogramPlotter("generated", "clean").plot_histograms()
 
-        assert (tmp_path / "hist_generated.png").exists()
+        assert (paths.run_plots_dir("generated") / "histograms_clean.png").exists()
+        assert not list(tmp_path.glob("*.png"))
 
     def test_computes_missing_arrays_from_each_sides_own_images(self, monkeypatch, tmp_path, workspace):
         """

@@ -39,7 +39,7 @@ def plot_peak_vs_model_flux(run: str, dataset: str):
     plt.xticks(xticks)
     plt.yticks(yticks)
     plt.legend(markerscale=100)
-    plt.savefig(f'peak_vs_model_flux_{run}.png')
+    plt.savefig(paths.run_plots_dir(run, create=True) / f'peak_vs_model_flux_{dataset}.png')
     plt.show()
 
 

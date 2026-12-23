@@ -547,6 +547,27 @@ def cache_dir(run: str, create: bool = False) -> Path:
     return _dir(_run_or_dr2_dir(run) / "cache", create)
 
 
+def run_plots_dir(run: str, create: bool = False) -> Path:
+    """
+    The folder of the plots made from a run's images and their PyBDSF outputs, alone or beside a training dataset's
+    DR2 cutouts. Each plot names its own file in it. The completeness and RLF plots are in their own folders
+    (completeness_plot_file, rlf_plot_file).
+
+    Parameters
+    ----------
+    run : str
+        A run name.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The plots folder: ``RUN_PARENT/<run>/plots``.
+    """
+    return _dir(run_dir(run) / "plots", create)
+
+
 # ---------- DATASETS ----------
 def dataset_dir(name: str, create: bool = False) -> Path:
     """

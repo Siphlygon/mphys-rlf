@@ -9,14 +9,14 @@ from ..utils import paths
 
 def main(args):
     """
-    Main function to compare conditioned peak fluxes with image peak fluxes.
+    Main function to compare a run's conditioned peak fluxes with its images' peak fluxes.
 
     Parameters
     ----------
     args : argparse.Namespace
-        Command-line arguments containing the subdirectory path.
+        Command-line arguments: the run whose images are compared.
     """
-    img_directory = paths.images_dir(args.subdir)
+    img_directory = paths.images_dir(args.run)
 
     peak_fluxes_conditioned = []
     peak_fluxes_from_imgs = []
@@ -32,7 +32,7 @@ def main(args):
     if not peak_fluxes_from_imgs:
         raise RuntimeError(f"No FITS files found in {img_directory}")
 
-    plt.scatter(peak_fluxes_conditioned, peak_fluxes_from_imgs, s=0.01, label=args.subdir)
+    plt.scatter(peak_fluxes_conditioned, peak_fluxes_from_imgs, s=0.01, label=args.run)
 
     min_peakflux = min(np.min(peak_fluxes_conditioned), np.min(peak_fluxes_from_imgs))
     max_peakflux = max(np.max(peak_fluxes_conditioned), np.max(peak_fluxes_from_imgs))
@@ -47,13 +47,13 @@ def main(args):
     plt.xscale('log')
     plt.yscale('log')
     plt.legend()
-    plt.savefig('peak_flux_conditioning.png')
+    plt.savefig(paths.run_plots_dir(args.run, create=True) / 'peak_flux_conditioning.png')
     plt.show()
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Compare conditioned peak fluxes with image peak fluxes.")
-    parser.add_argument('--subdir', type=str, required=True, help="Subdirectory containing FITS files.")
+    parser.add_argument('run', help="The run whose generated images are compared")
     args = parser.parse_args()
 
     main(args)

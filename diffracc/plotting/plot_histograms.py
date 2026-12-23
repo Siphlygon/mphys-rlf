@@ -104,6 +104,7 @@ class HistogramPlotter:
         """
         self.bin_count = bin_count
         self.run = run
+        self.dataset = dataset
         self.train_data_path = paths.dataset_h5(dataset)
         self.logger = get_logger(__name__, LoggingLevels.DEBUG.value)
 
@@ -218,7 +219,7 @@ class HistogramPlotter:
             for ax in axes:
                 ax.legend()
 
-        plt.savefig( f"hist_{self.run}.png" )
+        plt.savefig( paths.run_plots_dir(self.run, create=True) / f"histograms_{self.dataset}.png" )
         plt.show()
 
 
