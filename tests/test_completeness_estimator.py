@@ -312,6 +312,55 @@ class TestPlotCompleteness:
         finally:
             plt.close("all")
 
+    def _plot(self, ce, **kwargs):
+        """Plot a sigmoid completeness without saving it, returning the plot's axes."""
+        import matplotlib.pyplot as plt
+
+        true_params = [0.0, 5.0, 1.0, 0.0]
+        bin_centers = np.linspace(-1, 1, 10)
+        ce.plot_completeness(bin_centers, sigmoid(bin_centers, *true_params), np.full(10, 0.05), popt=true_params,
+                             **kwargs)
+        return plt.gca()
+
+    def test_shows_shimwells_completeness_on_an_integrated_flux_axis_in_mjy(self, completeness_estimator_factory):
+        """
+        Test that by default the plot shows LoTSS-DR2's completeness (Shimwell et al. 2022) at its flux densities, on
+        the same axis as the run's: integrated flux density, in mJy.
+        """
+        import matplotlib.pyplot as plt
+        from diffracc.completeness.completeness_estimator import SHIMWELL_2022_COMPLETENESS
+
+        try:
+            ax = self._plot(completeness_estimator_factory())
+            shimwell = [line for line in ax.get_lines() if line.get_label() == "Shimwell et al. 2022 (LoTSS-DR2)"]
+            assert len(shimwell) == 1
+            np.testing.assert_array_equal(shimwell[0].get_xydata(), SHIMWELL_2022_COMPLETENESS)
+            assert ax.get_xlabel() == "Integrated Flux Density (mJy)"
+        finally:
+            plt.close("all")
+
+    def test_shimwells_completeness_can_be_left_out(self, completeness_estimator_factory):
+        """Test that with show_shimwell=False, the plot shows the run's completeness alone."""
+        import matplotlib.pyplot as plt
+
+        try:
+            ax = self._plot(completeness_estimator_factory(), show_shimwell=False)
+            assert not any("Shimwell" in line.get_label() for line in ax.get_lines())
+        finally:
+            plt.close("all")
+
+    def test_shimwells_completeness_rises_with_flux_across_figure_16s_range(self):
+        """
+        Test that the values measured from Shimwell et al. 2022's Fig. 16 rise with flux density, as a fraction
+        detected must, within the figure's flux range (0.2 to 1.2 mJy) and between 0 and 1: a check on the values typed.
+        """
+        from diffracc.completeness.completeness_estimator import SHIMWELL_2022_COMPLETENESS
+
+        fluxes, completeness = SHIMWELL_2022_COMPLETENESS.T
+        assert np.all(np.diff(fluxes) > 0) and np.all(np.diff(completeness) > 0)
+        assert 0.2 <= fluxes.min() and fluxes.max() <= 1.2
+        assert 0 <= completeness.min() and completeness.max() <= 1
+
     def test_raises_assertion_error_without_a_fitted_popt(self, completeness_estimator_factory):
         """Test that plot_completeness raises an AssertionError if no fitted popt is provided."""
         ce = completeness_estimator_factory()

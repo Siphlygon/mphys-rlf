@@ -29,6 +29,31 @@ from ..utils.img_data_arrays import ImageDataArrays, ImageSetArrays
 from ..utils.logger import LoggingLevels, get_logger
 from .completeness_io import X_SPACE_LOG10_MJY, CompletenessFit, write_completeness_fit
 
+# LoTSS-DR2's completeness, from Shimwell et al. 2022 (A&A 659, A1), Fig. 16, bottom panel: the fraction of injected
+# sources detected at each integrated flux density, for real point-like sources injected as their deconvolution models.
+# The fraction detected at each flux (blue curve) is what estimate_completeness measures, and deconvolution models are
+# the nearer to the PyBDSF models of generated sources than the top panel's ideal point sources. The paper gives no
+# table, so the values are measured from the figure's pixels, to about 0.005, on the panel's left axis (the one
+# consistent with its completeness above a flux limit). Columns: flux density (mJy), completeness.
+SHIMWELL_2022_COMPLETENESS = np.array([
+    [0.218, 0.016],
+    [0.243, 0.021],
+    [0.270, 0.042],
+    [0.301, 0.070],
+    [0.335, 0.123],
+    [0.373, 0.182],
+    [0.418, 0.269],
+    [0.464, 0.357],
+    [0.517, 0.457],
+    [0.575, 0.544],
+    [0.642, 0.631],
+    [0.714, 0.705],
+    [0.795, 0.766],
+    [0.885, 0.819],
+    [0.986, 0.860],
+    [1.099, 0.896],
+])
+
 
 class CompletenessEstimator:
     """
@@ -228,9 +253,10 @@ class CompletenessEstimator:
                           yerr: np.ndarray,
                           function: Callable = sigmoid,
                           popt: list[float] | np.ndarray | None = None,
-                          save_name: str | Path | None = None):
+                          save_name: str | Path | None = None,
+                          show_shimwell: bool = True):
         """
-        Plot the completeness data points and the fitted function.
+        Plot the completeness data points and the fitted function, with LoTSS-DR2's completeness for comparison.
 
         Parameters
         ----------
@@ -246,6 +272,9 @@ class CompletenessEstimator:
             The fitted parameters for the given function. If None, the function will not be plotted. Defaults to None.
         save_name : str | Path | None, optional
             The file to save the plot to. If None, the plot will not be saved. Defaults to None.
+        show_shimwell : bool, optional
+            Whether to plot LoTSS-DR2's completeness (Shimwell et al. 2022: SHIMWELL_2022_COMPLETENESS) for comparison.
+            Defaults to True.
         """
         assert popt is not None, "You need a fitted completeness function to plot."
 
@@ -262,8 +291,12 @@ class CompletenessEstimator:
         completeness_fit = function(smooth_log_flux, *popt)
         plt.plot(smooth_flux, completeness_fit, color='c', label=f'{function.__name__} fit')
 
+        if show_shimwell:
+            plt.plot(SHIMWELL_2022_COMPLETENESS[:, 0], SHIMWELL_2022_COMPLETENESS[:, 1], marker='p', color='r',
+                     label='Shimwell et al. 2022 (LoTSS-DR2)')
+
         plt.xscale('log')
-        plt.xlabel("Integrated Flux Density (mJy/beam)")
+        plt.xlabel("Integrated Flux Density (mJy)")
         plt.ylabel("Completeness")
         plt.legend()
         if save_name is not None:
