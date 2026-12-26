@@ -233,15 +233,23 @@ class TestInit:
         with pytest.raises(ValueError, match="needs a run, a dataset, or both"):
             ImageDataArrays()
 
-    def test_a_side_not_named_is_none_and_nothing_is_read(self, workspace):
+    @pytest.mark.parametrize("named, side, other_side, error", [
+        ({"run": "gen"}, "generated_data", "dataset_data", "no dataset side: .* not given a dataset"),
+        ({"dataset": "clean"}, "dataset_data", "generated_data", "no generated side: .* not given a run"),
+    ])
+    def test_only_the_side_named_can_be_used_and_nothing_is_read(self, workspace, named, side, other_side, error):
         """
-        Test that giving only a run sets up its side and leaves the dataset side None, without reading or caching
-        anything: the run here has no files at all.
+        Test that giving only a run, or only a dataset, sets up its side, the same one each time it is used, while using
+        the other raises, saying what was not given. Nothing is read or cached: neither name has any files here.
         """
-        data = ImageDataArrays(run="gen")
-        assert isinstance(data.generated_data, ImageSetArrays)
-        assert data.dataset_data is None
+        data = ImageDataArrays(**named)
+
+        assert isinstance(getattr(data, side), ImageSetArrays)
+        assert getattr(data, side) is getattr(data, side)
+        with pytest.raises(ValueError, match=error):
+            getattr(data, other_side)
         assert not paths.cache_dir("gen").exists()
+        assert not paths.dataset_cache_dir("clean").exists()
 
 
 class TestCacheDir:

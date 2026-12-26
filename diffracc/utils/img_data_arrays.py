@@ -298,8 +298,38 @@ class ImageDataArrays:
         self.mmap_mode = mmap_mode
 
         # A side not named has no arrays, so its PyBDSF outputs and files need not exist
-        self.generated_data = ImageSetArrays(partial(self._fetch, run)) if run is not None else None
-        self.dataset_data = ImageSetArrays(partial(self._fetch, paths.DR2)) if dataset is not None else None
+        self._generated_data = ImageSetArrays(partial(self._fetch, run)) if run is not None else None
+        self._dataset_data = ImageSetArrays(partial(self._fetch, paths.DR2)) if dataset is not None else None
+
+
+    @property
+    def generated_data(self) -> ImageSetArrays:
+        """
+        The arrays of the run's generated images.
+
+        Raises
+        ------
+        ValueError
+            If no run was given.
+        """
+        if self._generated_data is None:
+            raise ValueError('There is no generated side: ImageDataArrays was not given a run')
+        return self._generated_data
+
+
+    @property
+    def dataset_data(self) -> ImageSetArrays:
+        """
+        The arrays of the training dataset's DR2 cutouts.
+
+        Raises
+        ------
+        ValueError
+            If no dataset was given.
+        """
+        if self._dataset_data is None:
+            raise ValueError('There is no dataset side: ImageDataArrays was not given a dataset')
+        return self._dataset_data
 
 
     def cache_all(self) -> None:
