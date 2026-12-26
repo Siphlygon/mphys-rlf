@@ -1,12 +1,10 @@
-"""Unit tests for diffracc/dataset_prep/fit_pixel_transform.py."""
-from pathlib import Path
-
+"""Unit tests for diffracc/data/fit_pixel_transform.py."""
 import h5py
 import numpy as np
 import pytest
 
 from diffracc.data import pixel_transforms as pxt
-from diffracc.dataset_prep.fit_pixel_transform import _build_argument_parser, _load_images, fit_and_report
+from diffracc.data.fit_pixel_transform import _build_argument_parser, _load_images, fit_and_report
 from diffracc.utils import paths
 
 
@@ -76,64 +74,62 @@ class TestFitAndReport:
     """Tests for the fit_and_report() function in fit_pixel_transform.py."""
 
     @pytest.fixture
-    def dataset_path(self, tmp_path, workspace):
+    def dataset(self, workspace):
         """
-        Fixture to create a temporary HDF5 dataset of images for testing fit_and_report(). Every paths.py location points
-        at a temporary workspace (see the workspace fixture), so a transform saved by default never reaches the real
-        datasets folder.
+        Fixture to create a small training dataset for testing fit_and_report(), giving its name. Every paths.py
+        location points at a temporary workspace (see the workspace fixture), so neither the dataset nor a transform
+        saved by default reaches the real datasets folder.
         """
         rng = np.random.default_rng(0)
         # Background noise plus a handful of bright pixels to give the asinh fit something to compress.
         images = rng.normal(loc=0.0, scale=0.02, size=(50, 20, 20)).astype(np.float32)
         images[:, 10, 10] = rng.uniform(0.5, 5.0, size=50).astype(np.float32)
-        path = tmp_path / "dataset.h5"
-        _write_images_h5(path, images)
-        return path
+        _write_images_h5(paths.dataset_h5("tiny", create=True), images)
+        return "tiny"
 
-    def test_fits_asinh_transform_and_achieves_target_sigma_data(self, dataset_path):
+    def test_fits_asinh_transform_and_achieves_target_sigma_data(self, dataset):
         """Test that fit_and_report() fits an asinh transform and achieves the target sigma_data."""
-        transform = fit_and_report(dataset_path, kind="asinh", sigma_data=0.5, sample_images=0)
+        transform = fit_and_report(dataset, kind="asinh", sigma_data=0.5, sample_images=0)
 
         assert isinstance(transform, pxt.GlobalAsinhScale)
 
-    def test_saves_as_the_datasets_pixel_transform_by_default(self, dataset_path):
+    def test_saves_as_the_datasets_pixel_transform_by_default(self, dataset):
         """
-        Test that with no output given, the transform is saved as the dataset's pixel transform in paths.py, making its
-        folder if needed, rather than beside the dataset file.
+        Test that with no output given, the transform is saved as the named dataset's pixel transform in paths.py, where
+        training reads it.
         """
-        fit_and_report(dataset_path, kind="linear", sigma_data=0.5, sample_images=0)
+        fit_and_report(dataset, kind="linear", sigma_data=0.5, sample_images=0)
 
-        assert paths.dataset_pixel_transform(paths.dataset_name(dataset_path)).exists()
-        assert [p.name for p in dataset_path.parent.iterdir() if p.suffix == ".json"] == []
+        assert paths.dataset_pixel_transform(dataset).exists()
 
-    def test_fits_linear_transform(self, dataset_path):
+    def test_fits_linear_transform(self, dataset):
         """Test that fit_and_report() fits a linear transform when requested."""
-        transform = fit_and_report(dataset_path, kind="linear", sigma_data=0.5, sample_images=0)
+        transform = fit_and_report(dataset, kind="linear", sigma_data=0.5, sample_images=0)
         assert isinstance(transform, pxt.GlobalLinearScale)
 
-    def test_unknown_kind_raises_value_error(self, dataset_path):
+    def test_unknown_kind_raises_value_error(self, dataset):
         """Test that fit_and_report() raises a ValueError when an unknown kind is specified."""
         with pytest.raises(ValueError):
-            fit_and_report(dataset_path, kind="not_a_real_kind", sample_images=0)
+            fit_and_report(dataset, kind="not_a_real_kind", sample_images=0)
 
-    def test_explicit_output_path_is_used(self, dataset_path, tmp_path):
+    def test_explicit_output_path_is_used(self, dataset, tmp_path):
         """Test that fit_and_report() saves the transform to the explicitly specified output path."""
         output = tmp_path / "somewhere_else.json"
 
-        fit_and_report(dataset_path, kind="asinh", sample_images=0, output=output)
+        fit_and_report(dataset, kind="asinh", sample_images=0, output=output)
 
         assert output.exists()
-        assert not paths.dataset_pixel_transform(paths.dataset_name(dataset_path)).exists()
+        assert not paths.dataset_pixel_transform(dataset).exists()
 
-    def test_explicit_beta_is_respected_over_computed_noise(self, dataset_path):
+    def test_explicit_beta_is_respected_over_computed_noise(self, dataset):
         """Test that fit_and_report() respects an explicitly provided beta value over the computed noise."""
-        transform = fit_and_report(dataset_path, kind="asinh", sample_images=0, beta=0.123)
+        transform = fit_and_report(dataset, kind="asinh", sample_images=0, beta=0.123)
         assert transform.beta == pytest.approx(0.123)
 
-    def test_saved_transform_round_trips_via_load(self, dataset_path):
+    def test_saved_transform_round_trips_via_load(self, dataset):
         """Test that the transform saved by fit_and_report() can be loaded back and is of the correct type."""
-        fit_and_report(dataset_path, kind="linear", sigma_data=0.5, sample_images=0)
-        loaded = pxt.load(paths.dataset_pixel_transform(paths.dataset_name(dataset_path)))
+        fit_and_report(dataset, kind="linear", sigma_data=0.5, sample_images=0)
+        loaded = pxt.load(paths.dataset_pixel_transform(dataset))
         assert isinstance(loaded, pxt.GlobalLinearScale)
 
 
@@ -143,8 +139,8 @@ class TestBuildArgumentParser:
     def test_parses_required_dataset_argument(self):
         """Test that the argument parser correctly parses the required --dataset argument and its defaults."""
         parser = _build_argument_parser()
-        args = parser.parse_args(["--dataset", "some/path.h5"])
-        assert args.dataset == Path("some/path.h5")
+        args = parser.parse_args(["--dataset", "tiny"])
+        assert args.dataset == "tiny"
         assert args.kind == "asinh"
         assert args.sigma_data == pytest.approx(0.5)
 
@@ -158,4 +154,4 @@ class TestBuildArgumentParser:
         """Test that the argument parser raises SystemExit when an invalid --kind choice is provided."""
         parser = _build_argument_parser()
         with pytest.raises(SystemExit):
-            parser.parse_args(["--dataset", "x.h5", "--kind", "not_a_real_kind"])
+            parser.parse_args(["--dataset", "tiny", "--kind", "not_a_real_kind"])

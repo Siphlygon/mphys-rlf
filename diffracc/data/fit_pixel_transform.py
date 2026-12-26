@@ -4,14 +4,12 @@ training and sampling.
 
 Example
 -------
-Fit the recommended asinh transform (sigma_data = 0.5) to the cleaned Hardcastle set and save it as that dataset's pixel
-transform, ``paths.dataset_pixel_transform("clean_hardcastle_catalogue")``::
+Fit the recommended asinh transform (sigma_data = 0.5) to a dataset and save it as that dataset's pixel transform,
+``paths.dataset_pixel_transform("snr5_peak500_inclusive_clean")``::
 
-    python -m diffracc.dataset_prep.fit_pixel_transform \
-        --dataset datasets/clean_hardcastle_catalogue.h5 --kind asinh --sigma_data 0.5
+    python -m diffracc.data.fit_pixel_transform --dataset snr5_peak500_inclusive_clean --kind asinh --sigma_data 0.5
 
-The saved file can then be passed to ``TrainDatasetScaled(path, pixel_transform=<json file>)`` and to the ``Sampler``
-via the ``pixel_transform`` setting (both accept the same argument).
+Training reads the transform from there, for a model whose preset names a kind of pixel transform.
 """
 import argparse
 from pathlib import Path
@@ -19,9 +17,9 @@ from pathlib import Path
 import h5py
 import numpy as np
 
-from ..data import pixel_transforms as pxt
 from ..utils import paths
 from ..utils.logger import get_logger
+from . import pixel_transforms as pxt
 
 logger = get_logger("fit_pixel_transform")
 
@@ -57,7 +55,7 @@ def _load_images(dataset_path: Path, key: str, sample_images: int, seed: int) ->
 
 
 def fit_and_report(
-    dataset_path: Path,
+    dataset: str,
     kind: str = "asinh",
     sigma_data: float = 0.5,
     beta: float | None = None,
@@ -72,8 +70,8 @@ def fit_and_report(
     
     Parameters
     ----------
-    dataset_path : Path
-        Path to the HDF5 file containing the training images.
+    dataset : str
+        The name of the training dataset, whose HDF5 file (``paths.dataset_h5``) holds the images.
     kind : str
         Type of pixel transform to fit. Options are "asinh" or "linear". Default is "asinh".
     sigma_data : float
@@ -89,7 +87,7 @@ def fit_and_report(
         Number of images to subsample for fitting. If 0, use all images. Default is 4000.
     output : Path | None
         Path to save the fitted pixel transform JSON file. If ``None``, it is saved as the dataset's pixel transform,
-        ``paths.dataset_pixel_transform(paths.dataset_name(dataset_path))``. Default is ``None``.
+        ``paths.dataset_pixel_transform(dataset)``. Default is ``None``.
     seed : int
         Random seed for reproducibility. Default is 0.
     
@@ -103,7 +101,8 @@ def fit_and_report(
     ValueError
         If an unknown transform kind is specified.
     """
-    logger.info(f"Fitting a {kind} pixel transform to the dataset at {dataset_path}...")
+    dataset_path = paths.dataset_h5(dataset)
+    logger.info(f"Fitting a {kind} pixel transform to the dataset {dataset!r}, at {dataset_path}...")
     logger.info(f"Loading images from key '{key}' with sample size {sample_images} and seed {seed}...")
     imgs = _load_images(dataset_path, key, sample_images, seed)
     finite = imgs[np.isfinite(imgs)]
@@ -134,7 +133,7 @@ def fit_and_report(
     rel_err = roundtrip_err / (np.abs(finite).max() + 1e-30)
 
     logger.info("\n================ pixel transform report ================")
-    logger.info(f"dataset            : {dataset_path}")
+    logger.info(f"dataset            : {dataset}")
     logger.info(f"kind               : {transform.name}")
     logger.info(f"params             : {transform.to_dict()}")
     logger.info(f"raw pooled std     : {raw_std:.4e} Jy/beam")
@@ -157,8 +156,7 @@ def fit_and_report(
     if roundtrip_err > 1e-3 * (np.abs(finite).max() + 1e-30): 
         logger.warning("Round-trip error is larger than expected; check the transform / dtype.")
 
-    out_path = output if output is not None else paths.dataset_pixel_transform(paths.dataset_name(dataset_path),
-                                                                               create=True)
+    out_path = output if output is not None else paths.dataset_pixel_transform(dataset, create=True)
     saved = transform.save(out_path)
     logger.info(f"Saved transform to: {saved}")
     return transform
@@ -174,7 +172,9 @@ def _build_argument_parser() -> argparse.ArgumentParser:
         Configured argument parser for the script.
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dataset", type=Path, required=True, help="Path to the training HDF5 file.")
+    parser.add_argument("--dataset", required=True,
+                        help="The name of the training dataset to fit to: its folder (paths.dataset_dir) holds its "
+                             "images, and the fitted transform is saved there.")
     parser.add_argument("--kind", type=str, default="asinh", choices=["asinh", "linear"],
                         help="Transform type. Default 'asinh'.")
     parser.add_argument("--sigma_data", type=float, default=0.5,
@@ -187,8 +187,8 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sample_images", type=int, default=4000,
                         help="Number of images to subsample for fitting. Default 4000. Use 0 for all.")
     parser.add_argument("--output", type=Path, default=None,
-                        help="The JSON file to save the transform to. Default: the dataset's pixel "
-                             "transform, paths.dataset_pixel_transform(paths.dataset_name(<dataset>)).")
+                        help="The JSON file to save the transform to. Default: the dataset's pixel transform, "
+                             "paths.dataset_pixel_transform(<dataset>).")
     parser.add_argument("--seed", type=int, default=0, help="Random seed. Default 0.")
     return parser
 
@@ -196,7 +196,7 @@ def _build_argument_parser() -> argparse.ArgumentParser:
 if __name__ == "__main__":
     args = _build_argument_parser().parse_args()
     fit_and_report(
-        dataset_path=args.dataset,
+        dataset=args.dataset,
         kind=args.kind,
         sigma_data=args.sigma_data,
         beta=args.beta,
