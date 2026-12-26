@@ -313,11 +313,12 @@ class TestDR2:
     """Tests for the DR2 folder constants and the files placed in them."""
 
     def test_dr2_folders(self):
-        """Test that the catalogues and download bookkeeping sit in surveys/dr2/, and the files derived from the
-        downloads in datasets/preprocessing/dr2/."""
+        """Test that the catalogues, their plots and the download bookkeeping sit in surveys/dr2/, and the files derived
+        from the downloads in datasets/preprocessing/dr2/."""
         assert paths.DR2_PARENT == paths.SURVEY_PARENT / paths.DR2
         assert paths.CATALOGUE_PARENT == paths.DR2_PARENT / "catalogues"
         assert paths.DOWNLOAD_PARENT == paths.DR2_PARENT / "download"
+        assert paths.DR2_PLOTS_PARENT == paths.DR2_PARENT / "plots"
         assert paths.PREPROCESSING_PARENT == paths.DATASET_PARENT / "preprocessing" / paths.DR2
 
     def test_each_file_sits_in_the_folder_for_its_role(self):
@@ -343,13 +344,15 @@ class TestDatasetsAndModels:
     """Tests for the dataset file functions and the model folder and file functions."""
 
     def test_dataset_files(self, workspace):
-        """Test that a dataset's HDF5, cuts summary, pixel transform and cache all sit in its folder under datasets/."""
+        """Test that a dataset's HDF5, cuts summary, pixel transform, plots and cache all sit in its folder under
+        datasets/."""
         name = "snr5_peak500_inclusive_clean"
         folder = workspace / "datasets" / name
         assert paths.dataset_dir(name) == folder
         assert paths.dataset_h5(name) == folder / "dataset.h5"
         assert paths.dataset_cuts(name) == folder / "cuts.txt"
         assert paths.dataset_pixel_transform(name) == folder / "pixel_transform.json"
+        assert paths.dataset_plots_dir(name) == folder / "plots"
         assert paths.dataset_cache_dir(name) == folder / "cache"
 
     def test_dataset_name_inverts_dataset_h5(self, workspace):

@@ -191,6 +191,7 @@ def workspace(tmp_path, monkeypatch):
         "STORAGE_PARENT": root,
         "SURVEY_PARENT": root / "surveys",
         "DR2_PARENT": root / "surveys" / "dr2",
+        "DR2_PLOTS_PARENT": root / "surveys" / "dr2" / "plots",
         "DATASET_PARENT": root / "datasets",
         "PREPROCESSING_PARENT": root / "datasets" / "preprocessing" / "dr2",
         "MODEL_PARENT": root / "models",

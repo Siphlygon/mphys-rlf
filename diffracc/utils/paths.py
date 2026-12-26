@@ -66,6 +66,9 @@ DOWNLOAD_ERRORS_PATH = DOWNLOAD_PARENT / "download_errors.log"
 STRIPPED_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-release-v1.2-LM_opt_mass_stripped.fits"
 CUTOUT_QUALITY_FLAGS_PATH = PREPROCESSING_PARENT / "cutout_quality_flags.csv"
 
+# The folder of the plots made from the DR2 catalogues. Each plot names its own file in it.
+DR2_PLOTS_PARENT = DR2_PARENT / "plots"
+
 # CUTOUTS_PATH (the DR2 cutouts) is defined at the bottom of this file, through the location functions.
 
 
@@ -594,7 +597,7 @@ def run_plots_dir(run: str, create: bool = False) -> Path:
 def dataset_dir(name: str, create: bool = False) -> Path:
     """
     A training dataset's folder: its HDF5 file, its cuts summary, the preprocessing and cosmology settings frozen for
-    it, its pixel transform and its cache.
+    it, its pixel transform, its plots and its cache.
 
     Parameters
     ----------
@@ -693,6 +696,25 @@ def dataset_pixel_transform(name: str, create: bool = False) -> Path:
         The pixel transform JSON file path: ``DATASET_PARENT/<name>/pixel_transform.json``.
     """
     return _file(dataset_dir(name) / "pixel_transform.json", create)
+
+
+def dataset_plots_dir(name: str, create: bool = False) -> Path:
+    """
+    The folder of the plots made from a training dataset alone. Each plot names its own file in it.
+
+    Parameters
+    ----------
+    name : str
+        The dataset name.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The plots folder: ``DATASET_PARENT/<name>/plots``.
+    """
+    return _dir(dataset_dir(name) / "plots", create)
 
 
 def dataset_cache_dir(name: str, create: bool = False) -> Path:
