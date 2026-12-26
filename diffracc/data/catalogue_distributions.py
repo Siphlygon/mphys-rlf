@@ -8,6 +8,7 @@ the distributions and compute basic statistics of the values.
 Only RMS and LAS distributions are used elsewhere in the program, but the other distributions are provided for easy
 visualisation.
 """
+import argparse
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -403,27 +404,26 @@ class PeakFluxDistribution(_CatalogueColumnDistribution):
 
 class PeakPixDistribution(CatalogueDistribution):
     """
-    A class to model the distribution of peak pixel values of cutouts of resolved sources from the Hardcastle catalogue.
+    A class to model the distribution of peak pixel values of the cutouts in a training dataset.
     """
     def __init__(self,
+                 dataset: str,
                  bin_num: int = 100,
-                 path: Path | str = paths.DATASET_PATH_H5,
                  percentage_threshold: float = 0.80):
         """
-        Initialises the PeakPixDistribution by extracting peak pixel values from cutout images of the Hardcastle
-        catalogue, applying a threshold to retain a certain percentage of the data, fitting a histogram to these values,
+        Initialises the PeakPixDistribution by extracting peak pixel values from the cutout images of a training
+        dataset, applying a threshold to retain a certain percentage of the data, fitting a histogram to these values,
         and creating a random variable distribution.
 
         Parameters
         ----------
+        dataset : str
+            The name of the training dataset, whose HDF5 file (`paths.dataset_h5`) holds the cutout images.
         bin_num : int, optional
             The number of bins for the histogram. Defaults to 100.
-        path : Path | str, optional
-            The path to the preprocessed data file containing the cutout images. By default `paths.DATASET_PATH_H5`.
         percentage_threshold : float, optional
             The percentage of data to retain after filtering. Defaults to 0.80.
         """
-        self.path = path
         self.percentage_threshold = percentage_threshold
 
         # todo: consider having fits to a log distribution instead, as flux values are lognormally distributed
@@ -434,7 +434,7 @@ class PeakPixDistribution(CatalogueDistribution):
             value_name="Peak Pixel",
             units="mJy/beam",
             use_catalogue=False,
-            data_path=self.path
+            data_path=paths.dataset_h5(dataset)
         )
 
     def _extract_raw_values(self) -> np.ndarray:
@@ -499,12 +499,30 @@ class RedshiftDistribution(_CatalogueColumnDistribution):
         )
 
 
+def _build_argument_parser() -> argparse.ArgumentParser:
+    """
+    Builds the argument parser for the command-line interface, which plots every distribution.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        The argument parser with the defined command-line arguments and their descriptions.
+    """
+    parser = argparse.ArgumentParser(description="Plot the distributions of the Hardcastle catalogue's properties, and "
+                                                 "of the peak pixel values in a training dataset.")
+    parser.add_argument("--dataset", required=True,
+                        help="The name of the training dataset to take the peak pixel values from (paths.dataset_dir).")
+    return parser
+
+
 if __name__ == "__main__":
+    args = _build_argument_parser().parse_args()
+
     # The top-level completeness settings, read without freezing, since this only plots the distributions
     rms_dist = RMSDistribution(CompletenessSettings.from_toml(paths.COMPLETENESS_CONFIG).rms_kept_fraction)
     las_dist = LASDistribution()
     peak_flux_dist = PeakFluxDistribution()
-    peak_pixel_dist = PeakPixDistribution()
+    peak_pixel_dist = PeakPixDistribution(args.dataset)
     redshift_dist = RedshiftDistribution()
 
     rms_dist.plot()

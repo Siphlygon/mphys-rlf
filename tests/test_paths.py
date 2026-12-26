@@ -338,11 +338,6 @@ class TestFixedLocationsFromFunctions:
         assert paths.CUTOUTS_PATH == paths.images_dir(paths.DR2)
         assert paths.CUTOUTS_PATH == paths.DR2_PARENT / "cutouts"
 
-    def test_default_dataset_is_a_named_dataset(self):
-        """Test that the default training dataset follows the same rule as every named dataset."""
-        assert paths.DATASET_PATH_H5 == paths.dataset_h5("clean_hardcastle_catalogue")
-        assert paths.DATASET_PATH_H5 == paths.DATASET_PARENT / "clean_hardcastle_catalogue" / "dataset.h5"
-
 
 class TestDatasetsAndModels:
     """Tests for the dataset file functions and the model folder and file functions."""

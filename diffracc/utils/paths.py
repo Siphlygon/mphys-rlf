@@ -66,8 +66,7 @@ DOWNLOAD_ERRORS_PATH = DOWNLOAD_PARENT / "download_errors.log"
 STRIPPED_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-release-v1.2-LM_opt_mass_stripped.fits"
 CUTOUT_QUALITY_FLAGS_PATH = PREPROCESSING_PARENT / "cutout_quality_flags.csv"
 
-# CUTOUTS_PATH (the DR2 cutouts) and DATASET_PATH_H5 (the default training dataset) are defined at the bottom of this
-# file, through the location functions.
+# CUTOUTS_PATH (the DR2 cutouts) is defined at the bottom of this file, through the location functions.
 
 
 def cast_to_path(path: str | Path) -> Path:
@@ -974,6 +973,3 @@ def model_wandb_run_id_file(name: str, create: bool = False) -> Path:
 
 # The DR2 cutouts, as downloaded
 CUTOUTS_PATH = images_dir(DR2)
-
-# The default training dataset
-DATASET_PATH_H5 = dataset_h5("clean_hardcastle_catalogue")
