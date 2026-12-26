@@ -9,7 +9,7 @@ from diffracc.settings.completeness import CompletenessSettings
 from diffracc.utils import paths
 
 VALID = dict(sigma_threshold=5.0, n_noise_patches=5, rms_kept_fraction=0.95, n_flux_bins=14, min_log_flux=-1.0,
-             max_log_flux=1.0)
+             max_log_flux=1.0, size_bin_edges=(0.0, 20.0, 50.0))
 
 
 def test_top_level_completeness_toml_is_valid():
@@ -27,14 +27,21 @@ def test_top_level_completeness_toml_is_valid():
     ("n_flux_bins", 0, "n_flux_bins must be >= 1"),
     ("min_log_flux", 1.0, "min_log_flux must be below max_log_flux"),
     ("max_log_flux", -2.0, "min_log_flux must be below max_log_flux"),
+    ("size_bin_edges", (), "size_bin_edges must be"),
+    ("size_bin_edges", (20.0,), "size_bin_edges must be"),
+    ("size_bin_edges", (-1.0, 20.0), "size_bin_edges must be"),
+    ("size_bin_edges", (0.0, 20.0, 20.0), "size_bin_edges must be"),
+    ("size_bin_edges", (0.0, 50.0, 20.0), "size_bin_edges must be"),
 ])
 def test_values_out_of_range_are_refused(field, value, problem):
-    """Test that each check refuses a value outside its range, including an empty or inverted flux range."""
+    """Test that each check refuses a value outside its range, including an empty or inverted flux range, and
+    size bins that are missing, negative, empty or out of order."""
     with pytest.raises(ValueError, match=problem):
         CompletenessSettings(**{**VALID, field: value})
 
 
-@pytest.mark.parametrize("field, value", [("n_noise_patches", 1), ("rms_kept_fraction", 1.0), ("n_flux_bins", 1)])
+@pytest.mark.parametrize("field, value", [("n_noise_patches", 1), ("rms_kept_fraction", 1.0), ("n_flux_bins", 1),
+                                          ("size_bin_edges", (0.0, 120.0))])
 def test_boundary_values_are_accepted(field, value):
     """Test that the edges of each allowed range are accepted."""
     CompletenessSettings(**{**VALID, field: value})

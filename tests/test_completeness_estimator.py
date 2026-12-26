@@ -373,7 +373,7 @@ class TestPlotCompleteness:
 
 
 class TestDetectMockSources:
-    """Tests that the _detect_mock_sources method correctly identifies detectable sources and writes the output file."""
+    """Tests that the _detect_mock_sources method correctly identifies detectable sources."""
 
     def test_bright_source_is_always_detected_and_faint_source_never_is(self, completeness_estimator_factory):
         """
@@ -398,23 +398,6 @@ class TestDetectMockSources:
         np.testing.assert_allclose(mock_fluxes[n:], 2.0)
         assert np.all(detectable[:n])
         assert not np.any(detectable[n:])
-
-    def test_writes_the_mock_sources_into_the_runs_completeness_folder(self, completeness_estimator_factory):
-        """
-        Test that _detect_mock_sources writes each mock source's flux and whether it was detected into the completeness
-        folder of the run whose images are used.
-        """
-        ce = completeness_estimator_factory()
-        images = np.full((1, 80, 80), 1000.0)
-        model_fluxes = np.array([3.0])
-
-        ce._detect_mock_sources(images, model_fluxes, show_progress=False)
-
-        out_file = paths.completeness_mocks_file(ce.run, ce.KIND)
-        assert out_file.exists()
-        lines = out_file.read_text().splitlines()
-        assert lines[0] == "Mock_Flux(mJy/beam)\tDetectable"
-        assert len(lines) == 1 + ce.num_noise_patches
 
     def test_squeezes_leading_singleton_dimension_from_images(self, completeness_estimator_factory):
         """Test that _detect_mock_sources squeezes a leading singleton dimension from images before processing."""
@@ -496,6 +479,23 @@ class TestFluxBins:
         edges = np.logspace(-1, 1, 6)
         np.testing.assert_allclose(log_bin_centers, np.log10(0.5 * (edges[1:] + edges[:-1])))
         assert completeness.shape == (5,)
+
+
+class TestSelection:
+    """Tests that estimate_completeness can use only some of the images."""
+
+    def test_only_the_selected_images_are_used(self, completeness_estimator_factory, tmp_path):
+        """Test that the mock sources are made from the images selected, each keeping its own flux."""
+        ce = completeness_estimator_factory()
+        ce.data.model_fluxes = np.array([0.2, 1.0, 3.0, 8.0])
+        # Bright enough or faint enough to be detected, or not, whatever the noise
+        ce.data.model_images = np.stack([np.full((80, 80), level) for level in (-1000.0, 1000.0, -1000.0, 1000.0)])
+
+        ce.estimate_completeness(selection=np.array([False, True, True, False]), plot_completeness=False,
+                                 mocks_output_file=tmp_path / "mocks.tsv", show_progress=False)
+
+        rows = [line.split("\t") for line in (tmp_path / "mocks.tsv").read_text().splitlines()[1:]]
+        assert rows == [["1.0", "True"]] * 3 + [["3.0", "False"]] * 3
 
 
 class TestCommandLine:

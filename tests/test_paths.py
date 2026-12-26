@@ -213,6 +213,16 @@ class TestCompleteness:
         assert paths.completeness_mocks_file("run", "flux") == folder / "mocks.tsv"
         assert paths.completeness_plot_file("run", "flux") == folder / "plots" / "completeness.png"
 
+    @pytest.mark.parametrize("location, name", [(paths.completeness_fit_file, "fit.json"),
+                                                (paths.completeness_binned_file, "binned.tsv"),
+                                                (paths.completeness_mocks_file, "mocks.tsv")])
+    def test_a_size_bins_results_sit_in_its_own_folder(self, workspace, location, name):
+        """Test that a size bin's results sit in a folder named after its edges, made if create is given."""
+        folder = paths.completeness_dir("run", "size")
+        assert location("run", "size", size_bin=(0.0, 10.0)) == folder / "0-10arcsec" / name
+        assert location("run", "size", size_bin=(12.5, 20.0), create=True) == folder / "12.5-20arcsec" / name
+        assert (folder / "12.5-20arcsec").is_dir() and not (folder / "0-10arcsec").exists()
+
     @pytest.mark.parametrize("kind", ["peak", "", "flux/size", "Flux"])
     def test_unknown_kinds_are_refused(self, workspace, kind):
         """Test that a kind of completeness other than flux or size is refused."""

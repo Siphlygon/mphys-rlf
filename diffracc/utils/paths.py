@@ -395,7 +395,14 @@ def completeness_dir(run: str, kind: str, create: bool = False) -> Path:
     return _dir(run_dir(run) / "completeness" / kind, create)
 
 
-def completeness_fit_file(run: str, kind: str, create: bool = False) -> Path:
+def _completeness_results_dir(run: str, kind: str, size_bin: tuple[float, float] | None) -> Path:
+    """The folder of one completeness curve's results: the completeness folder, or a size bin's folder inside it."""
+    folder = completeness_dir(run, kind)
+    return folder if size_bin is None else folder / f"{size_bin[0]:g}-{size_bin[1]:g}arcsec"
+
+
+def completeness_fit_file(run: str, kind: str, create: bool = False,
+                          size_bin: tuple[float, float] | None = None) -> Path:
     """
     The function fitted to a completeness curve, as a self-describing record (see ``completeness_io``), which the RLF
     reads.
@@ -408,16 +415,19 @@ def completeness_fit_file(run: str, kind: str, create: bool = False) -> Path:
         "flux" or "size" (see completeness_dir).
     create : bool, optional
         Make the file's folder first if it does not exist, by default False.
+    size_bin : tuple[float, float] | None, optional
+        The size bin the file is for, by its lower and upper edges in arcsec, by default None (all sizes together).
 
     Returns
     -------
     Path
-        ``<completeness folder>/fit.json``.
+        ``<completeness folder>/fit.json``, or ``<completeness folder>/<low>-<high>arcsec/fit.json`` for a size bin.
     """
-    return _file(completeness_dir(run, kind) / "fit.json", create)
+    return _file(_completeness_results_dir(run, kind, size_bin) / "fit.json", create)
 
 
-def completeness_binned_file(run: str, kind: str, create: bool = False) -> Path:
+def completeness_binned_file(run: str, kind: str, create: bool = False,
+                             size_bin: tuple[float, float] | None = None) -> Path:
     """
     The completeness measured in each flux bin, with its error, as a tab-separated table.
 
@@ -429,16 +439,19 @@ def completeness_binned_file(run: str, kind: str, create: bool = False) -> Path:
         "flux" or "size" (see completeness_dir).
     create : bool, optional
         Make the file's folder first if it does not exist, by default False.
+    size_bin : tuple[float, float] | None, optional
+        The size bin the file is for, by its lower and upper edges in arcsec, by default None (all sizes together).
 
     Returns
     -------
     Path
-        ``<completeness folder>/binned.tsv``.
+        ``<completeness folder>/binned.tsv``, or ``<completeness folder>/<low>-<high>arcsec/binned.tsv`` for a size bin.
     """
-    return _file(completeness_dir(run, kind) / "binned.tsv", create)
+    return _file(_completeness_results_dir(run, kind, size_bin) / "binned.tsv", create)
 
 
-def completeness_mocks_file(run: str, kind: str, create: bool = False) -> Path:
+def completeness_mocks_file(run: str, kind: str, create: bool = False,
+                            size_bin: tuple[float, float] | None = None) -> Path:
     """
     Every mock source a completeness estimate made, by its flux and whether it was detected, as a tab-separated table.
 
@@ -450,13 +463,15 @@ def completeness_mocks_file(run: str, kind: str, create: bool = False) -> Path:
         "flux" or "size" (see completeness_dir).
     create : bool, optional
         Make the file's folder first if it does not exist, by default False.
+    size_bin : tuple[float, float] | None, optional
+        The size bin the file is for, by its lower and upper edges in arcsec, by default None (all sizes together).
 
     Returns
     -------
     Path
-        ``<completeness folder>/mocks.tsv``.
+        ``<completeness folder>/mocks.tsv``, or ``<completeness folder>/<low>-<high>arcsec/mocks.tsv`` for a size bin.
     """
-    return _file(completeness_dir(run, kind) / "mocks.tsv", create)
+    return _file(_completeness_results_dir(run, kind, size_bin) / "mocks.tsv", create)
 
 
 def completeness_plot_file(run: str, kind: str, create: bool = False) -> Path:
