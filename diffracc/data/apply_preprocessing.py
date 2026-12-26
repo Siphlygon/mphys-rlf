@@ -266,40 +266,6 @@ class CutoutPreprocessor:
             return -1
         return peak_flux / noise_level
 
-    def _identify_incomplete_image_single(self, image: np.ndarray) -> bool:
-        """
-        Identifies whether an image is "incomplete" (not 80x80) based on the presence of NaN values added at earlier
-        dataset construction stages.
-
-        Parameters
-        ----------
-        image : np.ndarray
-            The image to check for being incomplete, represented as a 2D numpy array of pixel values.
-
-        Returns
-        -------
-        bool
-            Whether the image is incomplete (True) or not (False).
-        """
-        return np.isnan(image).any() and not np.isnan(image).all()
-
-    def _identify_broken_source_single(self, image: np.ndarray) -> bool:
-        """
-        Identifies whether an image is "broken" (all NaN values) based on the presence of NaN values added at earlier
-        dataset construction stages.
-        
-        Parameters
-        ----------
-        image : np.ndarray
-            The image to check for being broken, represented as a 2D numpy array of pixel values.
-        
-        Returns
-        -------
-        bool
-            Whether the image is broken (True) or not (False).
-        """
-        return np.isnan(image).all()
-
     def _select_sources(self,
                         wise1_mag: np.ndarray | float,
                         wise2_mag: np.ndarray | float,

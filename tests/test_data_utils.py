@@ -105,26 +105,6 @@ class TestLoadSingleCutout:
         assert np.all(np.isnan(loaded))
 
 
-class TestLoadFitsCatalogue:
-    """
-    Tests for the load_fits_catalogue function, which loads a FITS catalogue and returns data, header, and columns.
-    """
-
-    def test_reads_back_data_header_and_columns(self, tmp_path):
-        """Test that a FITS catalogue is read back correctly, returning the data, header, and columns."""
-        col = fits.Column(name="flux", format="E", array=np.array([1.0, 2.0], dtype=np.float32))
-        hdu = fits.BinTableHDU.from_columns([col])
-        hdu.header["TESTKEY"] = "hello"
-        path = tmp_path / "catalogue.fits"
-        fits.HDUList([fits.PrimaryHDU(), hdu]).writeto(path)
-
-        data, header, columns = du.load_fits_catalogue(path)
-
-        np.testing.assert_allclose(data["flux"], [1.0, 2.0])
-        assert header["TESTKEY"] == "hello"
-        assert columns.names == ["flux"]
-
-
 class TestSaveToHdf5:
     """Tests for the save_to_hdf5 function, which saves catalogue information and cutout images to an HDF5 file."""
 

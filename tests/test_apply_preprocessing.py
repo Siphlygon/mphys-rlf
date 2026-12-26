@@ -51,29 +51,36 @@ class TestCalculateSNR:
 
 
 class TestIdentifyImageStatus:
-    """Tests that CutoutPreprocessor correctly identifies broken and incomplete images based on NaN values."""
+    """Tests that CutoutPreprocessor._build_dataframe marks broken and incomplete images by their NaN values."""
 
     def test_all_nan_image_is_broken_not_incomplete(self, cutout_preprocessor_factory):
-        """Test that an image with all NaN values is identified as broken and not incomplete."""
-        cp = cutout_preprocessor_factory()
-        image = np.full((80, 80), np.nan)
-        assert cp._identify_broken_source_single(image) == True
-        assert cp._identify_incomplete_image_single(image) == False
+        """Test that an image with all NaN values, as a missing cutout has, is marked broken and not incomplete."""
+        dataset = cutout_preprocessor_factory()._build_dataframe(np.full((1, 80, 80), np.nan))
+        assert dataset["broken"].tolist() == [True]
+        assert dataset["incomplete"].tolist() == [False]
 
     def test_some_nan_image_is_incomplete_not_broken(self, cutout_preprocessor_factory):
-        """Test that an image with some NaN values is identified as incomplete and not broken."""
-        cp = cutout_preprocessor_factory()
-        image = np.ones((80, 80))
-        image[0, 0] = np.nan
-        assert cp._identify_incomplete_image_single(image) == True
-        assert cp._identify_broken_source_single(image) == False
+        """Test that an image with a single NaN value is marked incomplete and not broken."""
+        images = np.ones((1, 80, 80))
+        images[0, 0, 0] = np.nan
+        dataset = cutout_preprocessor_factory()._build_dataframe(images)
+        assert dataset["broken"].tolist() == [False]
+        assert dataset["incomplete"].tolist() == [True]
 
     def test_no_nan_image_is_neither(self, cutout_preprocessor_factory):
-        """Test that an image with no NaN values is identified as neither broken nor incomplete."""
-        cp = cutout_preprocessor_factory()
-        image = np.ones((80, 80))
-        assert cp._identify_broken_source_single(image) == False
-        assert cp._identify_incomplete_image_single(image) == False
+        """Test that an image with no NaN values is marked neither broken nor incomplete."""
+        dataset = cutout_preprocessor_factory()._build_dataframe(np.ones((1, 80, 80)))
+        assert dataset["broken"].tolist() == [False]
+        assert dataset["incomplete"].tolist() == [False]
+
+    def test_each_image_is_marked_by_its_own_values(self, cutout_preprocessor_factory):
+        """Test that in a stack of images each flag lands on the image it describes."""
+        images = np.ones((4, 80, 80))
+        images[1] = np.nan
+        images[3, 10:, :] = np.nan
+        dataset = cutout_preprocessor_factory()._build_dataframe(images)
+        assert dataset["broken"].tolist() == [False, True, False, False]
+        assert dataset["incomplete"].tolist() == [False, False, False, True]
 
 
 class _SyntheticCatalogue:
