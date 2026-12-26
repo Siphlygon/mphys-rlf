@@ -39,9 +39,6 @@ RLF_CONFIG = CONFIGS_PARENT / "rlf.toml"
 PREPROCESSING_CONFIG = CONFIGS_PARENT / "preprocessing.toml"
 SAMPLING_CONFIG = CONFIGS_PARENT / "sampling.toml"
 
-# Model Names of models to download and copy
-MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
-
 COLOURS = ['b', 'g', 'm', 'k', 'y', 'c']
 
 
