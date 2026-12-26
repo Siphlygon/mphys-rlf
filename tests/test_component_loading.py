@@ -12,36 +12,36 @@ from diffracc.utils import paths
 
 
 class TestFilterComponents:
-    """Tests that ComponentLoader._filter_by_flux correctly filters components to reach the flux threshold."""
+    """Tests that ComponentLoader.filter_by_flux correctly filters components to reach the flux threshold."""
 
     def test_keeps_components_until_flux_threshold_reached(self):
-        """Test that _filter_by_flux keeps the brightest components until the flux threshold is reached."""
+        """Test that filter_by_flux keeps the brightest components until the flux threshold is reached."""
         # total flux = 16.5; 0.95 * 16.5 = 15.675 -> top 2 (10+5=15) undershoots, top 3 (10+5+1=16) reaches it.
         components = [(10.0, 0, 0, 0, 0, 0), (5.0, 0, 0, 0, 0, 0), (1.0, 0, 0, 0, 0, 0), (0.5, 0, 0, 0, 0, 0)]
 
-        filtered = ComponentLoader._filter_by_flux(list(components), 0.95)
+        filtered = ComponentLoader.filter_by_flux(list(components), 0.95)
 
         assert [c[0] for c in filtered] == [10.0, 5.0, 1.0]
 
     def test_sorts_components_by_flux_descending_regardless_of_input_order(self):
-        """Test that _filter_by_flux sorts the components by flux in descending order, regardless of input order."""
+        """Test that filter_by_flux sorts the components by flux in descending order, regardless of input order."""
         components = [(1.0, 0, 0, 0, 0, 0), (10.0, 0, 0, 0, 0, 0), (5.0, 0, 0, 0, 0, 0)]
-        filtered = ComponentLoader._filter_by_flux(list(components), 0.95)
+        filtered = ComponentLoader.filter_by_flux(list(components), 0.95)
         assert [c[0] for c in filtered] == [10.0, 5.0, 1.0]
 
     def test_raises_on_empty_components(self):
-        """Test that _filter_by_flux raises an AssertionError when given an empty list of components."""
+        """Test that filter_by_flux raises an AssertionError when given an empty list of components."""
         with pytest.raises(AssertionError):
-            ComponentLoader._filter_by_flux([], 0.95)
+            ComponentLoader.filter_by_flux([], 0.95)
 
     def test_raises_on_zero_total_flux(self):
-        """Test that _filter_by_flux raises a ValueError when the total flux of the components is zero."""
+        """Test that filter_by_flux raises a ValueError when the total flux of the components is zero."""
         with pytest.raises(ValueError):
-            ComponentLoader._filter_by_flux([(0.0, 0, 0, 0, 0, 0), (0.0, 0, 0, 0, 0, 0)], 0.95)
+            ComponentLoader.filter_by_flux([(0.0, 0, 0, 0, 0, 0), (0.0, 0, 0, 0, 0, 0)], 0.95)
 
 
 class TestReadAndFilter:
-    """Tests that ComponentLoader._read_and_filter correctly reads and filters components from a FITS file."""
+    """Tests that ComponentLoader reads components from a FITS file, every one or filtered to the brightest."""
 
     def _write_component_fits(self, path, fluxes, ra, dec, dc_maj, dc_min, pa):
         """Helper method to write a FITS file with the specified component data for testing."""
@@ -74,6 +74,18 @@ class TestReadAndFilter:
         # matches TestFilterComponents' threshold arithmetic: top 3 of 4 components reach 0.95 of total flux.
         assert len(components) == 3
         assert components[0][0] == pytest.approx(10.0, rel=1e-5)
+
+    def test_read_components_keeps_every_component(self, tmp_path):
+        """
+        Test that read_components gives every component of a FITS file, however dim, in the file's order, each with its
+        flux, position and shape in the order the size estimate expects.
+        """
+        fits_path = tmp_path / "source_1.fits"
+        self._write_component_fits(fits_path, fluxes=[0.5, 10.0], ra=[10.0, 11.0], dec=[20.0, 21.0],
+                                   dc_maj=[0.25, 0.5], dc_min=[0.125, 0.0625], pa=[30.0, 60.0])
+
+        assert ComponentLoader.read_components(fits_path) == [(0.5, 10.0, 20.0, 0.25, 0.125, 30.0),
+                                                              (10.0, 11.0, 21.0, 0.5, 0.0625, 60.0)]
 
 
 class TestDefaultRoot:

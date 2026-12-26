@@ -191,10 +191,13 @@ def workspace(tmp_path, monkeypatch):
         "STORAGE_PARENT": root,
         "SURVEY_PARENT": root / "surveys",
         "DR2_PARENT": root / "surveys" / "dr2",
+        "DR2_PLOTS_PARENT": root / "surveys" / "dr2" / "plots",
         "DATASET_PARENT": root / "datasets",
         "PREPROCESSING_PARENT": root / "datasets" / "preprocessing" / "dr2",
         "MODEL_PARENT": root / "models",
         "RUN_PARENT": root / "runs",
+        # A fixed location defined through the functions, so it follows the folders above
+        "CUTOUTS_PATH": root / "surveys" / "dr2" / "cutouts",
     }
     for name, location in locations.items():
         monkeypatch.setattr(paths, name, location)
@@ -203,9 +206,12 @@ def workspace(tmp_path, monkeypatch):
 
 @pytest.fixture
 def completeness_settings() -> CompletenessSettings:
-    """Small completeness settings for reuse across tests: 3 noise patches per image, and 5 flux bins over 0.1-10 mJy."""
+    """
+    Small completeness settings for reuse across tests: 3 noise patches per image, 5 flux bins over 0.1-10 mJy, and size
+    bins of 0-20, 20-50 and 50-120 arcsec.
+    """
     return CompletenessSettings(sigma_threshold=5.0, n_noise_patches=3, rms_kept_fraction=0.95, n_flux_bins=5,
-                                min_log_flux=-1.0, max_log_flux=1.0)
+                                min_log_flux=-1.0, max_log_flux=1.0, size_bin_edges=(0.0, 20.0, 50.0, 120.0))
 
 
 @pytest.fixture

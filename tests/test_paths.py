@@ -93,11 +93,11 @@ class TestRenameFiles:
 class TestRuns:
     """
     Tests for the run functions: run_dir, images_dir, generated_image_file, pybdsf_root, pybdsf_dir, cache_dir and
-    maxvals_file.
+    run_plots_dir.
     """
 
     def test_run_locations(self, workspace):
-        """Test that a run's images, PyBDSF folder (its settings, and a folder per kind of output), cache and maxvals all
+        """Test that a run's images, PyBDSF folder (its settings, and a folder per kind of output), cache and plots all
         sit in its folder under runs/."""
         run = "snr5_inclusive_las_tran_clean_loguniform"
         folder = workspace / "runs" / run
@@ -107,7 +107,7 @@ class TestRuns:
         for kind in ("logs", "catalogs", "gaus_model", "gaus_resid"):
             assert paths.pybdsf_dir(run, kind) == folder / "pybdsf" / kind
         assert paths.cache_dir(run) == folder / "cache"
-        assert paths.maxvals_file(run) == folder / "maxvals.npy"
+        assert paths.run_plots_dir(run) == folder / "plots"
 
     def test_dr2_locations(self, workspace):
         """Test that DR2, standing in for a run, reaches its cutouts, PyBDSF folder and cache under surveys/dr2/."""
@@ -128,6 +128,23 @@ class TestRuns:
         expected = workspace / "runs" / "r" / "images" / folder / f"image{index}.fits"
         assert paths.generated_image_file("r", index) == expected
 
+    @pytest.mark.parametrize("index, folder", [(0, "0-9999"), (9999, "0-9999"), (10000, "10000-19999"),
+                                               (199999, "190000-199999")])
+    def test_cutouts_sit_in_folders_of_ten_thousand(self, workspace, index, folder):
+        """
+        Test that each DR2 cutout sits in DR2's cutouts folder, in the folder named for the 10,000 indices it falls
+        among, as a run's sampled images do.
+        """
+        expected = workspace / "surveys" / "dr2" / "cutouts" / folder / f"cutout{index}.fits"
+        assert paths.cutout_file(index) == expected
+
+    def test_cutout_folders_follow_the_bin_size(self, workspace, monkeypatch):
+        """Test that the cutout folders are as large as IMAGE_BIN_SIZE says, as the image folders are."""
+        monkeypatch.setattr(paths, "IMAGE_BIN_SIZE", 10)
+        cutouts = paths.images_dir(paths.DR2)
+        assert paths.cutout_file(9) == cutouts / "0-9" / "cutout9.fits"
+        assert paths.cutout_file(10) == cutouts / "10-19" / "cutout10.fits"
+
     def test_generated_image_folders_follow_the_bin_size(self, workspace, monkeypatch):
         """Test that the image folders are as large as IMAGE_BIN_SIZE says, so the size is set in one place."""
         monkeypatch.setattr(paths, "IMAGE_BIN_SIZE", 10)
@@ -136,11 +153,11 @@ class TestRuns:
         assert paths.generated_image_file("r", 10) == images / "10-19" / "image10.fits"
 
     def test_dr2_is_not_a_run(self, workspace):
-        """Test that DR2 has no run folder, no maxvals and no sampled images, so no runs/dr2 folder can be made."""
+        """Test that DR2 has no run folder, no sampled images and no run plots, so no runs/dr2 folder can be made."""
         with pytest.raises(ValueError):
             paths.run_dir(paths.DR2, create=True)
         with pytest.raises(ValueError):
-            paths.maxvals_file(paths.DR2, create=True)
+            paths.run_plots_dir(paths.DR2, create=True)
         with pytest.raises(ValueError, match="downloaded cutouts"):
             paths.generated_image_file(paths.DR2, 0, create=True)
         assert not (workspace / "runs").exists()
@@ -150,7 +167,7 @@ class TestRuns:
         """Test that DR2's cutout folder name is refused rather than taken as a run name, so no
         runs/dr2_cutouts_download folder can be made."""
         name = "dr2_cutouts_download"
-        for location in (paths.run_dir, paths.images_dir, paths.cache_dir, paths.maxvals_file):
+        for location in (paths.run_dir, paths.images_dir, paths.cache_dir, paths.run_plots_dir):
             with pytest.raises(ValueError):
                 location(name, create=True)
         with pytest.raises(ValueError):
@@ -195,6 +212,16 @@ class TestCompleteness:
         assert paths.completeness_binned_file("run", "flux") == folder / "binned.tsv"
         assert paths.completeness_mocks_file("run", "flux") == folder / "mocks.tsv"
         assert paths.completeness_plot_file("run", "flux") == folder / "plots" / "completeness.png"
+
+    @pytest.mark.parametrize("location, name", [(paths.completeness_fit_file, "fit.json"),
+                                                (paths.completeness_binned_file, "binned.tsv"),
+                                                (paths.completeness_mocks_file, "mocks.tsv")])
+    def test_a_size_bins_results_sit_in_its_own_folder(self, workspace, location, name):
+        """Test that a size bin's results sit in a folder named after its edges, made if create is given."""
+        folder = paths.completeness_dir("run", "size")
+        assert location("run", "size", size_bin=(0.0, 10.0)) == folder / "0-10arcsec" / name
+        assert location("run", "size", size_bin=(12.5, 20.0), create=True) == folder / "12.5-20arcsec" / name
+        assert (folder / "12.5-20arcsec").is_dir() and not (folder / "0-10arcsec").exists()
 
     @pytest.mark.parametrize("kind", ["peak", "", "flux/size", "Flux"])
     def test_unknown_kinds_are_refused(self, workspace, kind):
@@ -296,11 +323,12 @@ class TestDR2:
     """Tests for the DR2 folder constants and the files placed in them."""
 
     def test_dr2_folders(self):
-        """Test that the catalogues and download bookkeeping sit in surveys/dr2/, and the files derived from the
-        downloads in datasets/preprocessing/dr2/."""
+        """Test that the catalogues, their plots and the download bookkeeping sit in surveys/dr2/, and the files derived
+        from the downloads in datasets/preprocessing/dr2/."""
         assert paths.DR2_PARENT == paths.SURVEY_PARENT / paths.DR2
         assert paths.CATALOGUE_PARENT == paths.DR2_PARENT / "catalogues"
         assert paths.DOWNLOAD_PARENT == paths.DR2_PARENT / "download"
+        assert paths.DR2_PLOTS_PARENT == paths.DR2_PARENT / "plots"
         assert paths.PREPROCESSING_PARENT == paths.DATASET_PARENT / "preprocessing" / paths.DR2
 
     def test_each_file_sits_in_the_folder_for_its_role(self):
@@ -321,23 +349,20 @@ class TestFixedLocationsFromFunctions:
         assert paths.CUTOUTS_PATH == paths.images_dir(paths.DR2)
         assert paths.CUTOUTS_PATH == paths.DR2_PARENT / "cutouts"
 
-    def test_default_dataset_is_a_named_dataset(self):
-        """Test that the default training dataset follows the same rule as every named dataset."""
-        assert paths.DATASET_PATH_H5 == paths.dataset_h5("clean_hardcastle_catalogue")
-        assert paths.DATASET_PATH_H5 == paths.DATASET_PARENT / "clean_hardcastle_catalogue" / "dataset.h5"
-
 
 class TestDatasetsAndModels:
     """Tests for the dataset file functions and the model folder and file functions."""
 
     def test_dataset_files(self, workspace):
-        """Test that a dataset's HDF5, cuts summary, pixel transform and cache all sit in its folder under datasets/."""
+        """Test that a dataset's HDF5, cuts summary, pixel transform, plots and cache all sit in its folder under
+        datasets/."""
         name = "snr5_peak500_inclusive_clean"
         folder = workspace / "datasets" / name
         assert paths.dataset_dir(name) == folder
         assert paths.dataset_h5(name) == folder / "dataset.h5"
         assert paths.dataset_cuts(name) == folder / "cuts.txt"
         assert paths.dataset_pixel_transform(name) == folder / "pixel_transform.json"
+        assert paths.dataset_plots_dir(name) == folder / "plots"
         assert paths.dataset_cache_dir(name) == folder / "cache"
 
     def test_dataset_name_inverts_dataset_h5(self, workspace):
@@ -365,6 +390,7 @@ class TestDatasetsAndModels:
         assert paths.model_config_file(name) == folder / "config.json"
         assert paths.model_parameters_file(name) == folder / "parameters.pt"
         assert paths.model_snapshots_dir(name) == folder / "snapshots"
+        assert paths.model_convergence_dir(name) == folder / "convergence"
         assert paths.model_split_file(name) == folder / "split.npz"
         assert paths.model_training_file(name) == folder / "training.json"
         assert paths.model_train_losses_file(name) == folder / "losses_train.csv"
@@ -400,6 +426,13 @@ class TestCreate:
         assert image.parent == paths.images_dir("r") / "10000-19999"
         assert image.parent.is_dir()
         assert not image.exists()
+
+    def test_create_for_a_cutout_makes_its_folder_only(self, workspace):
+        """Test that create=True on a DR2 cutout makes the folder of the indices it falls among, not the cutout."""
+        cutout = paths.cutout_file(12345, create=True)
+        assert cutout.parent == paths.images_dir(paths.DR2) / "10000-19999"
+        assert cutout.parent.is_dir()
+        assert not cutout.exists()
 
     def test_create_for_a_model_file_makes_the_model_folder(self, workspace):
         """Test that create=True on a model file makes the model's folder, the parent every model file shares."""

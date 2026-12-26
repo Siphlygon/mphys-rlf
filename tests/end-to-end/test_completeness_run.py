@@ -5,8 +5,6 @@ _compute_completeness_per_bin, and _fit_function.
 import numpy as np
 import pytest
 
-from diffracc.utils import paths
-
 
 class TestEstimateCompleteness:
     """End-to-end test tying _detect_mock_sources, _compute_completeness_per_bin, and _fit_function together."""
@@ -36,8 +34,8 @@ class TestEstimateCompleteness:
 
     def test_saves_completeness_and_fit_params_to_output_files(self, completeness_estimator_factory, tmp_path):
         """
-        Test that estimate_completeness saves the completeness and fit parameters to the output files given, and the
-        mock sources into the run's completeness folder.
+        Test that estimate_completeness saves the completeness, the fit parameters and the mock sources to the output
+        files given.
         """
         np.random.seed(0)
         ce = completeness_estimator_factory()
@@ -48,12 +46,16 @@ class TestEstimateCompleteness:
         ce.estimate_completeness(
             comp_output_file=tmp_path / "completeness.txt",
             func_output_file=tmp_path / "fit_params.json",
+            mocks_output_file=tmp_path / "mocks.txt",
             plot_completeness=False, show_progress=False,
         )
 
         assert (tmp_path / "completeness.txt").exists()
         assert (tmp_path / "fit_params.json").exists()
-        assert paths.completeness_mocks_file(ce.run, ce.KIND).exists()
+        # Every mock source under a header: 3 noise patches for each of the 10 images
+        mocks = (tmp_path / "mocks.txt").read_text().splitlines()
+        assert mocks[0] == "Mock_Flux(mJy/beam)\tDetectable"
+        assert len(mocks) == 1 + 10 * 3
 
         # The fit is written as a self-describing record that reads back and reports the x-axis it was fitted against.
         from diffracc.completeness.completeness_io import X_SPACE_LOG10_MJY, read_completeness_fit

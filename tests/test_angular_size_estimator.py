@@ -83,6 +83,22 @@ class TestEstimateAngularSizesFullPipeline:
         assert output_file.exists()
 
 
+class TestEstimateAngularSize:
+    """Tests that AngularSizeEstimator.estimate_angular_size sizes one source from its components."""
+
+    def test_sizes_the_brightest_components_only(self, tmp_path):
+        """
+        Test that the dimmest components, beyond those reaching the flux threshold, do not count towards the size: a dim
+        one a degree away leaves the size that of the bright one alone, while an equally bright one there stretches it
+        to a degree.
+        """
+        estimator = AngularSizeEstimator(root_dir=tmp_path)
+        bright, dim = (1.0, 0.0, 0.0, 0.002, 0.001, 0.0), (0.01, 1.0, 0.0, 0.002, 0.001, 0.0)
+
+        assert estimator.estimate_angular_size([dim, bright]) == pytest.approx(2 * 0.002 * 3600)
+        assert estimator.estimate_angular_size([(1.0, *dim[1:]), bright]) == pytest.approx(3600, rel=0.01)
+
+
 class TestSelectAngularSize:
     """
     AngularSizeEstimator.select_angular_size chooses between the component-based and flood-fill sizes: it takes the

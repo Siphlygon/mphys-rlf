@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from diffracc.plotting import samples_per_bin as spb
+from diffracc.utils import paths
 
 
 class TestGetNoise:
@@ -120,9 +121,10 @@ class _FakeImageDataArrays:
 class TestGetCompletenessEstim:
     """Unit tests for the get_completeness_estim function."""
 
-    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path):
+    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path, workspace):
         """
-        Test that the function runs without error and saves a figure, from the model fluxes of the run given alone.
+        Test that the function runs without error and saves a figure in the run's plots folder, and nothing in the
+        current directory, from the model fluxes of the run given alone.
         """
         monkeypatch.setattr(_FakeImageDataArrays, "given", [])
         monkeypatch.setattr(spb, "ImageDataArrays", _FakeImageDataArrays)
@@ -130,5 +132,6 @@ class TestGetCompletenessEstim:
 
         spb.get_completeness_estim("generated")
 
-        assert (tmp_path / "sources_per_bin.png").exists()
+        assert (paths.run_plots_dir("generated") / "sources_per_bin.png").exists()
+        assert not list(tmp_path.glob("*.png"))
         assert _FakeImageDataArrays.given == ["generated"]

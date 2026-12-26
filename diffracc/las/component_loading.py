@@ -49,6 +49,26 @@ class ComponentLoader:
         self.rfa = RecursiveFileAnalyzer(self.root_dir)
 
     @staticmethod
+    def read_components(file_path: Path) -> list[tuple]:
+        """
+        Read every component of one PyBDSF catalogue FITS file.
+
+        Parameters
+        ----------
+        file_path : Path
+            The path to the FITS file containing the component data for a single source.
+
+        Returns
+        -------
+        list[tuple]
+            The components, each a `(Total_flux, RA, DEC, DC_Maj, DC_Min, PA)` tuple.
+        """
+        # Fastest way to read certain columns from the table
+        with fits.open(file_path, memmap=False) as hdul:
+            data = hdul[1].data
+            return list(zip(data["Total_flux"], data["RA"], data["DEC"], data["DC_Maj"], data["DC_Min"], data["PA"]))
+
+    @staticmethod
     def _read_and_filter(file_path: Path, flux_threshold: float) -> list[tuple]:
         """
         Read one PyBDSF catalogue FITS file and return its flux-filtered components.
@@ -61,23 +81,17 @@ class ComponentLoader:
         file_path : Path
             The path to the FITS file containing the component data for a single source.
         flux_threshold : float
-            The fraction of total flux to keep when filtering (see `_filter_by_flux`).
+            The fraction of total flux to keep when filtering (see `filter_by_flux`).
 
         Returns
         -------
         list[tuple]
             The filtered components, each a `(Total_flux, RA, DEC, DC_Maj, DC_Min, PA)` tuple.
         """
-        # Fastest way to read certain columns from the table
-        with fits.open(file_path, memmap=False) as hdul:
-            data = hdul[1].data
-            components = list(zip(data["Total_flux"], data["RA"], data["DEC"],
-                                  data["DC_Maj"], data["DC_Min"], data["PA"]))
-
-        return ComponentLoader._filter_by_flux(components, flux_threshold)
+        return ComponentLoader.filter_by_flux(ComponentLoader.read_components(file_path), flux_threshold)
 
     @staticmethod
-    def _filter_by_flux(components: list[tuple], flux_threshold: float) -> list[tuple]:
+    def filter_by_flux(components: list[tuple], flux_threshold: float) -> list[tuple]:
         """
         Keep the brightest components that together reach `flux_threshold` of the total flux, discarding the dimmest -
         which PyBDSF sometimes fits to noise islands.

@@ -82,33 +82,6 @@ class CutoutDownloader:
                             f"Please check the file and try again") from e
 
 
-    def _make_folder(self,
-                    folder_num : int,
-                    directory_path : Path = paths.CUTOUTS_PATH)-> Path:
-        """
-        Creates a folder for storing cutout files. The folder will be named in the format "start_index-end_index", where
-        start_index and end_index are calculated based on the folder number and the configured folder size.
-
-        Parameters
-        ----------
-        folder_num : int
-            The folder number, which determines the range of cutout files that will be stored in this folder.
-        directory_path : Path
-            The path to the directory where the folder will be created. By default, this is set to paths.CUTOUTS_PATH.
-
-        Returns
-        -------
-        Path
-            The path to the created folder.
-        """
-        folder_name = f"{folder_num*paths.IMAGE_BIN_SIZE}-{(folder_num+1)*paths.IMAGE_BIN_SIZE-1}"
-        folder_path = directory_path / folder_name
-        if not os.path.exists(folder_path):
-            self.logger.info(f'Creating directory {folder_path}...')
-            os.makedirs(folder_path)
-        return folder_path
-
-
     # ---------- NETWORK LAYER ----------
     # def _rate_limit(self):
     #     """Simple client-side pacing."""
@@ -223,16 +196,13 @@ class CutoutDownloader:
 
 
     def download_all_cutouts(self,
-                             directory_path: Path = paths.CUTOUTS_PATH,
                              custom_positions: dict[int, tuple[float, float]] | None = None):
         """
         Downloads cutouts for all positions in the positions file, or for a custom set of positions if provided. Each
-        cutout is saved as `cutout{i}.fits` for its cutout index `i`, in the folder holding that index.
+        cutout is saved under its cutout index, as paths.cutout_file names it.
 
         Parameters
         ----------
-        directory_path : Path, optional
-            The path to the directory where the cutout files will be saved, by default paths.CUTOUTS_PATH.
         custom_positions : dict[int, tuple[float, float]] | None, optional
             RA and DEC positions keyed by cutout index, to use instead of the positions file. This is useful for
             testing, or to download a specific subset of cutouts under their own indices, by default None
@@ -242,12 +212,6 @@ class CutoutDownloader:
             hdc_positions = custom_positions
         else:
             hdc_positions = self._read_positions()
-
-        # Check if target directory exists, create if not
-        target_directory = Path(directory_path)
-        if not os.path.exists(target_directory):
-            self.logger.info(f'Creating directory {target_directory}...')
-            os.makedirs(target_directory)
 
         # Clean the error log file for this run, making its folder if needed
         error_log_path = paths.DOWNLOAD_ERRORS_PATH
@@ -260,24 +224,13 @@ class CutoutDownloader:
         # On a slurm cluster, this list will be sliced according to the number of nodes, and distributed accordingly
         image_nums = distribute(sorted(hdc_positions))
 
-        # Cutout images will be stored in folders of paths.IMAGE_BIN_SIZE, by image index, inside the target directory
-        folder_index = image_nums[0] // paths.IMAGE_BIN_SIZE
-        folder_path = self._make_folder(folder_index, directory_path=target_directory)
-
         # Build a list of tasks for downloading cutouts, each task is a tuple of (index, RA, DEC, path)
         self.logger.info('Building task list for downloading... ')
-        tasks = []
-        for i in tqdm(image_nums, desc="Building task list..."):
-            ra, dec = hdc_positions[i]
-            new_index = i // paths.IMAGE_BIN_SIZE
+        tasks = [(i, *hdc_positions[i], paths.cutout_file(i)) for i in tqdm(image_nums, desc="Building task list...")]
 
-            # if we've crossed a folder boundary, check the new folder exists and update the current folder index
-            if new_index != folder_index:
-                folder_index = new_index
-                folder_path = self._make_folder(folder_index, directory_path=target_directory)
-            cutout_path = folder_path / f"cutout{i}.fits"
-
-            tasks.append((i, ra, dec, cutout_path))
+        # Cutouts are stored in folders of paths.IMAGE_BIN_SIZE indices: make each folder these cutouts go in, once
+        for folder in sorted({path.parent for *_, path in tasks}):
+            folder.mkdir(parents=True, exist_ok=True)
 
         # Concurrent downloads
         self.logger.info('Starting download of cutouts for images %i to %i...', image_nums[0], image_nums[-1])
@@ -319,16 +272,10 @@ class CutoutDownloader:
             return False
 
 
-    def verify_downloads(self,
-                         download_path: Path = paths.CUTOUTS_PATH):
+    def verify_downloads(self):
         """
-        Verifies the completeness of downloaded cutout files in the specified download path. It checks for missing or
+        Verifies the completeness of the downloaded cutout files, in paths.CUTOUTS_PATH. It checks for missing or
         corrupted files and re-downloads them if necessary.
-
-        Parameters
-        ----------
-        download_path : Path, optional
-            The path to the directory containing the downloaded cutout files, by default paths.CUTOUTS_PATH
         """
         self.logger.info('Starting verification of downloaded cutouts...')
         hdc_positions = self._read_positions()
@@ -336,8 +283,8 @@ class CutoutDownloader:
         files_to_redownload = []
         cutout_pattern = r'.*?cutout(\d+)\.fits$'
 
-        self.logger.info(f"Finding all present cutout files in {download_path}...")
-        rfa = RecursiveFileAnalyzer(download_path)
+        self.logger.info(f"Finding all present cutout files in {paths.CUTOUTS_PATH}...")
+        rfa = RecursiveFileAnalyzer(paths.CUTOUTS_PATH)
         cutout_paths, indices = rfa.get_unwrapped_list(pattern=cutout_pattern, return_nums=True)
 
         # Check indices to see any missing cutout images. These can be added to redownload and avoids some iteration
@@ -363,11 +310,11 @@ class CutoutDownloader:
             # Keyed by cutout index, so each cutout is re-downloaded under its own index
             requested_positions = {i: hdc_positions[i] for i in sorted(files_to_redownload)}
             self.logger.info('Re-downloading missing cutout files...')
-            self.download_all_cutouts(directory_path=download_path, custom_positions=requested_positions)
+            self.download_all_cutouts(custom_positions=requested_positions)
             self.logger.info("Finished re-downloading. Note that some files from the LOFAR API will always be missing.")
             # Count the cutout files now present, by the same pattern as above
-            present = set(RecursiveFileAnalyzer(download_path).get_unwrapped_list(pattern=cutout_pattern,
-                                                                                  return_nums=True).numbers)
+            present = set(RecursiveFileAnalyzer(paths.CUTOUTS_PATH).get_unwrapped_list(pattern=cutout_pattern,
+                                                                                        return_nums=True).numbers)
             self.logger.info(f"Number of files downloaded: {len(present.intersection(files_to_redownload))} of "
                              f"{len(files_to_redownload)}. "
                              f"Final count of cutout files is {len(present)} of {pos_count}.")

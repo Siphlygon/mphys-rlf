@@ -444,15 +444,12 @@ class TestGetCatalogueInfo:
         np.testing.assert_allclose(luminosities, [rlagn_luminosity])
         np.testing.assert_array_equal(resolved, [True])
 
-    def test_plot_rlagn_selection_contour_false_does_not_call_plotting(self,
-                                                                       fake_catalogue,
-                                                                       patch_wise3_absmag,
-                                                                       flat_lcdm_cosmo,
-                                                                       monkeypatch):
-        """
-        Test that get_catalogue_info does not call _plot_rlagn_selection_contour when
-        plot_rlagn_selection_contour=False.
-        """
+    def test_no_rlagn_selection_plot_does_not_call_plotting(self,
+                                                             fake_catalogue,
+                                                             patch_wise3_absmag,
+                                                             flat_lcdm_cosmo,
+                                                             monkeypatch):
+        """Test that get_catalogue_info does not call _plot_rlagn_selection_contour when given no file to plot to."""
         called = []
         monkeypatch.setattr(agn_selection, "_plot_rlagn_selection_contour", lambda *a, **k: called.append(True))
         patch_wise3_absmag(np.array([-20.0]))
@@ -467,18 +464,19 @@ class TestGetCatalogueInfo:
             "Resolved": np.array([True]),
         })
 
-        agn_selection.get_catalogue_info(cosmo=flat_lcdm_cosmo, plot_rlagn_selection_contour=False)
+        agn_selection.get_catalogue_info(cosmo=flat_lcdm_cosmo)
 
         assert called == []
 
-    def test_plot_rlagn_selection_contour_true_calls_plotting(self,
-                                                              fake_catalogue,
-                                                              patch_wise3_absmag,
-                                                              flat_lcdm_cosmo,
-                                                              monkeypatch):
-        """Test that get_catalogue_info calls _plot_rlagn_selection_contour when plot_rlagn_selection_contour=True."""
+    def test_rlagn_selection_plot_is_drawn_into_the_file_given(self,
+                                                               fake_catalogue,
+                                                               patch_wise3_absmag,
+                                                               flat_lcdm_cosmo,
+                                                               monkeypatch,
+                                                               tmp_path):
+        """Test that get_catalogue_info calls _plot_rlagn_selection_contour with the file it is given to plot to."""
         called = []
-        monkeypatch.setattr(agn_selection, "_plot_rlagn_selection_contour", lambda *a, **k: called.append(True))
+        monkeypatch.setattr(agn_selection, "_plot_rlagn_selection_contour", lambda *a, **k: called.append(a[5]))
         patch_wise3_absmag(np.array([-20.0]))
         fake_catalogue({
             "z_best": np.array([0.3]),
@@ -491,9 +489,9 @@ class TestGetCatalogueInfo:
             "Resolved": np.array([True]),
         })
 
-        agn_selection.get_catalogue_info(cosmo=flat_lcdm_cosmo, plot_rlagn_selection_contour=True)
+        agn_selection.get_catalogue_info(cosmo=flat_lcdm_cosmo, rlagn_selection_plot=tmp_path / "selection.png")
 
-        assert called == [True]
+        assert called == [tmp_path / "selection.png"]
 
 
 class TestGetWise3Absmag:
@@ -563,19 +561,17 @@ class TestGetWise3Absmag:
 class TestPlotRlagnSelectionContour:
     """
     Smoke test for the plotting function itself - forced onto the Agg backend (see module-level matplotlib.use at
-    the top of this file) so it never opens a real window, and run inside a tmp_path so it doesn't litter the repo
-    with lum_vs_w3.png.
+    the top of this file) so it never opens a real window, saving into a tmp_path.
     """
 
     @pytest.mark.parametrize("with_masks", [False, True])
-    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path, flat_lcdm_cosmo, with_masks):
+    def test_runs_without_error_and_saves_a_figure(self, tmp_path, flat_lcdm_cosmo, with_masks):
         """
-        Test that _plot_rlagn_selection_contour runs without error and saves a figure to the current working
-        directory, both with and without the SFG/RQQ population overlays.
+        Test that _plot_rlagn_selection_contour runs without error and saves a figure to the file given, both with and
+        without the SFG/RQQ population overlays.
         """
         import matplotlib.pyplot as plt
 
-        monkeypatch.chdir(tmp_path)
         rng = np.random.default_rng(0)
         n = 20
         wise2_mag = rng.uniform(12, 16, n)
@@ -586,8 +582,9 @@ class TestPlotRlagnSelectionContour:
 
         try:
             agn_selection._plot_rlagn_selection_contour(
-                wise2_mag, wise3_mag, redshifts, luminosities, flat_lcdm_cosmo, **masks)
-            assert (tmp_path / "lum_vs_w3.png").exists()
+                wise2_mag, wise3_mag, redshifts, luminosities, flat_lcdm_cosmo, tmp_path / "rlagn_selection.png",
+                **masks)
+            assert (tmp_path / "rlagn_selection.png").exists()
         finally:
             plt.close("all")
 

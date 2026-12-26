@@ -1,5 +1,5 @@
 """
-The completeness settings: how mock sources are made from model images and judged detected, and the flux bins
+The completeness settings: how mock sources are made from model images and judged detected, and the flux and size bins
 completeness is measured in.
 
 They are frozen into each completeness folder (``paths.completeness_dir``), with the results they produced.
@@ -33,6 +33,8 @@ class CompletenessSettings(StageSettings):
         The lower edge of the lowest flux bin, as log10 of the flux in mJy.
     max_log_flux : float
         The upper edge of the highest flux bin, as log10 of the flux in mJy.
+    size_bin_edges : tuple[float, ...]
+        The edges of the angular size bins, in arcsec, for completeness binned by size as well as flux.
     """
     TOP_LEVEL: ClassVar[Path] = paths.COMPLETENESS_CONFIG
     sigma_threshold: float
@@ -41,6 +43,7 @@ class CompletenessSettings(StageSettings):
     n_flux_bins: int
     min_log_flux: float
     max_log_flux: float
+    size_bin_edges: tuple[float, ...]
 
     def validate(self) -> None:
         if self.sigma_threshold <= 0:
@@ -54,3 +57,6 @@ class CompletenessSettings(StageSettings):
         if self.min_log_flux >= self.max_log_flux:
             raise ValueError(f"min_log_flux must be below max_log_flux, got {self.min_log_flux} and "
                              f"{self.max_log_flux}")
+        edges = self.size_bin_edges
+        if len(edges) < 2 or edges[0] < 0 or any(low >= high for low, high in zip(edges, edges[1:])):
+            raise ValueError(f"size_bin_edges must be at least two increasing sizes >= 0, got {edges}")

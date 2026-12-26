@@ -39,9 +39,6 @@ RLF_CONFIG = CONFIGS_PARENT / "rlf.toml"
 PREPROCESSING_CONFIG = CONFIGS_PARENT / "preprocessing.toml"
 SAMPLING_CONFIG = CONFIGS_PARENT / "sampling.toml"
 
-# Model Names of models to download and copy
-MODEL_NAMES = ["LOFAR_model", "FIRST_model"]
-
 COLOURS = ['b', 'g', 'm', 'k', 'y', 'c']
 
 
@@ -69,8 +66,10 @@ DOWNLOAD_ERRORS_PATH = DOWNLOAD_PARENT / "download_errors.log"
 STRIPPED_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-release-v1.2-LM_opt_mass_stripped.fits"
 CUTOUT_QUALITY_FLAGS_PATH = PREPROCESSING_PARENT / "cutout_quality_flags.csv"
 
-# CUTOUTS_PATH (the DR2 cutouts) and DATASET_PATH_H5 (the default training dataset) are defined at the bottom of this
-# file, through the location functions.
+# The folder of the plots made from the DR2 catalogues. Each plot names its own file in it.
+DR2_PLOTS_PARENT = DR2_PARENT / "plots"
+
+# CUTOUTS_PATH (the DR2 cutouts) is defined at the bottom of this file, through the location functions.
 
 
 def cast_to_path(path: str | Path) -> Path:
@@ -265,6 +264,12 @@ def images_dir(run: str, create: bool = False) -> Path:
 IMAGE_BIN_SIZE = 10000
 
 
+def _image_bin(index: int) -> str:
+    """The name of the folder of an images folder that an image of this index sits in, e.g. "0-9999" for index 42."""
+    first = index // IMAGE_BIN_SIZE * IMAGE_BIN_SIZE
+    return f"{first}-{first + IMAGE_BIN_SIZE - 1}"
+
+
 def generated_image_file(run: str, index: int, create: bool = False) -> Path:
     """
     One sampled image of a run, in the folder of the IMAGE_BIN_SIZE indices it falls among.
@@ -291,8 +296,28 @@ def generated_image_file(run: str, index: int, create: bool = False) -> Path:
     """
     if _check_run(run) == DR2:
         raise ValueError(f"DR2's images are downloaded cutouts, not sampled; they are in {images_dir(DR2)}")
-    first = index // IMAGE_BIN_SIZE * IMAGE_BIN_SIZE
-    return _file(images_dir(run) / f"{first}-{first + IMAGE_BIN_SIZE - 1}" / f"image{index}.fits", create)
+    return _file(images_dir(run) / _image_bin(index) / f"image{index}.fits", create)
+
+
+def cutout_file(index: int, create: bool = False) -> Path:
+    """
+    One DR2 cutout, as downloaded, in the folder of the IMAGE_BIN_SIZE indices it falls among. A cutout's index is its
+    source's order among the resolved sources of the DR2 catalogue.
+
+    Parameters
+    ----------
+    index : int
+        The cutout's index, from 0.
+    create : bool, optional
+        Make the file's folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The cutout path: ``DR2_PARENT/cutouts/<first>-<last>/cutout<index>.fits``, where first and last are the indices
+        the folder holds, e.g. ``0-9999/cutout42.fits``.
+    """
+    return _file(images_dir(DR2) / _image_bin(index) / f"cutout{index}.fits", create)
 
 
 def pybdsf_root(run: str, create: bool = False) -> Path:
@@ -370,7 +395,14 @@ def completeness_dir(run: str, kind: str, create: bool = False) -> Path:
     return _dir(run_dir(run) / "completeness" / kind, create)
 
 
-def completeness_fit_file(run: str, kind: str, create: bool = False) -> Path:
+def _completeness_results_dir(run: str, kind: str, size_bin: tuple[float, float] | None) -> Path:
+    """The folder of one completeness curve's results: the completeness folder, or a size bin's folder inside it."""
+    folder = completeness_dir(run, kind)
+    return folder if size_bin is None else folder / f"{size_bin[0]:g}-{size_bin[1]:g}arcsec"
+
+
+def completeness_fit_file(run: str, kind: str, create: bool = False,
+                          size_bin: tuple[float, float] | None = None) -> Path:
     """
     The function fitted to a completeness curve, as a self-describing record (see ``completeness_io``), which the RLF
     reads.
@@ -383,16 +415,19 @@ def completeness_fit_file(run: str, kind: str, create: bool = False) -> Path:
         "flux" or "size" (see completeness_dir).
     create : bool, optional
         Make the file's folder first if it does not exist, by default False.
+    size_bin : tuple[float, float] | None, optional
+        The size bin the file is for, by its lower and upper edges in arcsec, by default None (all sizes together).
 
     Returns
     -------
     Path
-        ``<completeness folder>/fit.json``.
+        ``<completeness folder>/fit.json``, or ``<completeness folder>/<low>-<high>arcsec/fit.json`` for a size bin.
     """
-    return _file(completeness_dir(run, kind) / "fit.json", create)
+    return _file(_completeness_results_dir(run, kind, size_bin) / "fit.json", create)
 
 
-def completeness_binned_file(run: str, kind: str, create: bool = False) -> Path:
+def completeness_binned_file(run: str, kind: str, create: bool = False,
+                             size_bin: tuple[float, float] | None = None) -> Path:
     """
     The completeness measured in each flux bin, with its error, as a tab-separated table.
 
@@ -404,16 +439,19 @@ def completeness_binned_file(run: str, kind: str, create: bool = False) -> Path:
         "flux" or "size" (see completeness_dir).
     create : bool, optional
         Make the file's folder first if it does not exist, by default False.
+    size_bin : tuple[float, float] | None, optional
+        The size bin the file is for, by its lower and upper edges in arcsec, by default None (all sizes together).
 
     Returns
     -------
     Path
-        ``<completeness folder>/binned.tsv``.
+        ``<completeness folder>/binned.tsv``, or ``<completeness folder>/<low>-<high>arcsec/binned.tsv`` for a size bin.
     """
-    return _file(completeness_dir(run, kind) / "binned.tsv", create)
+    return _file(_completeness_results_dir(run, kind, size_bin) / "binned.tsv", create)
 
 
-def completeness_mocks_file(run: str, kind: str, create: bool = False) -> Path:
+def completeness_mocks_file(run: str, kind: str, create: bool = False,
+                            size_bin: tuple[float, float] | None = None) -> Path:
     """
     Every mock source a completeness estimate made, by its flux and whether it was detected, as a tab-separated table.
 
@@ -425,13 +463,15 @@ def completeness_mocks_file(run: str, kind: str, create: bool = False) -> Path:
         "flux" or "size" (see completeness_dir).
     create : bool, optional
         Make the file's folder first if it does not exist, by default False.
+    size_bin : tuple[float, float] | None, optional
+        The size bin the file is for, by its lower and upper edges in arcsec, by default None (all sizes together).
 
     Returns
     -------
     Path
-        ``<completeness folder>/mocks.tsv``.
+        ``<completeness folder>/mocks.tsv``, or ``<completeness folder>/<low>-<high>arcsec/mocks.tsv`` for a size bin.
     """
-    return _file(completeness_dir(run, kind) / "mocks.tsv", create)
+    return _file(_completeness_results_dir(run, kind, size_bin) / "mocks.tsv", create)
 
 
 def completeness_plot_file(run: str, kind: str, create: bool = False) -> Path:
@@ -547,31 +587,32 @@ def cache_dir(run: str, create: bool = False) -> Path:
     return _dir(_run_or_dr2_dir(run) / "cache", create)
 
 
-def maxvals_file(run: str, create: bool = False) -> Path:
+def run_plots_dir(run: str, create: bool = False) -> Path:
     """
-    The peak fluxes of the training set behind a run's model, which the run's peak-flux transform is fitted to. They
-    cannot be rebuilt from the run's own files: ``dataset_prep.save_dataset_maxvals`` writes them from the training set.
+    The folder of the plots made from a run's images and their PyBDSF outputs, alone or beside a training dataset's
+    DR2 cutouts. Each plot names its own file in it. The completeness and RLF plots are in their own folders
+    (completeness_plot_file, rlf_plot_file).
 
     Parameters
     ----------
     run : str
         A run name.
     create : bool, optional
-        Make the file's folder first if it does not exist, by default False.
+        Make the folder first if it does not exist, by default False.
 
     Returns
     -------
     Path
-        The maxvals file path: ``RUN_PARENT/<run>/maxvals.npy``.
+        The plots folder: ``RUN_PARENT/<run>/plots``.
     """
-    return _file(run_dir(run) / "maxvals.npy", create)
+    return _dir(run_dir(run) / "plots", create)
 
 
 # ---------- DATASETS ----------
 def dataset_dir(name: str, create: bool = False) -> Path:
     """
     A training dataset's folder: its HDF5 file, its cuts summary, the preprocessing and cosmology settings frozen for
-    it, its pixel transform and its cache.
+    it, its pixel transform, its plots and its cache.
 
     Parameters
     ----------
@@ -672,6 +713,25 @@ def dataset_pixel_transform(name: str, create: bool = False) -> Path:
     return _file(dataset_dir(name) / "pixel_transform.json", create)
 
 
+def dataset_plots_dir(name: str, create: bool = False) -> Path:
+    """
+    The folder of the plots made from a training dataset alone. Each plot names its own file in it.
+
+    Parameters
+    ----------
+    name : str
+        The dataset name.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The plots folder: ``DATASET_PARENT/<name>/plots``.
+    """
+    return _dir(dataset_dir(name) / "plots", create)
+
+
 def dataset_cache_dir(name: str, create: bool = False) -> Path:
     """
     The folder of a training dataset's cached arrays: its images and catalogue values with the DR2 PyBDSF outputs of
@@ -767,6 +827,26 @@ def model_snapshots_dir(name: str, create: bool = False) -> Path:
         The snapshots folder: ``MODEL_PARENT/<name>/snapshots``.
     """
     return _dir(model_dir(name) / "snapshots", create)
+
+
+def model_convergence_dir(name: str, create: bool = False) -> Path:
+    """
+    The folder of a trained model's convergence check: its chosen snapshots sampled and evaluated against its held-out
+    images (``scripts.snapshot_convergence_sweep``), which names its own files in it.
+
+    Parameters
+    ----------
+    name : str
+        The model name.
+    create : bool, optional
+        Make the folder first if it does not exist, by default False.
+
+    Returns
+    -------
+    Path
+        The convergence folder: ``MODEL_PARENT/<name>/convergence``.
+    """
+    return _dir(model_dir(name) / "convergence", create)
 
 
 def model_split_file(name: str, create: bool = False) -> Path:
@@ -930,6 +1010,3 @@ def model_wandb_run_id_file(name: str, create: bool = False) -> Path:
 
 # The DR2 cutouts, as downloaded
 CUTOUTS_PATH = images_dir(DR2)
-
-# The default training dataset
-DATASET_PATH_H5 = dataset_h5("clean_hardcastle_catalogue")

@@ -438,14 +438,6 @@ class CompletenessEstimator:
             threshold = self.sigma_threshold * rms
             detectable[start:end] = peak_fluxes >= threshold
 
-        # Save the mock fluxes and whether each was detected for later use, beside the run's other completeness results
-        if show_progress:
-            self.logger.info("Saving mock fluxes and detectability to file...")
-        with open(paths.completeness_mocks_file(self.run, self.KIND, create=True), "w", encoding="utf-8") as f:
-            f.write("Mock_Flux(mJy/beam)\tDetectable\n")
-            for flux, detect in zip(mock_fluxes, detectable):
-                f.write(f"{flux}\t{detect}\n")
-
         return mock_fluxes, detectable
 
 
@@ -520,6 +512,8 @@ class CompletenessEstimator:
                               initial_guess: list[float] | np.ndarray | None = None,
                               comp_output_file: str | Path | None = None,
                               func_output_file: str | Path | None = None,
+                              mocks_output_file: str | Path | None = None,
+                              selection: np.ndarray | None = None,
                               plot_completeness: bool = True,
                               figure_save_name: str | Path | None = None,
                               show_progress: bool = True
@@ -542,6 +536,10 @@ class CompletenessEstimator:
             The file to save the binned completeness estimates to. Defaults to None.
         func_output_file : str | Path | None, optional
             The file to save the fitted function parameters to. Defaults to None.
+        mocks_output_file : str | Path | None, optional
+            The file to save every mock source's flux, and whether it was detected, to. Defaults to None.
+        selection : np.ndarray | None, optional
+            A boolean mask choosing which of the images to use. Defaults to None, which uses them all.
         plot_completeness : bool, optional
             Whether to plot the completeness curve and fitted function. Defaults to True.
         figure_save_name : str | Path | None, optional
@@ -563,8 +561,19 @@ class CompletenessEstimator:
             The covariance matrix of the fitted parameters.
         """
         # Get the mock fluxes and whether they are detectable for all the images in the dataset
-        mock_fluxes, detectable = self._detect_mock_sources(self.data.model_images,
-                                                            self.data.model_fluxes, show_progress)
+        images, model_fluxes = self.data.model_images, self.data.model_fluxes
+        if selection is not None:
+            images, model_fluxes = images[selection], model_fluxes[selection]
+        mock_fluxes, detectable = self._detect_mock_sources(images, model_fluxes, show_progress)
+
+        # Store in a file for later use
+        if mocks_output_file is not None:
+            if show_progress:
+                self.logger.info("Saving mock fluxes and detectability to file...")
+            with open(mocks_output_file, "w", encoding="utf-8") as f:
+                f.write("Mock_Flux(mJy/beam)\tDetectable\n")
+                for flux, detect in zip(mock_fluxes, detectable):
+                    f.write(f"{flux}\t{detect}\n")
 
         # Combine these into a dataframe for easier analysis
         mock_sources = pd.DataFrame()
@@ -613,4 +622,5 @@ if __name__ == "__main__":
     run, kind = completeness_estim.run, completeness_estim.KIND
     completeness_estim.estimate_completeness(comp_output_file=paths.completeness_binned_file(run, kind, create=True),
                                              func_output_file=paths.completeness_fit_file(run, kind, create=True),
+                                             mocks_output_file=paths.completeness_mocks_file(run, kind, create=True),
                                              figure_save_name=paths.completeness_plot_file(run, kind, create=True))

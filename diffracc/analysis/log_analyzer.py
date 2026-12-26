@@ -9,7 +9,7 @@ from pathlib import Path
 # A run is delimited by a banner line of '=' characters; PyBDSF appends a new block per run.
 _RUN_SEPARATOR = re.compile(r"^=+\s*$", re.MULTILINE)
 
-# The log lines read for the total flux of the fitted model (Jy) and the sigma-clipped mean and rms of the image (mJy)
+# The log lines read for the flux of the fitted model (Jy) and the sigma-clipped mean and rms of the image (mJy)
 _MODEL_FLUX = r"Total flux density in model ............. : (-?\d+\.\d+) Jy"
 _SIGMA_CLIPPED_MEAN = r"sigma clipped mean \(Stokes I\) =  (-?\d+\.\d+) mJy"
 _SIGMA_CLIPPED_RMS = r"sigma clipped rms =  (-?\d+\.\d+) mJy"
@@ -90,7 +90,8 @@ def get_total_flux(path: Path)-> float:
 
 def get_model_flux(path: Path)-> float:
     """
-    A function to get the model flux of a log file at path.
+    A function to get the model flux of a log file at path. PyBDSF rounds it to 0.001 Jy, and leaves out the Gaussians
+    fitted to the wavelet images: the image's catalog has every Gaussian's flux in full.
 
     Parameters
     ----------
@@ -193,9 +194,9 @@ def get_sigma_clipped_rms(path: Path) -> float:
     return rms
 
 
-def get_model_flux_and_clipped_stats(path: Path) -> tuple[float, float, float]:
+def get_sigma_clipped_mean_and_rms(path: Path) -> tuple[float, float]:
     """
-    A function to get the model flux and the sigma clipped mean and rms of a log file at path, reading it once.
+    A function to get the sigma clipped mean and rms of a log file at path, reading it once.
 
     Parameters
     ----------
@@ -204,8 +205,6 @@ def get_model_flux_and_clipped_stats(path: Path) -> tuple[float, float, float]:
 
     Returns
     -------
-    model_flux: float
-        The flux of the model in Jy, 0 if PyBDSF found no flux (the log then has no model flux line)
     mean: float
         The sigma clipped mean of the image in mJy
     rms: float
@@ -218,12 +217,11 @@ def get_model_flux_and_clipped_stats(path: Path) -> tuple[float, float, float]:
     """
     with open(path, encoding='utf-8') as file:
         filedata = _latest_run(file.read())
-    model_flux = re.search(_MODEL_FLUX, filedata)
     mean = re.search(_SIGMA_CLIPPED_MEAN, filedata)
     rms = re.search(_SIGMA_CLIPPED_RMS, filedata)
     if mean is None or rms is None:
         raise ValueError(f"{path} has no sigma clipped mean or rms")
-    return (0.0 if model_flux is None else float(model_flux.group(1))), float(mean.group(1)), float(rms.group(1))
+    return float(mean.group(1)), float(rms.group(1))
 
 
 def get_flux_mean_rms(path: Path)-> tuple[float, float, float]:

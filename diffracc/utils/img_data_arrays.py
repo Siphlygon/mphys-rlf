@@ -19,8 +19,9 @@ from typing import Any, Literal, NamedTuple
 import h5py
 import numpy as np
 
-from ..analysis.log_analyzer import get_model_flux_and_clipped_stats
+from ..analysis.log_analyzer import get_sigma_clipped_mean_and_rms
 from ..las.angular_size_estimator import AngularSizeEstimator
+from ..las.component_loading import ComponentLoader
 from ..utils import paths
 from .logger import get_logger
 from .recursive_file_analyzer import (
@@ -53,7 +54,9 @@ class ImageSetArrays:
     images: np.ndarray  # mJy/beam
     residual_images: np.ndarray  # PyBDSF's Gaussian residual images, mJy/beam
     model_images: np.ndarray  # PyBDSF's Gaussian model images, mJy/beam
-    model_fluxes: np.ndarray  # The total flux of PyBDSF's model, mJy
+    # The total flux, mJy: a run's images', the summed fluxes of every Gaussian in their PyBDSF catalogs, wavelet ones
+    # included, which is how DR2's Total_flux is made; a dataset's cutouts', their Total_flux in the DR2 catalogue
+    model_fluxes: np.ndarray
     model_peak_fluxes: np.ndarray  # The brightest pixel of PyBDSF's Gaussian model image, mJy/beam
     peak_pixels: np.ndarray  # The brightest pixel of the image, mJy/beam
     # The peak flux the image was prompted with, mJy/beam: a run's images' PEAKJY headers, and for a dataset's cutouts,
@@ -181,9 +184,30 @@ def _extract_image_and_prompts(path: Path) -> tuple[np.ndarray, float, float, fl
     return image, np.max(image), header['PEAKJY'] * _MJY_PER_JY, header.get('LASIZE', np.nan)
 
 
-def _extract_log(path: Path) -> tuple[float, float, float]:
+def _extract_catalog_flux_and_las(path: Path, estimator: AngularSizeEstimator) -> tuple[float, float]:
     """
-    Extract a PyBDSF log's model flux and sigma-clipped mean and rms, reading it once.
+    Extract the total flux of a PyBDSF catalog, the sum of its components' fluxes, and the LAS estimated from its
+    components, opening its FITS file once.
+
+    Parameters
+    ----------
+    path : Path
+        The PyBDSF catalog's FITS file, a table of the Gaussian components fitted to the image.
+    estimator : AngularSizeEstimator
+        Estimates the LAS.
+
+    Returns
+    -------
+    tuple[float, float]
+        The total flux, in mJy, and the LAS, in arcsec.
+    """
+    components = ComponentLoader.read_components(path)
+    return sum(component[0] for component in components) * _MJY_PER_JY, estimator.estimate_angular_size(components)
+
+
+def _extract_log(path: Path) -> tuple[float, float]:
+    """
+    Extract a PyBDSF log's sigma-clipped mean and rms, reading it once.
 
     Parameters
     ----------
@@ -192,11 +216,10 @@ def _extract_log(path: Path) -> tuple[float, float, float]:
 
     Returns
     -------
-    tuple[float, float, float]
-        The total flux of the model (mJy), and the sigma-clipped mean and rms of the image (mJy/beam).
+    tuple[float, float]
+        The sigma-clipped mean and rms of the image, in mJy/beam.
     """
-    model_flux_jy, clipped_mean, clipped_rms = get_model_flux_and_clipped_stats(path)
-    return model_flux_jy * _MJY_PER_JY, clipped_mean, clipped_rms
+    return get_sigma_clipped_mean_and_rms(path)
 
 
 def _extract_residual_image(path: Path) -> tuple[np.ndarray]:
@@ -237,9 +260,9 @@ def _extract_model_image(path: Path) -> tuple[np.ndarray, float]:
 class ImageDataArrays:
     """
     The per-image arrays, in physical units, used for calculating the completeness correction, of a run's generated
-    images (the 'generated' side) and of a training dataset's DR2 cutouts (the 'dataset' side, whose images and LAS come
-    from the dataset's HDF5 file and whose PyBDSF outputs are DR2's). Each side's arrays are fetched from its cache as
-    they are used, and any not cached are built from their data sources and cached first.
+    images (the 'generated' side) and of a training dataset's DR2 cutouts (the 'dataset' side, whose images, total
+    fluxes and LAS come from the dataset's HDF5 file and whose PyBDSF outputs are DR2's). Each side's arrays are fetched
+    from its cache as they are used, and any not cached are built from their data sources and cached first.
     """
 
     def __init__(self,
@@ -275,8 +298,38 @@ class ImageDataArrays:
         self.mmap_mode = mmap_mode
 
         # A side not named has no arrays, so its PyBDSF outputs and files need not exist
-        self.generated_data = ImageSetArrays(partial(self._fetch, run)) if run is not None else None
-        self.dataset_data = ImageSetArrays(partial(self._fetch, paths.DR2)) if dataset is not None else None
+        self._generated_data = ImageSetArrays(partial(self._fetch, run)) if run is not None else None
+        self._dataset_data = ImageSetArrays(partial(self._fetch, paths.DR2)) if dataset is not None else None
+
+
+    @property
+    def generated_data(self) -> ImageSetArrays:
+        """
+        The arrays of the run's generated images.
+
+        Raises
+        ------
+        ValueError
+            If no run was given.
+        """
+        if self._generated_data is None:
+            raise ValueError('There is no generated side: ImageDataArrays was not given a run')
+        return self._generated_data
+
+
+    @property
+    def dataset_data(self) -> ImageSetArrays:
+        """
+        The arrays of the training dataset's DR2 cutouts.
+
+        Raises
+        ------
+        ValueError
+            If no dataset was given.
+        """
+        if self._dataset_data is None:
+            raise ValueError('There is no dataset side: ImageDataArrays was not given a dataset')
+        return self._dataset_data
 
 
     def cache_all(self) -> None:
@@ -291,7 +344,7 @@ class ImageDataArrays:
     def _uses_dataset_h5(self, run: str) -> bool:
         """
         Whether the arrays of a run, or DR2, come from the training dataset's HDF5 file: true for DR2, the dataset
-        side, whose images and LAS are the dataset's, and false for a run.
+        side, whose images, total fluxes and LAS are the dataset's, and false for a run.
 
         Parameters
         ----------
@@ -301,7 +354,7 @@ class ImageDataArrays:
         Returns
         -------
         bool
-            Whether its images and LAS are read from the dataset's HDF5 file.
+            Whether its images, total fluxes and LAS are read from the dataset's HDF5 file.
         """
         return run == paths.DR2
 
@@ -310,8 +363,8 @@ class ImageDataArrays:
         """
         The folder the cached arrays of a run, or DR2, are saved to and loaded from.
 
-        DR2's arrays pair DR2's PyBDSF outputs with one training dataset's images and LAS, so they are cached per
-        dataset: each dataset caches its own DR2 arrays, never shared with another dataset's.
+        DR2's arrays pair DR2's PyBDSF outputs with one training dataset's images, total fluxes and LAS, so they are
+        cached per dataset: each dataset caches its own DR2 arrays, never shared with another dataset's.
 
         Parameters
         ----------
@@ -511,16 +564,24 @@ class ImageDataArrays:
         list[_DataSource]
             Its data sources.
         """
-        sources = [_DataSource('pybdsf_logs', ('model_fluxes', 'sigma_clipped_means', 'sigma_clipped_rmsds'),
+        log_labels = ('sigma_clipped_means', 'sigma_clipped_rmsds')
+        sources = [_DataSource('pybdsf_logs', log_labels,
                                partial(self._extract_from_files, paths.pybdsf_dir(run, 'logs'), _LOG_PATTERN,
-                                       _extract_log, ('model_fluxes', 'sigma_clipped_means', 'sigma_clipped_rmsds')))]
+                                       _extract_log, log_labels))]
         if self._uses_dataset_h5(run):
             sources.append(_DataSource('dataset_h5',
-                                       ('images', 'peak_pixels', 'peak_flux_prompts', 'las_values', 'las_prompts'),
+                                       ('images', 'model_fluxes', 'peak_pixels', 'peak_flux_prompts', 'las_values',
+                                        'las_prompts'),
                                        self._read_dataset_h5))
         else:
-            # A run's LAS is estimated from its PyBDSF catalogs: unlike a dataset, it has no other record of it
-            sources.append(_DataSource('pybdsf_catalogs', ('las_values',), partial(self._read_catalog_las, run)))
+            # A run's total fluxes and LAS come from its PyBDSF catalogs: unlike a dataset, it has no other record of
+            # them. So an image PyBDSF found no source in, which has no catalog, is dropped
+            catalog_labels = ('model_fluxes', 'las_values')
+            sources.append(_DataSource('pybdsf_catalogs', catalog_labels,
+                                       partial(self._extract_from_files, paths.pybdsf_dir(run, 'catalogs'),
+                                               _FITS_PATTERN,
+                                               partial(_extract_catalog_flux_and_las, estimator=AngularSizeEstimator()),
+                                               catalog_labels)))
             image_labels = ('images', 'peak_pixels', 'peak_flux_prompts', 'las_prompts')
             sources.append(_DataSource('generated_images', image_labels,
                                        partial(self._extract_from_files, paths.images_dir(run), _FITS_PATTERN,
@@ -584,9 +645,9 @@ class ImageDataArrays:
 
     def _read_dataset_h5(self, numbers: np.ndarray) -> tuple[dict[str, np.ndarray], np.ndarray]:
         """
-        Read the cutouts numbered, with their brightest pixels and catalogue LAS, from the training dataset's HDF5 file,
-        whose cutouts are sorted by number. Their prompts are the values the model was trained on: their brightest
-        pixels and catalogue LAS.
+        Read the cutouts numbered, with their brightest pixels and their total flux and LAS in the DR2 catalogue, from
+        the training dataset's HDF5 file, whose cutouts are sorted by number. Their prompts are the values the model was
+        trained on: their brightest pixels and catalogue LAS.
 
         The file's images are compressed in chunks of many cutouts by a few pixels, so one cutout is spread over many
         chunks, each shared with many other cutouts. Read one at a time, a chunk would be decompressed once per cutout
@@ -600,8 +661,8 @@ class ImageDataArrays:
         Returns
         -------
         tuple[dict[str, np.ndarray], np.ndarray]
-            The images, brightest pixels and peak-flux prompts (mJy/beam), and LAS and LAS prompts (arcsec), by label,
-            and which cutouts were read: all of them.
+            The images, brightest pixels and peak-flux prompts (mJy/beam), total fluxes (mJy), and LAS and LAS prompts
+            (arcsec), by label, and which cutouts were read: all of them.
 
         Raises
         ------
@@ -624,42 +685,14 @@ class ImageDataArrays:
                 first, last = np.searchsorted(rows, [start, start + block])
                 if first < last:
                     images[first:last] = h5_images[start:start + block][rows[first:last] - start]
-            las_values = h5['cat_info']['LAS'][rows]
+            cat_info = h5['cat_info'][:]
+            model_fluxes, las_values = cat_info['Total_flux'][rows], cat_info['LAS'][rows]
 
         images *= _MJY_PER_JY
         peak_pixels = np.max(images, axis=(1, 2)).astype(np.float64)
-        return ({'images': images, 'peak_pixels': peak_pixels, 'peak_flux_prompts': peak_pixels,
-                 'las_values': las_values, 'las_prompts': las_values},
+        return ({'images': images, 'model_fluxes': model_fluxes, 'peak_pixels': peak_pixels,
+                 'peak_flux_prompts': peak_pixels, 'las_values': las_values, 'las_prompts': las_values},
                 np.ones(len(numbers), dtype=bool))
-
-
-    def _read_catalog_las(self, run: str, numbers: np.ndarray) -> tuple[dict[str, np.ndarray], np.ndarray]:
-        """
-        Estimate the LAS of each image numbered from its PyBDSF catalog. The estimator reads every catalog of the run,
-        in a pass of its own.
-
-        Parameters
-        ----------
-        run : str
-            The run.
-        numbers : np.ndarray
-            The numbers of the images, sorted.
-
-        Returns
-        -------
-        tuple[dict[str, np.ndarray], np.ndarray]
-            The LAS (arcsec), by label, and which images had a catalog to estimate it from.
-        """
-        catalog_numbers, estimated = AngularSizeEstimator().estimate_angular_sizes(
-            fits_dir=paths.pybdsf_dir(run, 'catalogs'), pattern=_FITS_PATTERN)
-        # The estimator gives its results in its own order
-        order = np.argsort(catalog_numbers)
-        rows, positions = _find(np.asarray(catalog_numbers)[order], numbers)
-        las_values = _new_array('las_values', len(numbers))
-        las_values[rows] = np.asarray(estimated)[order][positions]
-        read = np.zeros(len(numbers), dtype=bool)
-        read[rows] = True
-        return {'las_values': las_values}, read
 
 
 if __name__ == "__main__":

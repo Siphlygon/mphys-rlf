@@ -26,7 +26,7 @@ _LAS_TRANSFORM = PowerTransform(lmbda=0.2, mean=4.5, scale=1.3)
 
 # The run every test samples, and the settings its top-level sampling.toml holds unless a test changes them
 _RUN = "generated"
-_SETTINGS = dict(n_samples=3, timesteps=10, peak_flux_distribution="dataset", peak_flux_lower_bound=1e-4,
+_SETTINGS = dict(n_samples=3, timesteps=10, peak_flux_distribution="loguniform", peak_flux_lower_bound=1e-4,
                  peak_flux_upper_bound=1e-1, las_distribution="uniform", las_lower_bound=6.0, las_upper_bound=120.0)
 
 
@@ -37,16 +37,10 @@ class _FakeSampler:
     def __init__(self, n_samples, timesteps, pixel_transform=None):
         self.init_args = (n_samples, timesteps)
         self.pixel_transform = pixel_transform
-        self.get_fpeak_calls = []
         self.quick_sample_calls = []
         # read by _load_sampling_model when placing the model on a GPU
         self.settings = {"n_devices": 1}
         _FakeSampler.instances.append(self)
-
-    def get_fpeak_model_dist(self, train_set_path, max_vals=None):
-        """Helper function to return a dummy function for the peak flux model distribution."""
-        self.get_fpeak_calls.append((train_set_path, max_vals))
-        return lambda n: np.full(n, 0.5)
 
     def quick_sample(self, model_name, model=None, context=None, n_samples=None, distribute_model=None):
         """
@@ -229,13 +223,6 @@ class TestSample:
         assert [n_samples for _, _, _, n_samples, _ in _FakeSampler.instances[0].quick_sample_calls] == [1]
         assert paths.generated_image_file(_RUN, 1).exists()
 
-    def test_dataset_distribution_uses_get_fpeak_model_dist(self, patched_sample_deps):
-        """Test that the 'dataset' distribution calls get_fpeak_model_dist() with the run's maxvals file."""
-        _sample(peak_flux_distribution="dataset")
-        calls = _FakeSampler.instances[0].get_fpeak_calls
-        assert len(calls) == 1
-        assert calls[0][1] == paths.maxvals_file(_RUN)
-
     @pytest.mark.parametrize("distribution", ["uniform", "loguniform"])
     def test_peak_prompts_are_standardised_with_the_recorded_transform(self, patched_sample_deps, distribution):
         """
@@ -252,15 +239,14 @@ class TestSample:
 
     def test_headers_record_the_peak_prompt_in_jy_alone(self, patched_sample_deps):
         """
-        Test that PEAKJY is the peak-flux prompt the model was given, in Jy/beam through the recorded transform's
-        inverse, here for the 'dataset' distribution, which draws standardised values. The standardised value is not
-        recorded: the model's training record gives it from PEAKJY.
+        Test that PEAKJY is the peak-flux prompt the model was given, in Jy/beam: the recorded transform's inverse of
+        the value the model took. The standardised value is not recorded: the model's training record gives it from
+        PEAKJY.
         """
-        _sample(n_samples=1, batch_size=1, peak_flux_distribution="dataset")
+        _sample(n_samples=1, batch_size=1)
 
         header = _saved_headers()[0]
-        assert _context()[0, 0] == 0.5
-        assert header["PEAKJY"] == pytest.approx(float(_PEAK_TRANSFORM.inverse_transform(0.5)))
+        assert header["PEAKJY"] == pytest.approx(float(_PEAK_TRANSFORM.inverse_transform(_context()[0, 0])))
         assert "FXSCLD" not in header
 
     def test_headers_carry_their_comments_in_full(self, patched_sample_deps):
@@ -419,8 +405,8 @@ class TestDrawBetween:
 
     def test_unknown_distribution_is_refused(self):
         """Test that a distribution other than uniform or loguniform is refused."""
-        with pytest.raises(ValueError, match="Unknown distribution 'dataset'"):
-            gff._draw_between("dataset", 1.0, 2.0, 3)
+        with pytest.raises(ValueError, match="Unknown distribution 'normal'"):
+            gff._draw_between("normal", 1.0, 2.0, 3)
 
 
 class TestSaveGeneratedImage:

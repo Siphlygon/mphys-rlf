@@ -9,8 +9,7 @@ n_samples = 200000
 timesteps = 25
 
 [peak_flux]
-# "loguniform" or "uniform" between the bounds below, or "dataset": a histogram of the brightest pixels of the model's
-# training images, read from the run's maxvals.npy (the bounds are then unused)
+# "loguniform" or "uniform" between the bounds below
 peak_flux_distribution = "loguniform"
 # The bounds, in Jy/beam
 peak_flux_lower_bound = 1e-5

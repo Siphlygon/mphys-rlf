@@ -27,29 +27,31 @@ class _FakeImageDataArrays:
 class TestPlotPeakVsModelFlux:
     """Unit tests for the plot_peak_vs_model_flux function."""
 
-    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path):
-        """Test that the function runs without error and saves a figure named for the run."""
+    def test_runs_without_error_and_saves_a_figure(self, monkeypatch, tmp_path, workspace):
+        """
+        Test that the function runs without error and saves a figure, named for the dataset, in the run's plots folder,
+        and nothing in the current directory.
+        """
         monkeypatch.setattr(mvp, "ImageDataArrays", _FakeImageDataArrays)
         monkeypatch.chdir(tmp_path)
 
         mvp.plot_peak_vs_model_flux("gen", "clean")
 
-        assert (tmp_path / "peak_vs_model_flux_gen.png").exists()
+        assert (paths.run_plots_dir("gen") / "peak_vs_model_flux_clean.png").exists()
+        assert not list(tmp_path.glob("*.png"))
 
-    def test_loads_the_run_and_the_dataset_named(self, monkeypatch, tmp_path):
+    def test_loads_the_run_and_the_dataset_named(self, monkeypatch, workspace):
         """Test that the arrays loaded are those of the run and the dataset the function is given."""
         monkeypatch.setattr(_FakeImageDataArrays, "given", [])
         monkeypatch.setattr(mvp, "ImageDataArrays", _FakeImageDataArrays)
-        monkeypatch.chdir(tmp_path)
 
         mvp.plot_peak_vs_model_flux("gen", "clean")
 
         assert _FakeImageDataArrays.given == [("gen", "clean")]
 
-    def test_legend_labels_match_their_data_source(self, monkeypatch, tmp_path):
+    def test_legend_labels_match_their_data_source(self, monkeypatch, workspace):
         """Test that the legend labels in the plot, the run and DR2, match their corresponding data source."""
         monkeypatch.setattr(mvp, "ImageDataArrays", _FakeImageDataArrays)
-        monkeypatch.chdir(tmp_path)
 
         mvp.plot_peak_vs_model_flux("gen", "clean")
 

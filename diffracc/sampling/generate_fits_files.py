@@ -5,7 +5,6 @@ through other files. This application can be distributed across multiple nodes.
 """
 
 import argparse
-from collections.abc import Callable
 
 import numpy as np
 import scipy.stats
@@ -18,7 +17,6 @@ from ..settings import SamplingSettings
 from ..utils import device_utils, paths
 from ..utils.distributed import DistributedUtils
 from ..utils.logger import LoggingLevels, get_logger
-from ..utils.power_transform import PowerTransform
 from ..utils.recursive_file_analyzer import RecursiveFileAnalyzer
 
 # The values a model can be conditioned on that sampling prompts, by their names in the model's context: the peak flux,
@@ -102,43 +100,6 @@ def _draw_between(distribution: str, lower: float, upper: float, n: int) -> np.n
     if distribution == "loguniform":
         return scipy.stats.loguniform.rvs(lower, upper, size=n)
     raise ValueError(f"Unknown distribution {distribution!r}, expected 'uniform' or 'loguniform'")
-
-
-def _get_fpeak_dist(settings: SamplingSettings,
-                    run: str,
-                    model_sampler: sampler.Sampler,
-                    pt: PowerTransform) -> Callable[[int], np.ndarray]:
-    """
-    Get the peak-flux sampling function for settings.peak_flux_distribution, mapping raw values through the power
-    transform.
-    
-    Parameters
-    ----------
-    settings : SamplingSettings
-        The run's sampling settings: the peak-flux distribution, and its bounds
-    run : str
-        The run being sampled, whose maxvals file the 'dataset' distribution reads
-    model_sampler : sampler.Sampler
-        The model sampler to use for 'dataset' distribution
-    pt : PowerTransform
-        The peak-flux transform the model was trained with, from its training record, mapping raw values to the
-        transformed space
-    
-    Returns
-    -------
-    Callable[[int], np.ndarray]
-        A function that takes an integer n and returns an array of n sampled peak fluxes in the transformed space
-    """
-    if settings.peak_flux_distribution == 'dataset':
-        return model_sampler.get_fpeak_model_dist(
-            train_set_path=None,
-            max_vals=paths.maxvals_file(run))
-
-    def fpeak_model_dist(n: int) -> np.ndarray:
-        values = _draw_between(settings.peak_flux_distribution, settings.peak_flux_lower_bound,
-                               settings.peak_flux_upper_bound, n)
-        return pt.transform(np.asarray(values))
-    return fpeak_model_dist
 
 
 def _context_names(record: TrainingRecord, model_name: str) -> list[str]:
@@ -282,10 +243,6 @@ def sample(run: str, model_name: str, batch_size: int, use_cpu: bool) -> None:
         logger.info(f'Worker {worker_num}/{n_workers} has nothing to do')
         return
 
-    # The distribution of peak-flux prompts, standardised as the model takes them
-    peak_transform = record.context_transforms[_PEAK_CONTEXT]
-    fpeak_model_dist = _get_fpeak_dist(settings, run, model_sampler, peak_transform)
-
     # Loaded once, after the nothing-to-do early return above, and reused for every batch below
     model = _load_sampling_model(model_name, use_cpu, model_sampler)
 
@@ -295,9 +252,10 @@ def sample(run: str, model_name: str, batch_size: int, use_cpu: bool) -> None:
         n_batch = min(batch_size, n_samples_to_generate - generated)
         # Each prompt, standardised as the model takes it, and the values the FITS headers record: the peak flux in
         # Jy/beam, and the LAS in arcsec
-        peak_standardised = fpeak_model_dist(n_batch)
-        standardised = {_PEAK_CONTEXT: peak_standardised}
-        headers = {"PEAKJY": peak_transform.inverse_transform(peak_standardised)}
+        peak_physical = _draw_between(settings.peak_flux_distribution, settings.peak_flux_lower_bound,
+                                      settings.peak_flux_upper_bound, n_batch)
+        standardised = {_PEAK_CONTEXT: record.context_transforms[_PEAK_CONTEXT].transform(peak_physical)}
+        headers = {"PEAKJY": peak_physical}
         if _LAS_CONTEXT in context_names:
             las_physical = _draw_between(settings.las_distribution, settings.las_lower_bound, settings.las_upper_bound,
                                          n_batch)

@@ -7,8 +7,6 @@ import numpy as np
 from astropy.io import fits
 from tqdm import tqdm
 
-from . import paths
-
 
 class Source(Enum):
     """
@@ -108,34 +106,6 @@ def _build_custom_dtype(columns: fits.column.ColDefs) -> np.dtype:
 
 
 # ---------- LOADING DATA ----------
-def load_fits_catalogue(file_path: Path = paths.STRIPPED_CATALOGUE_PATH) \
-            -> tuple[fits.FITS_rec, fits.Header, fits.column.ColDefs]:
-    """
-    Loads the Hardcastle catalogue information from a downloaded FITS file and filters for resolved items,
-    extracting all data.
-
-    Parameters
-    ----------
-    file_path : Path, optional
-        The path to the Hardcastle catalogue FITS file, by default paths.STRIPPED_CATALOGUE_PATH
-
-    Returns
-    -------
-    fits.FITS_rec
-        The data of the Hardcastle catalogue as a FITS record.
-    fits.Header
-        The header of the Hardcastle catalogue FITS file.
-    fits.column.ColDefs
-        The column definitions of the Hardcastle catalogue FITS file.
-    """
-    with fits.open(file_path) as hdul:
-        cat_data = hdul[1].data
-        header = hdul[1].header
-        columns = hdul[1].columns
-
-    return cat_data, header, columns
-
-
 def load_single_cutout(file: Path, logger: Logger) -> np.ndarray:
     """
     Loads a single cutout image from a FITS file and returns it as a numpy array. If the image is not of the

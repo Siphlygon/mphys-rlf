@@ -406,61 +406,9 @@ class Sampler:
 
         return imgs
 
-    def get_fpeak_model_dist(self,
-                             train_set_path: str | None,
-                             max_vals: np.ndarray | Path | None = None) -> Callable[[int], np.ndarray]:
-        """
-        Generate the model distribution of peak flux values from a training set.
-
-        Parameters
-        ----------
-        train_set_path : Path or str or None
-            The path to the training set file. If none, read max values from max_vals
-
-        max_vals : np.ndarray | Path | None
-            The array or file to read max_vals from if train_set_path is None.
-
-        Returns
-        -------
-        Callable[[int], np.ndarray]
-            A function that takes a number of samples as input and returns
-            random samples from the model peak flux distribution.
-
-        Notes
-        -----
-        This function reads the training set file, calculates the maximum values of the images,
-        applies a power transformation using the Box-Cox method, and constructs a histogram
-        of the transformed values. The resulting histogram is used to create a random variable
-        representing the model distribution.
-
-        The returned function can be used to generate random samples from the model distribution.
-        The number of samples to generate is specified by the parameter `n`.
-
-        Example
-        -------
-        >>> sampler = Sampler()
-        >>> model_dist = sampler.get_fpeak_model_dist("train_set.h5")
-        >>> samples = model_dist(1000)
-        """
-
-        if train_set_path is not None:
-            with h5py.File(train_set_path, "r") as f:
-                max_vals = np.max(f["images"][:], axis=(1, 2))
-
-        if isinstance( max_vals, Path ):
-            max_vals = np.load( max_vals )
-
-        # The transform ImagePathDataset._power_transform fits, so the sampled context distribution lives in the same
-        # standardised space the model was trained on.
-        max_values_tr = PowerTransform.fit(max_vals).transform(max_vals)
-        hist_tr = np.histogram(max_values_tr, bins=100)
-        model_dist = rv_histogram(hist_tr, density=False)
-
-        return lambda n: model_dist.rvs(size=n)
-
     def get_las_model_dist(self, train_set_path: str | None, las_values: np.ndarray | None = None):
         """
-        Build a sampler over standardised LAS values from the training set, mirroring :meth:`get_fpeak_model_dist`.
+        Build a sampler over standardised LAS values from the training set.
 
         LAS is standardised with the same power transform used during training (see
         ``TrainDatasetNoScale.transform_las_vals``). Use the returned function to draw LAS conditioning prompts

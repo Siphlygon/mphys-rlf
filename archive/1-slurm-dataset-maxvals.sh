@@ -1,6 +1,6 @@
 #!/bin/bash
 
-#SBATCH --job-name=plth
+#SBATCH --job-name=dbmaxs
 #SBATCH --constraint=A100
 #SBATCH --time=1-23
 #SBATCH --output=/share/nas2_3/lgreen/logs/out-slurm_%j.out
@@ -11,15 +11,17 @@
 
 set -e
 
+# Which config.ini section to write maxvals for, e.g. sbatch --export=ALL,CONFIG=<section> 1-slurm-dataset-maxvals.sh
+if [ -z "${CONFIG:-}" ]; then
+    echo "ERROR: CONFIG is not set. Pass --export=ALL,CONFIG=<section> to sbatch." >&2
+    exit 1
+fi
+
 pwd;
 
 echo ">>>activating venv"
 source /share/nas2_3/lgreen/mphys-rlf/.venv/bin/activate
-echo "Array Index:"
-echo $SLURM_ARRAY_TASK_ID
-echo "Array Count:"
-echo $SLURM_ARRAY_TASK_COUNT
 echo ">>>starting program"
 export N_CPUS=$SLURM_CPUS_PER_TASK
 export HDF5_USE_FILE_LOCKING='FALSE'
-python -m diffracc.plotting.plot_histograms --config snr15_loguniform
+python -m diffracc.dataset_prep.save_dataset_maxvals --config "${CONFIG}"

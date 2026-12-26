@@ -1,11 +1,12 @@
 """
-This is a skeleton script for creating the full training dataset by combining the Hardcastle catalogue with the cutout
-images, and then applying preprocessing to the cutout images. The script is designed to be run from the command line,
-with options to skip downloading and verification steps if desired.
+A script to create a training dataset from scratch: it downloads the Hardcastle catalogue and the DR2 cutouts, verifies
+the cutouts, and builds the named dataset from them. The downloading and verification steps can be skipped.
+
+The dataset's cuts are its preprocessing settings (configs/preprocessing.toml), frozen into its folder when the script
+starts. To build another dataset from cutouts already downloaded, run diffracc.data.apply_preprocessing alone.
 """
 import argparse
 
-from ..utils import paths
 from ..utils.logger import LoggingLevels, get_logger
 from .apply_preprocessing import CutoutPreprocessor
 from .catalogue_downloader import CatalogueDownloader
@@ -21,8 +22,12 @@ def _build_argument_parser():
     argparse.ArgumentParser
         The argument parser with defined arguments.
     """
-    parser = argparse.ArgumentParser(description="Create the initial Hardcastle dataset by combining catalogue "
-                                                 "information with cutout images.")
+    parser = argparse.ArgumentParser(description="Create a training dataset from scratch: download the Hardcastle "
+                                                 "catalogue and the DR2 cutouts, verify the cutouts, and build the "
+                                                 "dataset from them.")
+    parser.add_argument('--dataset', required=True,
+                        help="The name of the dataset to build: its folder (paths.dataset_dir) holds the dataset, its "
+                             "cuts summary and its frozen settings.")
     parser.add_argument('--no-download', action='store_true',
                         help="Skip the download of the Hardcastle catalogue and cutouts.")
     parser.add_argument('--no-verification', action='store_true',
@@ -35,7 +40,10 @@ if __name__ == "__main__":
     args = parser.parse_args()
     logger = get_logger("InitialDatasetCreator", level=LoggingLevels.INFO.value)
 
-    logger.info("Starting creation of the initial Hardcastle dataset...")
+    logger.info(f"Starting creation of the dataset {args.dataset!r}...")
+
+    # Loading the dataset's settings first means a bad name or settings file fails here, not after the downloads
+    preprocessor = CutoutPreprocessor(args.dataset)
 
     if not args.no_download:
         # Step 1: Download the Hardcastle catalogue
@@ -56,5 +64,5 @@ if __name__ == "__main__":
 
     # Step 4: Apply preprocessing to the cutout images
     logger.info("Starting preprocessing of the dataset.")
-    CutoutPreprocessor(paths.dataset_name(paths.DATASET_PATH_H5)).apply_preprocessing()
+    preprocessor.apply_preprocessing()
     logger.info("Finished preprocessing of the dataset.")

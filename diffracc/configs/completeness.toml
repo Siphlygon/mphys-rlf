@@ -16,3 +16,5 @@ rms_kept_fraction = 0.95
 n_flux_bins = 14
 min_log_flux = -1.0
 max_log_flux = 1.0
+# The edges of the angular size bins, in arcsec, used only for completeness binned by size as well as flux
+size_bin_edges = [0.0, 10.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 70.0, 120.0]

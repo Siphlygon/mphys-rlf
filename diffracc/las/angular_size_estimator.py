@@ -119,6 +119,24 @@ class AngularSizeEstimator:
         return [worker(components)
                 for components in tqdm(components_list, desc="Estimating angular sizes", mininterval=1.0)]
 
+    def estimate_angular_size(self, components: list[tuple]) -> float:
+        """
+        Estimate one source's angular size from all its components, dropping the dimmest first (see
+        `ComponentLoader.filter_by_flux`).
+
+        Parameters
+        ----------
+        components : list[tuple]
+            The source's components, each a `(Total_flux, RA, DEC, DC_Maj, DC_Min, PA)` tuple, as read by
+            `ComponentLoader.read_components`.
+
+        Returns
+        -------
+        float
+            The estimated angular size in arcseconds.
+        """
+        return self._size_worker(self.loader.filter_by_flux(components, self.loader.flux_threshold), self.n_points)
+
     # ---------- RUNNING THE PIPELINE ----------
     def estimate_angular_sizes(self,
                                fits_dir: str | Path | None = None,

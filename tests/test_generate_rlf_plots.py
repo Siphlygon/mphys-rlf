@@ -120,7 +120,7 @@ def patched_main_deps(monkeypatch, tmp_path, cosmology_toml, rlf_toml, completen
         rng.integers(0, 2, n).astype(bool),  # resolved
     )
     monkeypatch.setattr(gp, "get_catalogue_info",
-                        lambda cosmo, plot_rlagn_selection_contour=False: catalogue_info)
+                        lambda cosmo, rlagn_selection_plot=None: catalogue_info)
     monkeypatch.setattr(gp, "RLF", _FakeRLF)
     monkeypatch.chdir(tmp_path)
     return catalogue_info
@@ -135,14 +135,22 @@ class TestMain:
         defaults.update(overrides)
         return argparse.Namespace(**defaults)
 
-    def test_calls_get_catalogue_info_with_contour_flag(self, patched_main_deps, monkeypatch):
-        """Test that main() forwards the plot_rlagn_selection_contour flag to get_catalogue_info."""
+    @pytest.mark.parametrize("flag, expected", [
+        (True, "rlf/flux/plots/rlagn_selection.png"),
+        (False, None),
+    ])
+    def test_rlagn_selection_is_plotted_beside_the_rlf_only_when_asked(self, patched_main_deps, monkeypatch, workspace,
+                                                                       flag, expected):
+        """
+        Test that main() asks get_catalogue_info to plot the RLAGN selection, into the RLF's plots folder beside the
+        RLF plot, only when --plot_rlagn_selection_contour is given.
+        """
         calls = []
         monkeypatch.setattr(gp, "get_catalogue_info",
-                            lambda cosmo, plot_rlagn_selection_contour=False:
-                            (calls.append(plot_rlagn_selection_contour) or patched_main_deps))
-        gp.main(self._args(plot_rlagn_selection_contour=True))
-        assert calls == [True]
+                            lambda cosmo, rlagn_selection_plot=None:
+                            (calls.append(rlagn_selection_plot) or patched_main_deps))
+        gp.main(self._args(plot_rlagn_selection_contour=flag))
+        assert calls == [None if expected is None else paths.run_dir("run") / expected]
 
     def test_rlfs_and_selection_use_the_frozen_cosmology(self, patched_main_deps, monkeypatch, cosmology_settings,
                                                           flat_lcdm_cosmo):
@@ -152,7 +160,7 @@ class TestMain:
         """
         selection_cosmologies = []
         monkeypatch.setattr(gp, "get_catalogue_info",
-                            lambda cosmo, plot_rlagn_selection_contour=False:
+                            lambda cosmo, rlagn_selection_plot=None:
                             (selection_cosmologies.append(cosmo) or patched_main_deps))
         gp.main(self._args())
         assert (paths.rlf_dir("run", "flux") / "cosmology.toml").is_file()

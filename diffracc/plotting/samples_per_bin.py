@@ -4,6 +4,7 @@ import astropy.stats
 import matplotlib.pyplot as plt
 import numpy as np
 
+from ..utils import paths
 from ..utils.img_data_arrays import ImageDataArrays
 
 RMS_LOFAR = 71e-6 * 1e3
@@ -134,8 +135,8 @@ def get_completeness_estim(run: str):
     plt.title("Sources per Integrated Flux Bin")
     plt.grid(True)
     plt.legend()
+    plt.savefig(paths.run_plots_dir(run, create=True) / 'sources_per_bin.png')
     plt.show()
-    plt.savefig('sources_per_bin.png')
 
 
 if __name__ == "__main__":

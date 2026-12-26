@@ -43,8 +43,10 @@ def main(args):
     cosmology = CosmologySettings.load(rlf_folder)
     settings = RLFSettings.load(rlf_folder)
 
-    redshifts, fluxes, luminosities, resolved = get_catalogue_info(cosmology.to_astropy(),
-                                                                   args.plot_rlagn_selection_contour)
+    # Beside the RLF plot, since it is drawn with the cosmology frozen for this RLF
+    rlagn_selection_plot = (paths.rlf_plot_file(args.run, args.kind, create=True).with_name("rlagn_selection.png")
+                            if args.plot_rlagn_selection_contour else None)
+    redshifts, fluxes, luminosities, resolved = get_catalogue_info(cosmology.to_astropy(), rlagn_selection_plot)
 
     rlf0 = RLF(fluxes, redshifts, luminosities, resolved, cosmology, settings, completeness_path, bias=0)
     rlf1 = RLF(fluxes, redshifts, luminosities, resolved, cosmology, settings, completeness_path, bias=0,
@@ -80,7 +82,7 @@ def _build_arg_parser():
     parser.add_argument('--kind', required=True, choices=paths.COMPLETENESS_KINDS,
                         help='The kind of completeness the resolved sources are corrected by')
     parser.add_argument('--plot_rlagn_selection_contour', action='store_true',
-                        help='Plot RLAGN selection contour (default: False)')
+                        help='Plot the RLAGN selection contour into the RLF folder (default: False)')
 
     return parser
 

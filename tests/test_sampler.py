@@ -67,52 +67,6 @@ class TestGetLabels:
         assert list(labels[10:]) == [2] * 5
 
 
-class TestGetFpeakModelDist:
-    """
-    Tests for Sampler.get_fpeak_model_dist(), which returns a callable distribution function for generating fpeak
-    values.
-    """
-
-    def test_from_max_vals_array(self):
-        """Test that the distribution can be created from a numpy array of max_vals."""
-        s = Sampler()
-        rng = np.random.default_rng(0)
-        max_vals = np.abs(rng.normal(5, 1, 200)) + 1.0
-        dist = s.get_fpeak_model_dist(train_set_path=None, max_vals=max_vals)
-        samples = dist(50)
-        assert samples.shape == (50,)
-        assert np.isfinite(samples).all()
-
-    def test_from_max_vals_path(self, tmp_path):
-        """Test that the distribution can be created from a path to a numpy array of max_vals."""
-        s = Sampler()
-        rng = np.random.default_rng(0)
-        max_vals = np.abs(rng.normal(5, 1, 200)) + 1.0
-        path = tmp_path / "maxvals.npy"
-        np.save(path, max_vals)
-        dist = s.get_fpeak_model_dist(train_set_path=None, max_vals=path)
-        samples = dist(10)
-        assert samples.shape == (10,)
-
-    def test_from_train_set_h5_file(self, tmp_path):
-        """Test that the distribution can be created from a path to an HDF5 file containing images."""
-        s = Sampler()
-        rng = np.random.default_rng(0)
-        # A single bright pixel per image, with peak values spread widely enough for a stable box-cox fit -
-        # a narrow/near-constant max-value distribution (e.g. plain uniform noise) makes scipy's box-cox lambda
-        # search fail to bracket a minimum.
-        peaks = np.abs(rng.normal(5, 1, 20)) + 1.0
-        images = np.stack([np.full((8, 8), 0.01, dtype=np.float32) for _ in range(20)])
-        for i, peak in enumerate(peaks):
-            images[i, 0, 0] = peak
-        path = tmp_path / "train.h5"
-        with h5py.File(path, "w") as f:
-            f.create_dataset("images", data=images)
-        dist = s.get_fpeak_model_dist(train_set_path=path)
-        samples = dist(5)
-        assert samples.shape == (5,)
-
-
 class TestGetLasModelDist:
     """
     Tests for Sampler.get_las_model_dist(), which returns a callable distribution function for generating LAS values.

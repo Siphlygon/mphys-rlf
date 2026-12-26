@@ -5,9 +5,10 @@ values from the catalogue, fits a histogram to these values, and creates a rando
 to generate new values following the same distribution as the original data. The module also provides methods to plot
 the distributions and compute basic statistics of the values. 
 
-Only RMS and LAS distributions are used elsewhere in the program, but the other distributions are provided for easy
+Only the RMS distribution is used elsewhere in the program, but the other distributions are provided for easy
 visualisation.
 """
+import argparse
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -41,6 +42,7 @@ class CatalogueDistribution(ABC):
                  log_scale: bool = False,
                  value_name: str = "Value",
                  units: str = "Units",
+                 source_name: str = "Hardcastle Catalogue",
                  resolved_only: bool = True):
         """
         Initialises the class by extracting values from the Hardcastle catalogue, fitting a histogram to these values,
@@ -64,6 +66,8 @@ class CatalogueDistribution(ABC):
             The name of the value being analyzed (e.g., "RMS", "Flux"). Defaults to "Value".
         units : str
             The units of the value being analyzed (e.g., "mJy/beam", "Jy"). Defaults to "Units".
+        source_name : str
+            What the values are taken from, as the plot's title names it. Defaults to "Hardcastle Catalogue".
         resolved_only : bool
             Whether to consider only resolved sources from the catalogue. Defaults to True.
         """
@@ -77,6 +81,7 @@ class CatalogueDistribution(ABC):
         # Initialise attributes
         self.value_name = value_name
         self.units = units
+        self.source_name = source_name
         self.log_scale = log_scale
 
         # Get the RMS values from the Hardcastle catalogue and filter out NaN values
@@ -152,40 +157,27 @@ class CatalogueDistribution(ABC):
         """
         return self.model_dist.rvs(size=size)  # type: ignore
 
-    def plot(self,
-             value_name: str | None = None,
-             units: str | None = None,
-             file_name: str | None = None) -> None:
+    def plot(self, folder: Path) -> None:
         """
-        Plots the histogram of values to visualize the distribution.
-        
+        Plots the histogram of values to visualize the distribution, in a figure of its own.
+
         Parameters
         ----------
-        value_name : str | None
-            The name of the value being plotted (e.g., "RMS", "Flux"). If None, the default value_name is used.
-        units : str | None
-            The units of the value being plotted (e.g., "mJy/beam", "Jy"). If None, the default units are used.
-        file_name : str | None
-            The name of the file to save the plot. If None, the plot will be saved as 'values_histogram.png'.
+        folder : Path
+            The existing folder to save the plot in, as a file named after the value, e.g. `peak_flux_distribution.png`.
         """
-        if value_name is not None:
-            self.value_name = value_name
-        if units is not None:
-            self.units = units
-
         self.logger.info(f"Plotting the histogram of {self.value_name} values...")
+        fig, ax = plt.subplots()
         if self.log_scale:
-            plt.xscale('log')
-        plt.hist(self.values, bins=self.bins, density=False, log=self.log_scale)
-        plt.xlabel(f'{self.value_name} ({self.units})')
-        plt.ylabel('Frequency')
-        plt.title(f'Distribution of {self.value_name} in the Hardcastle Catalogue')
-        plt.grid(True)
-        if file_name is not None:
-            plt.savefig(file_name)
-        else:
-            plt.savefig('values_histogram.png')
+            ax.set_xscale('log')
+        ax.hist(self.values, bins=self.bins, density=False, log=self.log_scale)
+        ax.set_xlabel(f'{self.value_name} ({self.units})')
+        ax.set_ylabel('Frequency')
+        ax.set_title(f'Distribution of {self.value_name} in the {self.source_name}')
+        ax.grid(True)
+        fig.savefig(folder / f"{self.value_name.lower().replace(' ', '_')}_distribution.png")
         plt.show()
+        plt.close(fig)
 
     def get_statistics(self,
                        value_name: str | None = None,
@@ -387,8 +379,6 @@ class PeakFluxDistribution(_CatalogueColumnDistribution):
         """
         self.percentage_threshold = percentage_threshold
 
-        # todo: consider having fits to a log distribution instead, as flux values are lognormally distributed
-        # todo: which results in the rv histogram being very poor
         super().__init__(
             logger_name="PeakFluxDistribution",
             bin_num=bin_num,
@@ -403,27 +393,26 @@ class PeakFluxDistribution(_CatalogueColumnDistribution):
 
 class PeakPixDistribution(CatalogueDistribution):
     """
-    A class to model the distribution of peak pixel values of cutouts of resolved sources from the Hardcastle catalogue.
+    A class to model the distribution of peak pixel values of the cutouts in a training dataset.
     """
     def __init__(self,
+                 dataset: str,
                  bin_num: int = 100,
-                 path: Path | str = paths.DATASET_PATH_H5,
                  percentage_threshold: float = 0.80):
         """
-        Initialises the PeakPixDistribution by extracting peak pixel values from cutout images of the Hardcastle
-        catalogue, applying a threshold to retain a certain percentage of the data, fitting a histogram to these values,
+        Initialises the PeakPixDistribution by extracting peak pixel values from the cutout images of a training
+        dataset, applying a threshold to retain a certain percentage of the data, fitting a histogram to these values,
         and creating a random variable distribution.
 
         Parameters
         ----------
+        dataset : str
+            The name of the training dataset, whose HDF5 file (`paths.dataset_h5`) holds the cutout images.
         bin_num : int, optional
             The number of bins for the histogram. Defaults to 100.
-        path : Path | str, optional
-            The path to the preprocessed data file containing the cutout images. By default `paths.DATASET_PATH_H5`.
         percentage_threshold : float, optional
             The percentage of data to retain after filtering. Defaults to 0.80.
         """
-        self.path = path
         self.percentage_threshold = percentage_threshold
 
         # todo: consider having fits to a log distribution instead, as flux values are lognormally distributed
@@ -433,8 +422,9 @@ class PeakPixDistribution(CatalogueDistribution):
             bin_num=bin_num,
             value_name="Peak Pixel",
             units="mJy/beam",
+            source_name=f"{dataset} Dataset",
             use_catalogue=False,
-            data_path=self.path
+            data_path=paths.dataset_h5(dataset)
         )
 
     def _extract_raw_values(self) -> np.ndarray:
@@ -499,19 +489,36 @@ class RedshiftDistribution(_CatalogueColumnDistribution):
         )
 
 
+def _build_argument_parser() -> argparse.ArgumentParser:
+    """
+    Builds the argument parser for the command-line interface, which plots every distribution.
+
+    Returns
+    -------
+    argparse.ArgumentParser
+        The argument parser with the defined command-line arguments and their descriptions.
+    """
+    parser = argparse.ArgumentParser(description="Plot the distributions of the Hardcastle catalogue's properties, and "
+                                                 "of the peak pixel values in a training dataset.")
+    parser.add_argument("--dataset", required=True,
+                        help="The name of the training dataset to take the peak pixel values from (paths.dataset_dir).")
+    return parser
+
+
 if __name__ == "__main__":
+    args = _build_argument_parser().parse_args()
+
     # The top-level completeness settings, read without freezing, since this only plots the distributions
     rms_dist = RMSDistribution(CompletenessSettings.from_toml(paths.COMPLETENESS_CONFIG).rms_kept_fraction)
     las_dist = LASDistribution()
     peak_flux_dist = PeakFluxDistribution()
-    peak_pixel_dist = PeakPixDistribution()
+    peak_pixel_dist = PeakPixDistribution(args.dataset)
     redshift_dist = RedshiftDistribution()
 
-    rms_dist.plot()
-    las_dist.plot()
-    peak_flux_dist.plot()
-    peak_pixel_dist.plot()
-    redshift_dist.plot()
+    paths.DR2_PLOTS_PARENT.mkdir(parents=True, exist_ok=True)
+    for dist in (rms_dist, las_dist, peak_flux_dist, redshift_dist):
+        dist.plot(paths.DR2_PLOTS_PARENT)
+    peak_pixel_dist.plot(paths.dataset_plots_dir(args.dataset, create=True))
 
     rms_stats = rms_dist.get_statistics(show_output=True)
     las_stats = las_dist.get_statistics(show_output=True)

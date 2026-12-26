@@ -11,6 +11,8 @@ choose whether to keep or discard such sources based on the `exclusive` paramete
 conjunction with the Hardcastle catalogue, which contains information about various astronomical sources, including
 their WISE magnitudes, luminosities, and redshifts.
 """
+from pathlib import Path
+
 import astropy.cosmology
 import astropy.units as u
 import matplotlib.pyplot as plt
@@ -107,10 +109,10 @@ def _plot_rlagn_selection_contour(wise2_mag: np.ndarray,
                                   redshifts: np.ndarray,
                                   luminosities: np.ndarray,
                                   cosmo: astropy.cosmology.Cosmology,
+                                  output: Path,
                                   rlagn_mask: np.ndarray | None = None,
                                   sfg_mask: np.ndarray | None = None,
-                                  rqq_mask: np.ndarray | None = None,
-                                  output: str = 'lum_vs_w3.png'):
+                                  rqq_mask: np.ndarray | None = None):
     """
     Plot L144 vs absolute W3 magnitude (Fig. 2, H25) for RLAGN selection: a greyscale density of all sources, the SF
     and RQQ exclusion boundaries, and - when the classification masks are supplied - the excluded SFG and RQQ
@@ -126,12 +128,12 @@ def _plot_rlagn_selection_contour(wise2_mag: np.ndarray,
         144-MHz luminosities in W/Hz.
     cosmo : astropy.cosmology.Cosmology
         Cosmology for the absolute-magnitude conversion.
+    output : Path
+        The file to save the figure to.
     rlagn_mask, sfg_mask, rqq_mask : np.ndarray | None
         Boolean masks (over the full input arrays) of the RLAGN, SFG- and RQQ-classified sources. Each supplied mask is
         overlaid as a coloured, sub-sampled scatter population; the greyscale hexbin behind them is the density of all
         sources.
-    output : str
-        Path to save the figure to.
     """
     logger.info("Plotting L144 vs absolute W3 for RLAGN selection...")
 
@@ -184,7 +186,7 @@ def _plot_rlagn_selection_contour(wise2_mag: np.ndarray,
 
 
 def get_catalogue_info(cosmo: astropy.cosmology.Cosmology,
-                       plot_rlagn_selection_contour: bool = False) \
+                       rlagn_selection_plot: Path | None = None) \
                          -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """
     Get information about the catalogue data.
@@ -193,8 +195,8 @@ def get_catalogue_info(cosmo: astropy.cosmology.Cosmology,
     ----------
     cosmo : astropy.cosmology.Cosmology
         The cosmology to use for calculating luminosity distances and volumes
-    plot_rlagn_selection_contour : bool, optional
-        Whether to plot the RLAGN selection contour, by default False
+    rlagn_selection_plot : Path or None, optional
+        The file to save the plot of the RLAGN selection contour to, by default None (no plot)
 
     Returns
     -------
@@ -252,8 +254,8 @@ def get_catalogue_info(cosmo: astropy.cosmology.Cosmology,
     logger.debug(f'{(np.isnan(wise3_magerr) & np.isfinite(wise3_mag)).sum()} wise 3 values are upper limits')
 
     # Plot L144 vs absolute W3 (Fig. 2, H25) with the excluded SFG/RQQ populations overlaid on the selection cuts.
-    if plot_rlagn_selection_contour:
-        _plot_rlagn_selection_contour(wise2_mag, wise3_mag, redshifts, luminosities, cosmo,
+    if rlagn_selection_plot is not None:
+        _plot_rlagn_selection_contour(wise2_mag, wise3_mag, redshifts, luminosities, cosmo, rlagn_selection_plot,
                                       rlagn_mask=rlagn_mask, sfg_mask=sfg_mask, rqq_mask=rqq_mask)
 
     redshifts = redshifts[rlagn_mask]

@@ -75,7 +75,7 @@ if __name__ == "__main__":
 
     # The config's pixel_transform names the kind of global pixel transform the model trains on ("asinh" or "linear"),
     # or is null for raw Jy/beam pixels. The transform's parameters are the ones fitted to the dataset, by
-    # `python -m diffracc.dataset_prep.fit_pixel_transform`.
+    # `python -m diffracc.data.fit_pixel_transform`.
     if conf.pixel_transform is None:
         dataset = datasets.TrainDatasetNoScale(dataset_path)
     else:
