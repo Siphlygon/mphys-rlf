@@ -306,6 +306,67 @@ class TestExclusiveSelection:
         assert flags["rlagn_exclusive"] == [True, False]
 
 
+def _catalogue(*changes: dict) -> np.recarray:
+    """A catalogue of classifiable RLAGN, one per dictionary, each with that dictionary's columns changed."""
+    return pd.DataFrame([{**_SyntheticCatalogue().cat_info[0], **change} for change in changes]).to_records(index=False)
+
+
+class TestCountSelectionReasons:
+    """Tests that CutoutPreprocessor._count_selection_reasons gives the reason each source was removed."""
+
+    BRIGHT_W3 = {'mag_w1': 16.0, 'mag_w2': 14.0, 'mag_w3': 12.0, 'z_best': 0.5}
+    SFG = {**BRIGHT_W3, 'L_144': 1e23}
+    RQQ = {**BRIGHT_W3, 'L_144': 1e25}
+
+    # A different number of sources for each reason, so that no two reasons can be swapped unnoticed
+    REMOVED = [
+        {'z_best': np.nan}, {'z_best': 0.005}, {'L_144': np.nan},
+        {'z_best': np.nan, 'mag_w3': np.nan, 'Total_flux': 1.0},  # fails every check
+        {'mag_w1': np.nan}, {'mag_w2': np.nan}, {'mag_w3': np.nan, 'Total_flux': 1.0},
+        {'Total_flux': 1.0},  # mJy
+        *[SFG] * 5,
+        *[RQQ] * 2,
+    ]
+
+    def test_each_source_is_counted_once_under_the_first_reason_that_applies(self, cutout_preprocessor_factory,
+                                                                            flat_lcdm_cosmo):
+        """Test the count for each reason, and their order, including sources that fail more than one check."""
+        cp = cutout_preprocessor_factory(selection="rlagn_inclusive")
+
+        counts = cp._count_selection_reasons(_catalogue(*self.REMOVED), flat_lcdm_cosmo)
+
+        assert list(counts.items()) == [
+            ("no luminosity, or no redshift above 0.01", 4),
+            ("missing WISE magnitudes", 3),
+            ("total flux of 1.1 mJy or below", 1),
+            ("classified as SFG", 5),
+            ("classified as RQQ", 2),
+        ]
+
+    @pytest.mark.parametrize("selection, num_removed", [("rlagn_inclusive", 15), ("rlagn_exclusive", 16),
+                                                        ("non_contaminant", 7)])
+    def test_counts_add_up_to_the_sources_the_selection_removes(self, cutout_preprocessor_factory, flat_lcdm_cosmo,
+                                                                selection, num_removed):
+        """
+        Test that under every selection each source it removes has a reason. The catalogue has an RLAGN, which every
+        selection keeps, and an SFG without a W3 magnitude error, which only the exclusive one removes.
+        """
+        cp = cutout_preprocessor_factory(selection=selection)
+        cat = _catalogue({}, {**self.SFG, 'magerr_w3': np.nan}, *self.REMOVED)
+        kept = cp._select_sources(cat['mag_w1'], cat['mag_w2'], cat['mag_w3'], cat['magerr_w3'], cat['L_144'],
+                                  cat['z_best'], cat['Total_flux'] / 1000, flat_lcdm_cosmo)
+
+        counts = cp._count_selection_reasons(cat[~kept], flat_lcdm_cosmo)
+
+        assert (~kept).sum() == num_removed
+        assert sum(counts.values()) == num_removed
+
+    def test_no_sources_removed_gives_a_zero_for_every_reason(self, cutout_preprocessor_factory, flat_lcdm_cosmo):
+        """Test that a selection that removes nothing is summarised rather than crashing on an empty catalogue."""
+        counts = cutout_preprocessor_factory()._count_selection_reasons(_catalogue({})[:0], flat_lcdm_cosmo)
+        assert list(counts.values()) == [0] * 5
+
+
 class TestContaminationFlagIntegration:
     """
     Tests CutoutPreprocessor._compute_contamination_flags, which delegates to contamination.compute_from_catalogues.
@@ -384,15 +445,17 @@ class TestOutputLocations:
     """
 
     @staticmethod
-    def _run(cp, monkeypatch, rows=None):
+    def _run(cp, monkeypatch, rows=None, cat_info=None):
         """
-        Run apply_preprocessing on sources whose flags are given (by default one source that passes every cut); return
-        what was saved - the path and the indices of the sources kept - and the cosmology the flags were computed with.
+        Run apply_preprocessing on sources whose flags are given (by default one source that passes every cut), and
+        whose catalogue information may be (by default they are all RLAGN); return what was saved - the path and the
+        indices of the sources kept - and the cosmology the flags were computed with.
         """
         rows = rows or [{'S/N': 100.0, 'peak_flux': 1.0}]
         dataset = pd.DataFrame([{'index': i, 'pixel_values': np.ones((2, 2)), 'broken': False, 'incomplete': False,
                                  'size': 10.0, 'rlagn': True, **row} for i, row in enumerate(rows)])
-        monkeypatch.setattr(cp, "_load_initial_dataset", lambda catalogue_path: (dataset, np.zeros(len(rows)), None))
+        cat_info = _catalogue(*[{}] * len(rows)) if cat_info is None else cat_info
+        monkeypatch.setattr(cp, "_load_initial_dataset", lambda catalogue_path: (dataset, cat_info, None))
         flag_cosmologies = []
         monkeypatch.setattr(cp, "_compute_iterative_flags",
                             lambda dataset, cat_info, cosmo: flag_cosmologies.append(cosmo))
@@ -426,6 +489,32 @@ class TestOutputLocations:
         saved, _ = self._run(cp, monkeypatch, rows)
 
         assert list(saved["indices"]) == [1, 2]
+
+    def test_summary_gives_the_reasons_for_the_sources_the_selection_removed(self, cutout_preprocessor_factory,
+                                                                             monkeypatch):
+        """
+        Test that the cuts summary breaks the selection's total down by reason, leaving out a source that an earlier
+        cut had already removed.
+        """
+        cp = cutout_preprocessor_factory("my_dataset", selection="rlagn_inclusive", snr_threshold=6.0,
+                                         drop_foreign_contaminated=False, drop_cropped=False)
+        passes = {'S/N': 100.0, 'peak_flux': 1.0}
+        rows = [passes, {**passes, 'S/N': 1.0, 'rlagn': False}, {**passes, 'rlagn': False}, {**passes, 'rlagn': False},
+                {**passes, 'rlagn': False}]
+        no_redshift = {'z_best': np.nan}
+
+        self._run(cp, monkeypatch, rows,
+                  _catalogue({}, no_redshift, no_redshift, no_redshift, TestCountSelectionReasons.SFG))
+
+        summary = paths.dataset_cuts("my_dataset").read_text(encoding="utf-8")
+        assert ("Number of sources removed as low S/N: 1\n"
+                "Number of sources removed by the rlagn_inclusive selection: 3\n"
+                "    no luminosity, or no redshift above 0.01: 2\n"
+                "    missing WISE magnitudes: 0\n"
+                "    total flux of 1.1 mJy or below: 0\n"
+                "    classified as SFG: 1\n"
+                "    classified as RQQ: 0\n"
+                "Total number of sources removed: 4\n") in summary
 
     def test_rebuilding_makes_the_cuts_already_frozen(self, cutout_preprocessor_factory, monkeypatch,
                                                       preprocessing_settings):

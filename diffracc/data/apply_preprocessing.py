@@ -8,7 +8,7 @@ import pandas as pd
 from astropy.io import fits
 from tqdm import tqdm
 
-from ..rlf.agn_selection import select_non_contaminants, select_rlagn
+from ..rlf.agn_selection import sample_checks, select_non_contaminants, select_rlagn
 from ..settings.cosmology import CosmologySettings
 from ..settings.preprocessing import PreprocessingSettings
 from ..utils import data_utils as du
@@ -311,6 +311,47 @@ class CutoutPreprocessor:
                             luminosities, redshifts, tot_fluxes,
                             cosmo=cosmo, exclusive=self.settings.selection == "rlagn_exclusive")[0]
 
+    def _count_selection_reasons(self,
+                                 cat_info: fits.FITS_rec,
+                                 cosmo: astropy.cosmology.Cosmology) -> dict[str, int]:
+        """
+        Count why the configured source selection removed each of the given sources: because it failed one of the
+        sample checks, and so can't be classified, or because it is classified as an SFG or an RQQ.
+
+        Each source is counted once, under the first reason that applies to it, so the counts add up to the number of
+        sources removed. A source counted under the flux limit therefore has all the data needed to classify it.
+
+        Parameters
+        ----------
+        cat_info : fits.FITS_rec
+            The catalogue information for the sources that the selection removed.
+        cosmo : astropy.cosmology.Cosmology
+            The cosmology for the absolute-magnitude conversion.
+
+        Returns
+        -------
+        dict[str, int]
+            The number of sources removed for each reason, in the order the reasons are applied.
+        """
+        wise1_mag, wise2_mag, wise3_mag = cat_info['mag_w1'], cat_info['mag_w2'], cat_info['mag_w3']
+        luminosities, redshifts = cat_info['L_144'], cat_info['z_best']
+        tot_fluxes = cat_info['Total_flux'] / 1000  # convert from mJy to Jy
+
+        counts = {}
+        remaining = np.full(len(cat_info), True)
+        checks = sample_checks(wise1_mag, wise2_mag, wise3_mag, luminosities, redshifts, tot_fluxes)
+        for reason, passed in checks.items():
+            counts[reason] = int((remaining & ~passed).sum())
+            remaining &= passed
+
+        # Only sources that pass every check can be in these two masks
+        _, sfg_mask, rqq_mask = select_rlagn(wise1_mag, wise2_mag, wise3_mag, cat_info['magerr_w3'],
+                                             luminosities, redshifts, tot_fluxes,
+                                             cosmo=cosmo, exclusive=self.settings.selection == "rlagn_exclusive")
+        counts["classified as SFG"] = int(sfg_mask.sum())
+        counts["classified as RQQ"] = int(rqq_mask.sum())
+        return counts
+
 
     # ---------- MAIN PROCESSING ----------
     def _compute_vectorised_flags(self,
@@ -524,8 +565,13 @@ class CutoutPreprocessor:
         lengths = [len(dataset)]
         clean_dataset = dataset
         for condition in conditions:
+            previous_dataset = clean_dataset
             clean_dataset = clean_dataset[condition]
             lengths.append(len(clean_dataset))
+
+        # The source selection is the last cut, and removes sources for several different reasons
+        unselected = previous_dataset.loc[~previous_dataset["rlagn"], "index"].array
+        selection_reasons = self._count_selection_reasons(cat_info[unselected], cosmo)
 
         num_broken = lengths[0] - lengths[1]
         num_incomplete = lengths[1] - lengths[2]
@@ -534,9 +580,9 @@ class CutoutPreprocessor:
         num_cropped = lengths[4] - lengths[5]
         num_peak_flux = lengths[5] - lengths[6]
         num_low_snr = lengths[6] - lengths[7]
-        num_rqqsfg = lengths[7] - lengths[8]
+        num_unselected = lengths[7] - lengths[8]
         total = (num_incomplete + num_broken + num_too_large + num_foreign + num_cropped + num_peak_flux + num_low_snr
-                 + num_rqqsfg)
+                 + num_unselected)
 
         self.logger.info(f"Number of sources removed as broken/missing: {num_broken}")
         self.logger.info(f"Number of sources removed as incomplete: {num_incomplete}")
@@ -545,7 +591,9 @@ class CutoutPreprocessor:
         self.logger.info(f"Number of sources removed as cropped: {num_cropped}")
         self.logger.info(f"Number of sources removed as high peak flux: {num_peak_flux}")
         self.logger.info(f"Number of sources removed as low S/N: {num_low_snr}")
-        self.logger.info(f"Number of sources removed as RQQ/SFG: {num_rqqsfg}")
+        self.logger.info(f"Number of sources removed by the {self.settings.selection} selection: {num_unselected}")
+        for reason, count in selection_reasons.items():
+            self.logger.info(f"    {reason}: {count}")
         self.logger.info(f"Total number of sources removed: {total}")
         self.logger.info(f"Number of sources remaining in clean dataset: {len(clean_dataset)}")
 
@@ -559,7 +607,9 @@ class CutoutPreprocessor:
                 f.write(f"Number of sources removed as cropped: {num_cropped}\n")
                 f.write(f"Number of sources removed as high peak flux: {num_peak_flux}\n")
                 f.write(f"Number of sources removed as low S/N: {num_low_snr}\n")
-                f.write(f"Number of sources removed as RQQ/SFG: {num_rqqsfg}\n")
+                f.write(f"Number of sources removed by the {self.settings.selection} selection: {num_unselected}\n")
+                for reason, count in selection_reasons.items():
+                    f.write(f"    {reason}: {count}\n")
                 f.write(f"Total number of sources removed: {total}\n")
                 f.write(f"Number of sources remaining in clean dataset: {len(clean_dataset)}\n")
 

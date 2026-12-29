@@ -266,6 +266,39 @@ def get_catalogue_info(cosmo: astropy.cosmology.Cosmology,
     return redshifts, tot_fluxes, luminosities, resolved
 
 
+def sample_checks(wise1_mag: np.ndarray,
+                  wise2_mag: np.ndarray,
+                  wise3_mag: np.ndarray,
+                  luminosities: np.ndarray,
+                  redshifts: np.ndarray,
+                  tot_fluxes: np.ndarray) -> dict[str, np.ndarray]:
+    """
+    The checks a source must pass to be in the sample Hardcastle et al. 2025 classify. A source that fails any of them
+    is never tested against the SFG and RQQ criteria.
+
+    Parameters
+    ----------
+    wise1_mag, wise2_mag, wise3_mag : np.ndarray
+        The WISE W1/W2/W3 magnitudes.
+    luminosities : np.ndarray
+        The luminosities of the sources, in W/Hz.
+    redshifts : np.ndarray
+        The redshifts of the sources.
+    tot_fluxes : np.ndarray
+        The total fluxes of the sources, in Jy.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        For each check, a boolean mask of the sources that pass it, keyed by the reason for excluding those that don't.
+    """
+    return {
+        "no luminosity, or no redshift above 0.01": (redshifts > 0.01) & np.isfinite(luminosities),
+        "missing WISE magnitudes": np.isfinite(wise1_mag) & np.isfinite(wise2_mag) & np.isfinite(wise3_mag),
+        "total flux of 1.1 mJy or below": tot_fluxes > 1.1e-3,
+    }
+
+
 def select_rlagn(wise1_mag: np.ndarray | float,
                  wise2_mag: np.ndarray | float,
                  wise3_mag: np.ndarray | float,
@@ -322,8 +355,8 @@ def select_rlagn(wise1_mag: np.ndarray | float,
     tot_fluxes = np.atleast_1d(tot_fluxes)
 
     # Perform all initial filters H25 uses before they apply the WISE-based classification i.e., obtain their sample
-    sample = (tot_fluxes > 1.1e-3) & (redshifts > 0.01) & (np.isfinite(luminosities)) \
-        & (np.isfinite(wise1_mag)) & (np.isfinite(wise2_mag)) & (np.isfinite(wise3_mag))
+    checks = sample_checks(wise1_mag, wise2_mag, wise3_mag, luminosities, redshifts, tot_fluxes)
+    sample = np.logical_and.reduce(list(checks.values()))
 
     wise3_absmag = np.full(wise3_mag.shape, np.nan)
     wise3_absmag[sample] = _get_wise3_absmag(wise3_mag[sample],

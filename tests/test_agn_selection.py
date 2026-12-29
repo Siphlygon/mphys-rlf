@@ -21,6 +21,7 @@ from diffracc.rlf.agn_selection import (
     WISE_2_FREQ,
     WISE_3_FREQ,
     _get_wise3_absmag,
+    sample_checks,
     select_non_contaminants,
     select_rlagn,
 )
@@ -60,6 +61,30 @@ def _default_rlagn_selection(flat_lcdm_cosmo,
         wise1_mag=wise1_mag, wise2_mag=wise2_mag, wise3_mag=wise3_mag,
         wise3_magerr=wise3_magerr, luminosities=luminosities, redshifts=redshifts,
         tot_fluxes=tot_fluxes, cosmo=flat_lcdm_cosmo, exclusive=exclusive)
+
+
+class TestSampleChecks:
+    """Tests the checks a source must pass before it can be classified, each named by its reason for exclusion."""
+
+    SOURCE = {'wise1_mag': 17.0, 'wise2_mag': 15.0, 'wise3_mag': 13.0, 'luminosities': 1e26, 'redshifts': 0.5,
+              'tot_fluxes': 1.0}
+
+    @pytest.mark.parametrize("change, failed", [
+        ({}, []),
+        ({'redshifts': np.nan}, ["no luminosity, or no redshift above 0.01"]),
+        ({'redshifts': 0.01}, ["no luminosity, or no redshift above 0.01"]),
+        ({'luminosities': np.nan}, ["no luminosity, or no redshift above 0.01"]),
+        ({'wise1_mag': np.nan}, ["missing WISE magnitudes"]),
+        ({'wise2_mag': np.nan}, ["missing WISE magnitudes"]),
+        ({'wise3_mag': np.nan}, ["missing WISE magnitudes"]),
+        ({'tot_fluxes': 1.1e-3}, ["total flux of 1.1 mJy or below"]),
+        ({'redshifts': np.nan, 'tot_fluxes': 1e-3}, ["no luminosity, or no redshift above 0.01",
+                                                     "total flux of 1.1 mJy or below"]),
+    ])
+    def test_a_source_fails_only_the_checks_it_should(self, change, failed):
+        """Test that each missing or out-of-range value fails its own check, and no other."""
+        checks = sample_checks(**{name: np.array([value]) for name, value in {**self.SOURCE, **change}.items()})
+        assert [reason for reason, passed in checks.items() if not passed[0]] == failed
 
 
 class TestSelectRlagnMaskLogic:
