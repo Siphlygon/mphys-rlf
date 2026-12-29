@@ -68,8 +68,11 @@ class HardcastleCatalogue:
             A FITS_rec array containing the data for each resolved item in the Hardcastle catalogue.
         """
         # Download the catalogue if it doesn't exist
-        CatalogueDownloader().download_catalogue(cat, stripped_catalogue_path=file_path)
-
+        if cat == "hardcastle2023":
+            CatalogueDownloader().download_hardcastle_catalogue(stripped_path=file_path)
+        else:
+            CatalogueDownloader().download_catalogue(cat, stripped_catalogue_path=file_path)
+        
         self.logger.info(f"Loading Hardcastle catalogue from {file_path}")
         try:
             with fits.open(file_path) as hdul:
