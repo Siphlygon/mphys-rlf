@@ -63,7 +63,7 @@ DOWNLOAD_ERRORS_PATH = DOWNLOAD_PARENT / "download_errors.log"
 
 # Files derived from the DR2 downloads: the source catalogue stripped to the columns the project uses, and the
 # per-source cutout quality (foreign contamination and cropping) flags
-STRIPPED_CATALOGUE_PATH = PREPROCESSING_PARENT / "combined-release-v1.2-LM_opt_mass_stripped.fits"
+STRIPPED_CATALOGUE_PATH = CATALOGUE_PARENT / "combined-release-v1.2-LM_opt_mass_stripped.fits"
 CUTOUT_QUALITY_FLAGS_PATH = PREPROCESSING_PARENT / "cutout_quality_flags.csv"
 
 # The folder of the plots made from the DR2 catalogues. Each plot names its own file in it.
