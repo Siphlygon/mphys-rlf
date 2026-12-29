@@ -335,10 +335,10 @@ def _build_argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Download cutouts from the LOFAR cutout server based on the Hardcastle catalogue.")
     parser.add_argument(
-        '--download_cutouts',
+        '--no-downloads',
         action='store_true',
-        help='Download cutouts from the LOFAR cutout server.',
-        default=True
+        help='Skip the download of cutouts from the LOFAR cutout server (e.g., just for verification).',
+        default=False
     )
     parser.add_argument(
         '--verify',
@@ -353,7 +353,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     downloader = CutoutDownloader()
-    if args.download_cutouts:
+    if not args.no_downloads:
         downloader.download_all_cutouts()
     if args.verify:
         downloader.verify_downloads()
