@@ -334,10 +334,10 @@ class TestDR2:
     def test_each_file_sits_in_the_folder_for_its_role(self):
         """Test that each fixed file is placed in the folder for its role, so it moves with that folder."""
         assert paths.RAW_CATALOGUE_PATH.parent == paths.CATALOGUE_PARENT
+        assert paths.STRIPPED_CATALOGUE_PATH.parent == paths.CATALOGUE_PARENT
         assert paths.COMPONENT_CATALOGUE_PATH.parent == paths.CATALOGUE_PARENT
         assert paths.RESOLVED_POSITIONS_PATH.parent == paths.DOWNLOAD_PARENT
         assert paths.DOWNLOAD_ERRORS_PATH.parent == paths.DOWNLOAD_PARENT
-        assert paths.STRIPPED_CATALOGUE_PATH.parent == paths.PREPROCESSING_PARENT
         assert paths.CUTOUT_QUALITY_FLAGS_PATH.parent == paths.PREPROCESSING_PARENT
 
 
