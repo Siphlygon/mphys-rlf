@@ -412,93 +412,12 @@ def flag_cropped_sources(source_ra: np.ndarray,
     return result
 
 
-def _lookup_id_name(query_names: np.ndarray, sorted_names: np.ndarray, sorted_ids: np.ndarray) -> np.ndarray:
-    """
-    Look up the optical `ID_NAME` for each `Source_Name` in `query_names`, returning "" where the name is blank or not
-    found.
-    
-    Parameters
-    ----------
-    query_names : np.ndarray
-        The `Source_Name` values to look up.
-    sorted_names : np.ndarray
-        The `Source_Name` values from the optical catalogue, sorted ascending.
-    sorted_ids : np.ndarray
-        The `ID_NAME` values from the optical catalogue, sorted to match `sorted_names`.
-    
-    Returns
-    -------
-    np.ndarray
-        The `ID_NAME` values corresponding to `query_names`, or "" where not found.
-    """
-    q = _as_str_array(np.asarray(query_names, dtype=object))
-    pos = np.clip(np.searchsorted(sorted_names, q), 0, len(sorted_names) - 1)
-    hit = (sorted_names[pos] == q) & (q != "")
-    return np.where(hit, sorted_ids[pos], "")
-
-
-def add_optical_missplit_flag(flags: pd.DataFrame,
-                              target_source_name,
-                              optical_catalogue_path=paths.STRIPPED_CATALOGUE_PATH) -> pd.DataFrame:
-    """
-    Add a light record of whether a flagged foreign contaminant might actually be the target's own emission split off
-    under a different `Parent_Source` (a catalogue mis-association).
-
-    A flagged cutout is marked `foreign_shares_optical_id = True` when the brightest foreign component's parent source
-    shares the target's optical identification (`ID_NAME`). Note that this represents a disagreement between the two
-    fields, as by nature of being foreign, the `Parent_Source` is not the target's own `Source_Name`.
-    
-    Under the consideration that we would wish to group all components of a single physical source (e.g. a radio galaxy)
-    together, any shared optical ID is a potential indicator of a mis-split and a false-positive contamination flag.
-
-    This is a review aid only; it does NOT change any contamination decision. It is also NOT ground truth: `ID_NAME`
-    comes from the same identification pipeline as `Parent_Source` (so this is an internal association-vs-identification
-    consistency check, not an independent test), it cannot be verified from the radio images, and `ID_NAME` has its own
-    error rate. This is for interest, and not an actual record of a mis-split or mismatch.
-
-    Parameters
-    ----------
-    flags : pd.DataFrame
-        Output of :func:`flag_foreign_components` (must carry `brightest_foreign_parent` and `foreign_contaminant`).
-    target_source_name : array-like
-        The `Source_Name` of each cutout's target, in the same row order as `flags`.
-    optical_catalogue_path : Path, optional
-        Source catalogue carrying `Source_Name` and `ID_NAME` for the lookup, by default `paths.STRIPPED_CATALOGUE_PATH`
-
-    Returns
-    -------
-    pd.DataFrame
-        `flags` with two added columns: `target_optical_id` (the target's `ID_NAME`) and `foreign_shares_optical_id`.
-    """
-    logger.info(f"Loading optical IDs from {optical_catalogue_path} for the mis-split cross-check...")
-    with fits.open(optical_catalogue_path, memmap=True) as hdul:
-        data = hdul[1].data
-        names = _as_str_array(data["Source_Name"])
-        ids = _as_str_array(data["ID_NAME"])
-    order = np.argsort(names)
-    sorted_names, sorted_ids = names[order], ids[order]
-
-    target_id = _lookup_id_name(target_source_name, sorted_names, sorted_ids)
-    parent_id = _lookup_id_name(flags["brightest_foreign_parent"].to_numpy(), sorted_names, sorted_ids)
-    shares = (flags["foreign_contaminant"].to_numpy()
-              & (target_id != "") & (target_id != "N/A") & (target_id == parent_id))
-
-    out = flags.copy()
-    out["target_optical_id"] = target_id
-    out["foreign_shares_optical_id"] = shares
-    logger.info(f"Of {int(flags['foreign_contaminant'].sum())} foreign-flagged cutouts, "
-                f"{int(shares.sum())} share the target's optical ID (possible mis-split - flagged, not dropped).")
-    return out
-
-
 def compute_from_catalogues(source_catalogue_path=paths.STRIPPED_CATALOGUE_PATH,
                             component_catalogue_path=paths.COMPONENT_CATALOGUE_PATH,
                             resolved_only: bool = True,
                             cutout_size_arcsec: float = CUTOUT_SIZE_ARCSEC,
                             sigma_threshold: float = 5.0,
-                            boundary_sigma: float = None,
-                            record_optical: bool = True,
-                            optical_catalogue_path=paths.STRIPPED_CATALOGUE_PATH) -> pd.DataFrame:
+                            boundary_sigma: float | None = None) -> pd.DataFrame:
     """
     Convenience entry point: load the source catalogue once, run both `flag_foreign_components` and
     `flag_cropped_sources`, and return the combined per-source flags aligned to the (resolved) source order used by the
@@ -518,17 +437,12 @@ def compute_from_catalogues(source_catalogue_path=paths.STRIPPED_CATALOGUE_PATH,
         Foreign-component detection threshold, by default 5.0.
     boundary_sigma : float, optional
         Iso-contour level for the cropping test; by default None (bare FWHM ellipse).
-    record_optical : bool, optional
-        Also record the soft `foreign_shares_optical_id` mis-split cross-check (see :func:`add_optical_missplit_flag`),
-        by default True. Does not change any contamination decision.
-    optical_catalogue_path : Path, optional
-        Source catalogue carrying `ID_NAME` for the optical cross-check, by default `paths.STRIPPED_CATALOGUE_PATH`.
 
     Returns
     -------
     pd.DataFrame
         The merged foreign and cropping flags with a leading `index` column giving the position within the (resolved)
-        source order. When `record_optical` is True, also carries `target_optical_id` and `foreign_shares_optical_id`.
+        source order.
     """
     logger.info(f"Loading source catalogue from {source_catalogue_path}...")
     with fits.open(source_catalogue_path, memmap=True) as hdul:
@@ -550,8 +464,6 @@ def compute_from_catalogues(source_catalogue_path=paths.STRIPPED_CATALOGUE_PATH,
                                    cutout_size_arcsec=cutout_size_arcsec,
                                    boundary_sigma=boundary_sigma, components=components)
     flags = pd.concat([foreign, cropped], axis=1)
-    if record_optical:
-        flags = add_optical_missplit_flag(flags, source_name, optical_catalogue_path)
     flags.insert(0, "index", np.arange(len(flags)))
     flags.insert(1, "source_name", _as_str_array(source_name))
     flags.insert(2, "ra", source_ra)
@@ -572,14 +484,11 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=str,
                         default=str(paths.CUTOUT_QUALITY_FLAGS_PATH),
                         help="Where to write the per-source flag CSV.")
-    parser.add_argument("--no-optical", action="store_true",
-                        help="Skip the soft optical mis-split cross-check (foreign_shares_optical_id).")
     args = parser.parse_args()
 
     result = compute_from_catalogues(cutout_size_arcsec=args.cutout_arcsec,
                                      sigma_threshold=args.sigma,
-                                     boundary_sigma=args.boundary_sigma,
-                                     record_optical=not args.no_optical)
+                                     boundary_sigma=args.boundary_sigma)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     result.to_csv(args.output, index=False)
     logger.info(f"Saved contamination + cropping flags to {args.output}")
